@@ -198,7 +198,7 @@ for the third row did not exercise production startup.
 ## Known Limitations
 
 - FileReplayStore is single-process only. Redis required for multi-instance.
-- ML-KEM-768 uses the `ml-kem` crate (currently pinned at v0.3.3), which carries an
+- ML-KEM-768 uses the `ml-kem` crate (currently pinned at v0.3.4), which carries an
   "experimental" designation in its own documentation. ACVP vectors pass (see above).
 - API key comparison uses `subtle::ConstantTimeEq` (see `citadel-api/src/main.rs`) — the
   HMAC-hash-equality note above is superseded.

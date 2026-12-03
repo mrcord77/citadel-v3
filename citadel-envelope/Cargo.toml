@@ -2,7 +2,7 @@
 name = "citadel-envelope"
 version = "0.2.0"
 edition = "2021"
-rust-version = "1.74"
+rust-version = "1.87"
 description = "Citadel Envelope v2: X25519 + ML-KEM-768 hybrid encryption with AES-256-GCM"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/mrcord77/citadel-v3"
@@ -18,7 +18,7 @@ path = "src/lib.rs"
 # Exact pin with zeroization and system randomness; deterministic access is
 # exposed only through the KAT feature for final-standard vectors.
 # See PROVIDER_BAKEOFF_2026.md and PROVIDER_DECISION_LOG.md.
-ml-kem = { version = "=0.3.3", default-features = false, features = ["getrandom", "zeroize"] }
+ml-kem = { version = "=0.3.4", default-features = false, features = ["getrandom", "zeroize"] }
 
 # X25519 ECDH - classical KEM for hybrid defense-in-depth
 x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"] }
@@ -183,3 +183,7 @@ required-features = ["std"]
 name = "timing_attribution"
 harness = false
 required-features = ["timing-diagnostics"]
+
+[[example]]
+name = "decap_workload"
+required-features = ["kat"]
