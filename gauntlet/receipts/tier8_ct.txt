@@ -62,3 +62,10 @@ varies. No flagged access was found in Citadel's own envelope/KDF/AEAD/wire code
 on this executed trace. This is dynamic evidence, not an all-input proof.
 Definitive remediation is a branch/index-free upstream CBD implementation (or a
 reviewed patched dependency), followed by the same ctgrind and timing campaigns.
+
+=== 2026-12-03 provider update: ml-kem 0.3.3, x86-64 WSL2 ===
+Locked release build of tier8_ct/ctgrind_harness, Valgrind Memcheck.
+Defined-data control: 0 errors from 0 contexts; no suppressions.
+Secret-marked decapsulation: 0 errors from 0 contexts; no suppressions.
+The secret-indexed CBD lookup identified above was removed upstream. These
+results cover the exercised execution path; elapsed-time tests are separate.

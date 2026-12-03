@@ -8,8 +8,6 @@
 # Doctor: docker compose exec citadel citadel doctor
 # Logs:   docker compose logs -f citadel
 
-version: "3.9"
-
 services:
   citadel:
     image: citadel:v3
@@ -70,11 +68,12 @@ services:
     command: >
       redis-server
       --maxmemory 128mb
-      --maxmemory-policy allkeys-lru
+      --maxmemory-policy noeviction
       --save ""
-      --appendonly no
+      --appendonly yes
+      --appendfsync always
     volumes:
-      - redis_data:/data:Z
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s

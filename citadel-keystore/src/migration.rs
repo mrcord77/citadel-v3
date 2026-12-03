@@ -4,7 +4,7 @@
 //! Root → DomainKek → Kek → Dek hierarchy.
 
 use crate::types::{KeyState, KeyType};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -52,7 +52,7 @@ pub struct MigrationPlan {
     /// Keys skipped and why.
     pub keys_skipped: Vec<KeySkipped>,
     /// When the plan was generated.
-    pub generated_at: DateTime<Utc>,
+    pub generated_at: Timestamp,
 }
 
 /// A key that will be created as part of the migration.
@@ -108,7 +108,7 @@ pub struct MigrationReport {
     pub keys_created: Vec<String>,
     pub keys_rewrapped: Vec<String>,
     pub keys_failed: Vec<(String, String)>,
-    pub completed_at: DateTime<Utc>,
+    pub completed_at: Timestamp,
 }
 
 impl MigrationReport {
@@ -248,6 +248,6 @@ pub fn plan_migration(
         keys_to_create,
         keys_to_rewrap,
         keys_skipped,
-        generated_at: Utc::now(),
+        generated_at: Timestamp::now(),
     }
 }

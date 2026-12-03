@@ -301,14 +301,18 @@ impl FileReplayStore {
         let cutoff = now.saturating_sub(default_ttl_secs);
 
         let mut claims = HashMap::new();
-        if path.exists() {
-            // P393: Read failure → Err (not silent empty)
-            let data = std::fs::read_to_string(&path)
-                .map_err(|e| ReplayError::new(format!(
-                    "replay file '{}' exists but cannot be read: {} — aborting to prevent replay bypass.",
-                    path.display(), e
-                )))?;
-
+        let data = match std::fs::read_to_string(&path) {
+            Ok(data) => Some(data),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(ReplayError::new(format!(
+                    "cannot read replay file '{}': {}",
+                    path.display(),
+                    error
+                )))
+            }
+        };
+        if let Some(data) = data {
             // P393: Parse failure = corruption → Err (not silent empty)
             let entries = serde_json::from_str::<Vec<FileEntry>>(&data)
                 .map_err(|e| ReplayError::new(format!(
@@ -545,13 +549,13 @@ impl RedisReplayStore {
         // P395: Validate connectivity at startup — fail fast, not mid-request
         redis_ping(&url).map_err(|e| {
             ReplayError::new(format!(
-                "Redis startup validation failed for '{}': {} \
+                "Redis startup validation failed: {} \
                  — fix CITADEL_REDIS_URL or ensure Redis is running",
-                url, e
+                e
             ))
         })?;
 
-        tracing::info!(url = %url, prefix = %prefix, "Redis replay store: startup PING succeeded");
+        tracing::info!(prefix = %prefix, "Redis replay store: startup PING succeeded");
         Ok(Self::new(url, prefix, fail_closed))
     }
 
@@ -575,7 +579,7 @@ impl ReplayStore for RedisReplayStore {
             Err(e) => {
                 // P396: Both paths deny the operation (keystore denies on Err and Ok(false)).
                 // But Err allows operators to distinguish Redis outage from real replay in logs.
-                tracing::error!(url = %self.url, err = %e,
+                tracing::error!(err = %e,
                     "Redis claim() failed — failing closed (returning Err to signal outage)");
                 Err(ReplayError::new(format!(
                     "Redis outage (fail_closed={}): {} — operation denied to prevent replay bypass",
@@ -605,13 +609,11 @@ impl ReplayStore for RedisReplayStore {
 // Redis helpers (sync, using redis crate blocking API)
 // ---------------------------------------------------------------------------
 
-/// GET a Redis key — returns Some(value) if present, None if absent.
 /// P395 — Redis startup validation: send PING and expect PONG.
 /// Called by `RedisReplayStore::from_env()` to validate connectivity before
 /// the server starts accepting requests.
 #[cfg(feature = "redis-backend")]
 fn redis_ping(url: &str) -> Result<(), String> {
-    use redis::Commands;
     let client = redis::Client::open(url).map_err(|e| format!("connect: {}", e))?;
     let mut con = client
         .get_connection()
@@ -628,21 +630,6 @@ fn redis_ping(url: &str) -> Result<(), String> {
 #[cfg(not(feature = "redis-backend"))]
 fn redis_ping(_url: &str) -> Result<(), String> {
     Err("redis-backend feature not enabled".into())
-}
-
-#[cfg(feature = "redis-backend")]
-fn redis_get(url: &str, key: &str) -> Result<Option<String>, String> {
-    use redis::Commands;
-    let client = redis::Client::open(url).map_err(|e| e.to_string())?;
-    let mut con = client.get_connection().map_err(|e| e.to_string())?;
-    let val: Option<String> = con.get(key).map_err(|e| e.to_string())?;
-    Ok(val)
-}
-
-#[cfg(not(feature = "redis-backend"))]
-#[allow(dead_code)]
-fn redis_get(_url: &str, _key: &str) -> Result<Option<String>, String> {
-    Err("redis-backend feature not enabled; add feature = [\"redis-backend\"] to Cargo.toml".into())
 }
 
 /// Atomic SET NX EX: sets `key` to `"1"` with `ttl_secs` expiry IF key does not exist.
@@ -1013,6 +1000,40 @@ mod file_replay_tests {
         // maintenance to prune expired entries.
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_distinguishes_first_start_from_path_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replay.json");
+        let ttl = Duration::from_secs(3600);
+        assert_eq!(
+            FileReplayStore::new(&path, ttl, true)
+                .unwrap()
+                .entry_count(),
+            0
+        );
+        std::fs::write(&path, "[]").unwrap();
+        assert!(FileReplayStore::new(path.join("child"), ttl, true).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires a user without DAC override privileges"]
+    fn file_store_denied_directory_lookup_returns_err() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("replay.json");
+        std::fs::write(&path, "[]").unwrap();
+        std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let lookup = std::fs::metadata(&path);
+        let result = FileReplayStore::new(&path, Duration::from_secs(3600), true);
+        std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            lookup.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(result.is_err());
     }
 
     /// P195/P420 — Truncated replay file must return Err on startup (P393 behavior).

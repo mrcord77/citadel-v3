@@ -3,7 +3,7 @@
 //! Audit logging: every key operation emits a structured event.
 
 use crate::types::{KeyId, KeyState, KeyType};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -131,7 +131,7 @@ pub enum AuditAction {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuditEvent {
     /// When it happened.
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     /// Which key was involved.
     pub key_id: Option<KeyId>,
     /// What type of key.
@@ -164,7 +164,7 @@ impl AuditEvent {
         action: AuditAction,
     ) -> Self {
         Self {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             key_id: Some(key_id.clone()),
             key_type: Some(key_type),
             key_state: Some(key_state),
@@ -180,7 +180,7 @@ impl AuditEvent {
     /// Create a system-level audit event (no specific key).
     pub fn system_event(action: AuditAction) -> Self {
         Self {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             key_id: None,
             key_type: None,
             key_state: None,

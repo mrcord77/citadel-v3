@@ -104,7 +104,7 @@ impl AuditWitness for FileWitness {
         let receipt = WitnessReceipt {
             entry_number,
             hash_hex: hex::encode(hash),
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: jiff::Timestamp::now().to_string(),
             witness_id: format!("file:{}", self.receipts_path.display()),
             proof: format!("fsync-{}", entry_number),
         };
@@ -194,7 +194,7 @@ impl AuditWitness for NoOpWitness {
         Ok(WitnessReceipt {
             entry_number,
             hash_hex: hex::encode(hash),
-            timestamp: chrono::Utc::now().to_rfc3339(),
+            timestamp: jiff::Timestamp::now().to_string(),
             witness_id: "none".into(),
             proof: "disabled".into(),
         })

@@ -437,8 +437,8 @@ pub fn check_no_stale_pending_keys(keys: &[KeyMetadata]) -> DoctorCheck {
         .iter()
         .filter(|k| {
             k.state == KeyState::Pending && {
-                let age = chrono::Utc::now() - k.created_at;
-                age.num_hours() > 24
+                let age = jiff::Timestamp::now().duration_since(k.created_at);
+                age.as_hours() > 24
             }
         })
         .map(|k| k.name.as_str())
@@ -669,22 +669,49 @@ pub fn run_all_checks(
     policies: &[(String, crate::policy::KeyPolicy)],
     actual_replay_backend: &str,
 ) -> DoctorReport {
-    let checks = vec![
+    run_checks_with_inventory(
+        data_dir,
+        has_master_key,
+        Ok(keys),
+        policies,
+        actual_replay_backend,
+    )
+}
+
+/// Report storage errors while continuing checks that do not depend on the inventory.
+pub fn run_checks_with_inventory(
+    data_dir: &str,
+    has_master_key: bool,
+    inventory: Result<&[KeyMetadata], &crate::error::KeystoreError>,
+    policies: &[(String, KeyPolicy)],
+    actual_replay_backend: &str,
+) -> DoctorReport {
+    let mut checks = vec![
         check_master_key_present(has_master_key),
         check_master_key_valid(),
         check_plaintext_mode_disabled(),
         check_storage_permissions(data_dir),
-        check_no_plaintext_keys(keys),
-        check_wrapping_graph(keys),
-        check_no_orphaned_keys(keys),
-        check_no_expired_keys(keys, policies),
-        check_no_stale_pending_keys(keys),
-        check_hierarchy_exists(keys),
-        check_no_orphaned_src(),
-        check_destroyed_keys_info(keys),
-        // P068 new checks:
-        check_no_active_children_under_revoked(keys),
-        check_replay_store_backend(actual_replay_backend),
     ];
+    match inventory {
+        Ok(keys) => checks.extend([
+            check_no_plaintext_keys(keys),
+            check_wrapping_graph(keys),
+            check_no_orphaned_keys(keys),
+            check_no_expired_keys(keys, policies),
+            check_no_stale_pending_keys(keys),
+            check_hierarchy_exists(keys),
+            check_destroyed_keys_info(keys),
+            // P068 new checks:
+            check_no_active_children_under_revoked(keys),
+        ]),
+        Err(error) => checks.push(DoctorCheck::fail(
+            "key-inventory",
+            "Stored key metadata can be read",
+            error.to_string(),
+            "Check the keys directory and its metadata files, then rerun doctor",
+        )),
+    }
+    checks.push(check_no_orphaned_src());
+    checks.push(check_replay_store_backend(actual_replay_backend));
     DoctorReport { checks }
 }

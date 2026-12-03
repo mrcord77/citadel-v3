@@ -48,9 +48,9 @@ use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
 };
-use chrono::Utc;
 use citadel_envelope::{Aad, Citadel, Context, PublicKey, SecretKey};
 use hkdf::Hkdf;
+use jiff::Timestamp;
 use rand_core::RngCore;
 use sha2::Sha256;
 use std::collections::HashMap;
@@ -93,7 +93,7 @@ pub struct EncryptedBlob {
     /// The ciphertext bytes (hex-encoded for JSON safety).
     pub ciphertext_hex: String,
     /// When this blob was created.
-    pub encrypted_at: chrono::DateTime<Utc>,
+    pub encrypted_at: Timestamp,
 }
 
 // ---------------------------------------------------------------------------
@@ -912,7 +912,7 @@ impl Keystore {
         }
 
         let id = KeyId::generate();
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let (pk, sk) = self.envelope.generate_keypair();
         let sk_bytes = Zeroizing::new(sk.to_bytes());
@@ -1038,7 +1038,7 @@ impl Keystore {
     pub async fn activate(&self, id: &KeyId) -> Result<(), LifecycleError> {
         let mut meta = self.get(id).await.map_err(LifecycleError)?;
         self.transition(&mut meta, KeyState::Active)?;
-        meta.activated_at = Some(Utc::now());
+        meta.activated_at = Some(Timestamp::now());
         self.storage.put(&meta).map_err(LifecycleError)?;
         self.audit.record(AuditEvent::key_event(
             id,
@@ -1072,7 +1072,7 @@ impl Keystore {
         let (pk, sk) = self.envelope.generate_keypair();
         let new_sk_bytes = Zeroizing::new(sk.to_bytes());
         let new_version_num = meta.current_version + 1;
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         // V2: re-use the same parent for rotation (hierarchy is preserved).
         let (new_material, wrapping_key_id, wrapping_key_version) = self
@@ -1201,7 +1201,7 @@ impl Keystore {
         ver_entry.wrap_nonce_hex = new_wrap_nonce_hex;
         ver_entry.wrapping_mode = None; // Reset to force re-derivation from legacy fields.
 
-        meta.updated_at = chrono::Utc::now();
+        meta.updated_at = jiff::Timestamp::now();
         self.storage.put(&meta).map_err(RewrapError)?;
 
         // Audit the rewrap event.
@@ -1243,8 +1243,8 @@ impl Keystore {
         }
 
         meta.state = KeyState::Revoked;
-        meta.revoked_at = Some(Utc::now());
-        meta.updated_at = Utc::now();
+        meta.revoked_at = Some(Timestamp::now());
+        meta.updated_at = Timestamp::now();
         self.storage.put(&meta).map_err(LifecycleError)?;
         self.audit.record(AuditEvent::key_event(
             id,
@@ -1309,7 +1309,7 @@ impl Keystore {
                     continue;
                 }
                 child.state = KeyState::Suspended;
-                child.updated_at = Utc::now();
+                child.updated_at = Timestamp::now();
                 match self.storage.put(&child) {
                     Ok(_) => {
                         self.audit.record(AuditEvent::key_event(
@@ -1342,7 +1342,7 @@ impl Keystore {
         match decision {
             ExpirationDecision::Required { reason, source } => {
                 meta.state = KeyState::Expired;
-                meta.updated_at = Utc::now();
+                meta.updated_at = Timestamp::now();
                 self.storage.put(&meta).map_err(ExpireError)?;
                 self.audit.record(AuditEvent::key_event(
                     id,
@@ -1378,8 +1378,8 @@ impl Keystore {
         }
 
         meta.state = KeyState::Destroyed;
-        meta.destroyed_at = Some(Utc::now());
-        meta.updated_at = Utc::now();
+        meta.destroyed_at = Some(Timestamp::now());
+        meta.updated_at = Timestamp::now();
         self.storage
             .overwrite_key_file(id)
             .map_err(LifecycleError)?;
@@ -1407,15 +1407,15 @@ impl Keystore {
             KeyState::Rotated => {
                 if let Some(rotated_at) = meta.rotated_at {
                     let grace = self.grace_period_for(meta);
-                    let elapsed = Utc::now() - rotated_at;
-                    let grace_chrono =
-                        chrono::Duration::from_std(grace).unwrap_or(chrono::Duration::MAX);
+                    let elapsed = Timestamp::now().duration_since(rotated_at);
+                    let grace_duration =
+                        jiff::SignedDuration::try_from(grace).unwrap_or(jiff::SignedDuration::MAX);
 
-                    if elapsed >= grace_chrono {
+                    if elapsed >= grace_duration {
                         return ExpirationDecision::Required {
                             reason: format!(
                                 "rotated {}s ago, grace period {}s",
-                                elapsed.num_seconds(),
+                                elapsed.as_secs(),
                                 grace.as_secs()
                             ),
                             source: ExpirationSource::GracePeriodExpired,
@@ -1423,11 +1423,11 @@ impl Keystore {
                     }
 
                     let warn_secs = (grace.as_secs() as f64 * 0.9) as i64;
-                    if elapsed.num_seconds() >= warn_secs {
-                        let remaining = grace_chrono - elapsed;
+                    if elapsed.as_secs() >= warn_secs {
+                        let remaining = grace_duration - elapsed;
                         return ExpirationDecision::Warning {
                             reason: "grace period expiring soon".to_string(),
-                            remaining: remaining.to_std().unwrap_or(Duration::ZERO),
+                            remaining: remaining.try_into().unwrap_or(Duration::ZERO),
                             source: ExpirationSource::GracePeriodExpired,
                         };
                     }
@@ -1438,15 +1438,15 @@ impl Keystore {
             KeyState::Active => {
                 if let Some(max_lifetime) = self.max_lifetime_for(meta) {
                     if let Some(activated_at) = meta.activated_at {
-                        let elapsed = Utc::now() - activated_at;
-                        let max_chrono = chrono::Duration::from_std(max_lifetime)
-                            .unwrap_or(chrono::Duration::MAX);
+                        let elapsed = Timestamp::now().duration_since(activated_at);
+                        let lifetime = jiff::SignedDuration::try_from(max_lifetime)
+                            .unwrap_or(jiff::SignedDuration::MAX);
 
-                        if elapsed >= max_chrono {
+                        if elapsed >= lifetime {
                             return ExpirationDecision::Required {
                                 reason: format!(
                                     "active for {}s, max lifetime {}s",
-                                    elapsed.num_seconds(),
+                                    elapsed.as_secs(),
                                     max_lifetime.as_secs()
                                 ),
                                 source: ExpirationSource::MaxLifetimeExceeded,
@@ -1454,11 +1454,11 @@ impl Keystore {
                         }
 
                         let warn_secs = (max_lifetime.as_secs() as f64 * 0.9) as i64;
-                        if elapsed.num_seconds() >= warn_secs {
-                            let remaining = max_chrono - elapsed;
+                        if elapsed.as_secs() >= warn_secs {
+                            let remaining = lifetime - elapsed;
                             return ExpirationDecision::Warning {
                                 reason: "max lifetime expiring soon".to_string(),
-                                remaining: remaining.to_std().unwrap_or(Duration::ZERO),
+                                remaining: remaining.try_into().unwrap_or(Duration::ZERO),
                                 source: ExpirationSource::MaxLifetimeExceeded,
                             };
                         }
@@ -1691,7 +1691,7 @@ impl Keystore {
             .map_err(|e| EncryptError(format!("seal: {}", e)))?;
 
         meta.usage_count += 1;
-        meta.updated_at = Utc::now();
+        meta.updated_at = Timestamp::now();
         self.storage
             .put(&meta)
             .map_err(|e| EncryptError(e.to_string()))?;
@@ -1709,7 +1709,7 @@ impl Keystore {
             key_id: key_id.as_str().to_string(),
             key_version: meta.current_version,
             ciphertext_hex: hex::encode(&ciphertext),
-            encrypted_at: Utc::now(),
+            encrypted_at: Timestamp::now(),
         })
     }
 
@@ -2061,7 +2061,7 @@ impl Keystore {
             }));
         }
         meta.state = target;
-        meta.updated_at = Utc::now();
+        meta.updated_at = Timestamp::now();
         Ok(())
     }
 
@@ -2168,7 +2168,7 @@ impl Keystore {
             .security_metrics(total, compliant))
     }
 
-    pub fn threat_history(&self) -> Vec<(chrono::DateTime<Utc>, ThreatLevel, String)> {
+    pub fn threat_history(&self) -> Vec<(Timestamp, ThreatLevel, String)> {
         self.threat.lock().unwrap().level_history().to_vec()
     }
 
@@ -2317,7 +2317,7 @@ impl Keystore {
         }
 
         let id = KeyId::generate();
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         // P372: Delegate to citadel-signer — single ML-DSA algorithm surface.
         // generate_keypair() returns (vk_bytes: Vec<u8>, seed: Zeroizing<[u8; 32]>)
@@ -2504,7 +2504,7 @@ impl Keystore {
             key_id: key_id.as_str().to_string(),
             key_version: kv.version,
             signature_hex: hex::encode(&sig_bytes),
-            signed_at: Utc::now(),
+            signed_at: Timestamp::now(),
         })
     }
 
@@ -2603,7 +2603,7 @@ pub struct SignedPayload {
     /// Hex-encoded ML-DSA-65 signature (3309 bytes → 6618 hex chars).
     pub signature_hex: String,
     /// When the signing operation was performed.
-    pub signed_at: chrono::DateTime<Utc>,
+    pub signed_at: Timestamp,
 }
 
 /// Error from `Keystore::sign()`.

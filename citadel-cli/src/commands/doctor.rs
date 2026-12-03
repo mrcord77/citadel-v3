@@ -4,21 +4,16 @@
 
 use crate::CliContext;
 use citadel_keystore::{
-    doctor::{run_all_checks, CheckStatus},
-    storage::{FileBackend, StorageBackend},
+    doctor::{run_checks_with_inventory, CheckStatus},
+    storage::FileBackend,
 };
 
 pub async fn run(ctx: &CliContext) -> i32 {
     let has_master_key = std::env::var("CITADEL_MASTER_KEY").is_ok();
     let data_dir_str = ctx.data_dir.to_string_lossy().to_string();
 
-    // Load keys from disk (best-effort — if storage fails, still run other checks).
-    let keys = match FileBackend::new(ctx.keys_dir()) {
-        Ok(storage) => storage.list().unwrap_or_default(),
-        Err(_) => Vec::new(),
-    };
+    let keys = FileBackend::inspect_keys(&ctx.keys_dir());
 
-    // Gather policies from a temporary keystore (reads env).
     let policies: Vec<(String, citadel_keystore::KeyPolicy)> = vec![
         (
             "default-dek".into(),
@@ -30,10 +25,10 @@ pub async fn run(ctx: &CliContext) -> i32 {
         ),
     ];
 
-    let report = run_all_checks(
+    let report = run_checks_with_inventory(
         &data_dir_str,
         has_master_key,
-        &keys,
+        keys.as_deref(),
         &policies,
         // P113: CLI doctor reads env to infer replay backend — it is NOT querying a live API.
         // This reflects the CITADEL_REPLAY_STORE value in the current shell environment.

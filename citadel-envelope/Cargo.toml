@@ -18,10 +18,10 @@ path = "src/lib.rs"
 # Exact pin with zeroization and system randomness; deterministic access is
 # exposed only through the KAT feature for final-standard vectors.
 # See PROVIDER_BAKEOFF_2026.md and PROVIDER_DECISION_LOG.md.
-ml-kem = { version = "=0.3.2", default-features = false, features = ["getrandom", "zeroize"] }
+ml-kem = { version = "=0.3.3", default-features = false, features = ["getrandom", "zeroize"] }
 
 # X25519 ECDH - classical KEM for hybrid defense-in-depth
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"] }
 
 # P-384 ECDH — classical arm of suite 0xA4 (CNSA 2.0 category 5 pairing).
 # `default-features = false` deliberately: the default set pulls ecdsa + pkcs8 + pem,
@@ -29,7 +29,7 @@ x25519-dalek = { version = "2", features = ["static_secrets"] }
 # key-serialization code that would otherwise land in the audit surface stays out of the
 # build entirely. Feature set measured in the P1 supply-chain probe
 # (eem/033R_P1_supply_chain_receipt.md): 50 crates scanned, zero advisories, and p384
-# resolves onto the same RustCrypto generation ml-kem 0.3.2 already pins.
+# resolves onto the same RustCrypto generation ml-kem uses.
 p384 = { version = "0.14", default-features = false, features = ["ecdh", "arithmetic", "alloc"] }
 
 # Symmetric cryptography. `zeroize` is enabled down the whole cipher stack so the

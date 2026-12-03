@@ -5,7 +5,7 @@
 //! Combines classical ECDH (X25519) with post-quantum KEM (ML-KEM-768).
 //! Security holds if *either* primitive remains secure (defense-in-depth).
 //!
-//! ML-KEM-768 provider: RustCrypto `ml-kem` 0.3.2.
+//! ML-KEM-768 provider: RustCrypto `ml-kem` 0.3.3.
 //! Selected by the Packet 006 preregistered provider gate; see
 //! PROVIDER_BAKEOFF_2026.md. Citadel v1 retains the legacy expanded private-key
 //! encoding for compatibility while validating it at import.
@@ -35,7 +35,6 @@ use ml_kem::{
 };
 #[allow(deprecated)]
 use ml_kem::{ml_kem_768::ExpandedDecapsulationKey, ExpandedKeyEncoding};
-use rand_core::OsRng;
 use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey, StaticSecret};
 
 use crate::error::{DecryptionError, EncodingError};
@@ -376,7 +375,7 @@ impl KemProvider for HybridX25519MlKem768Provider {
     type SecretKey = SecretKey;
 
     fn keygen() -> (PublicKey, SecretKey) {
-        let x25519_sk = StaticSecret::random_from_rng(OsRng);
+        let x25519_sk = StaticSecret::random();
         let x25519_pk = X25519PublicKey::from(&x25519_sk);
 
         let (mlkem_sk, mlkem_pk) = MlKem768::generate_keypair();
@@ -388,7 +387,7 @@ impl KemProvider for HybridX25519MlKem768Provider {
     }
 
     fn encapsulate(pk: &PublicKey) -> Result<(Zeroizing<Vec<u8>>, Vec<u8>), EncodingError> {
-        let x25519_eph = EphemeralSecret::random_from_rng(OsRng);
+        let x25519_eph = EphemeralSecret::random();
         let x25519_eph_pk = X25519PublicKey::from(&x25519_eph);
         let x25519_ss = x25519_eph.diffie_hellman(pk.x25519());
         if !x25519_ss.was_contributory() {

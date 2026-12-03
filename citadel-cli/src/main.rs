@@ -50,8 +50,8 @@ struct Cli {
     data_dir: PathBuf,
 
     /// Output format: text (default) or json.
-    #[arg(long, default_value = "text", global = true)]
-    output: String,
+    #[arg(long, global = true)]
+    output: Option<String>,
 
     #[command(subcommand)]
     command: Commands,
@@ -135,7 +135,7 @@ async fn main() {
         .init();
 
     let cli = Cli::parse();
-    let ctx = CliContext::new(cli.data_dir, &cli.output);
+    let ctx = CliContext::new(cli.data_dir, cli.output.as_deref().unwrap_or("text"));
 
     let exit_code = match cli.command {
         Commands::Doctor => doctor::run(&ctx).await,

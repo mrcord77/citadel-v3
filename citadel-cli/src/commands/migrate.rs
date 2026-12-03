@@ -5,11 +5,10 @@
 use crate::CliContext;
 use citadel_keystore::{
     migration::{plan_migration, MigrationOptions},
-    storage::{FileBackend, StorageBackend},
-    AuditSinkSync, FileAuditSink, IntegrityChainSink, KeyId, KeyState, KeyType, Keystore,
+    storage::FileBackend,
+    KeyId, KeyState, KeyType,
 };
 use clap::Subcommand;
-use std::sync::Arc;
 
 #[derive(Subcommand, Debug)]
 pub enum MigrateAction {
@@ -62,15 +61,13 @@ async fn cmd_hierarchy(
         return 1;
     }
 
-    let storage = match FileBackend::new(ctx.keys_dir()) {
-        Ok(s) => s,
+    let keys = match FileBackend::inspect_keys(&ctx.keys_dir()) {
+        Ok(keys) => keys,
         Err(e) => {
-            eprintln!("Error: {}", e);
+            eprintln!("Error: cannot list keys: {}", e);
             return 1;
         }
     };
-
-    let keys = storage.list().unwrap_or_default();
     let opts = MigrationOptions {
         root_name: root_name.into(),
         domain_name: domain_name.into(),
@@ -114,6 +111,9 @@ async fn cmd_hierarchy(
     }
 
     if dry_run {
+        if ctx.output_json {
+            return 0;
+        }
         println!();
         println!("  Dry run — no changes made. Run with --execute to apply.");
         return 0;
@@ -128,10 +128,13 @@ async fn cmd_hierarchy(
     // P082: removed set_var("CITADEL_ALLOW_PLAINTEXT_KEYS") and set_var("CITADEL_ENV")
     // Production migration requires CITADEL_MASTER_KEY — validated by Keystore::new().
 
-    let audit_path = ctx.audit_path();
-    let file_sink: Arc<dyn AuditSinkSync> = Arc::new(FileAuditSink::new(&audit_path));
-    let audit: Arc<dyn AuditSinkSync> = Arc::new(IntegrityChainSink::new(file_sink));
-    let ks = Keystore::new(Arc::new(storage), audit);
+    let ks = match super::key::open_keystore(ctx) {
+        Ok(ks) => ks,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 1;
+        }
+    };
 
     let mut created_ids: std::collections::HashMap<String, KeyId> =
         std::collections::HashMap::new();
@@ -140,13 +143,12 @@ async fn cmd_hierarchy(
     // P092 — Pre-populate created_ids from existing storage so that pre-existing
     // Root/Domain/KEK are correctly found as parents for newly-created children.
     // Without this, Domain created when Root already exists gets parent_id=None.
-    let all_existing = ks.list_keys().await.unwrap_or_default();
     for (target_name, target_type) in &[
         (root_name, KeyType::Root),
         (domain_name, KeyType::Domain),
         (kek_name, KeyType::KeyEncrypting),
     ] {
-        if let Some(existing) = all_existing.iter().find(|k| {
+        if let Some(existing) = keys.iter().find(|k| {
             k.name.as_str() == *target_name
                 && k.key_type == *target_type
                 && k.state == KeyState::Active
@@ -168,11 +170,20 @@ async fn cmd_hierarchy(
             "KeyEncrypting" => KeyType::KeyEncrypting,
             _ => KeyType::DataEncrypting,
         };
-        let parent = key_spec
-            .parent_name
-            .as_ref()
-            .and_then(|pname| created_ids.get(pname))
-            .cloned();
+        let parent = match &key_spec.parent_name {
+            Some(name) => match created_ids.get(name) {
+                Some(id) => Some(id.clone()),
+                None => {
+                    eprintln!(
+                        "  Error: parent '{}' unavailable for '{}'",
+                        name, key_spec.name
+                    );
+                    errors += 1;
+                    continue;
+                }
+            },
+            None => None,
+        };
 
         match ks.generate(&key_spec.name, kt, None, parent).await {
             Ok(id) => {
@@ -206,7 +217,7 @@ async fn cmd_hierarchy(
                         println!(
                             "  Rewrapped '{}' ({}) under new KEK",
                             rewrap_spec.key_name,
-                            &rewrap_spec.key_id[..8.min(rewrap_spec.key_id.len())]
+                            rewrap_spec.key_id.chars().take(8).collect::<String>()
                         );
                     }
                     Err(e) => {

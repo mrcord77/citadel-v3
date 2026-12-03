@@ -207,7 +207,42 @@ impl FileBackend {
         self.dir.join(format!("{}.json", id.as_str()))
     }
 
-    fn read_key_file(&self, path: &Path) -> Result<KeyMetadata, KeystoreError> {
+    /// Read one record without creating the storage directory or altering permissions.
+    pub fn inspect_key(dir: &Path, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
+        let path = dir.join(format!("{}.json", id.as_str()));
+        let data = match std::fs::read_to_string(path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(KeystoreError::StorageError(format!("read: {}", e))),
+        };
+        serde_json::from_str(&data)
+            .map(Some)
+            .map_err(|e| KeystoreError::StorageError(format!("parse: {}", e)))
+    }
+
+    /// Inspect an inventory without initializing storage or changing its permissions.
+    /// A store that has not yet been created has no keys.
+    pub fn inspect_keys(dir: &Path) -> Result<Vec<KeyMetadata>, KeystoreError> {
+        match std::fs::read_dir(dir) {
+            Ok(entries) => Self::read_entries(entries),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(KeystoreError::StorageError(format!("readdir: {}", e))),
+        }
+    }
+
+    fn read_entries(entries: std::fs::ReadDir) -> Result<Vec<KeyMetadata>, KeystoreError> {
+        let mut keys = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| KeystoreError::StorageError(format!("entry: {}", e)))?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                keys.push(Self::read_key_file(&path)?);
+            }
+        }
+        Ok(keys)
+    }
+
+    fn read_key_file(path: &Path) -> Result<KeyMetadata, KeystoreError> {
         let data = std::fs::read_to_string(path)
             .map_err(|e| KeystoreError::StorageError(format!("read: {}", e)))?;
         serde_json::from_str(&data)
@@ -217,11 +252,7 @@ impl FileBackend {
 
 impl StorageBackend for FileBackend {
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
-        let path = self.key_path(id);
-        if !path.exists() {
-            return Ok(None);
-        }
-        self.read_key_file(&path).map(Some)
+        Self::inspect_key(&self.dir, id)
     }
 
     fn put(&self, meta: &KeyMetadata) -> Result<(), KeystoreError> {
@@ -270,17 +301,9 @@ impl StorageBackend for FileBackend {
     }
 
     fn list(&self) -> Result<Vec<KeyMetadata>, KeystoreError> {
-        let mut keys = Vec::new();
         let entries = std::fs::read_dir(&self.dir)
             .map_err(|e| KeystoreError::StorageError(format!("readdir: {}", e)))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| KeystoreError::StorageError(format!("entry: {}", e)))?;
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                keys.push(self.read_key_file(&path)?);
-            }
-        }
-        Ok(keys)
+        Self::read_entries(entries)
     }
 
     fn list_by_state(&self, state: KeyState) -> Result<Vec<KeyMetadata>, KeystoreError> {
@@ -337,12 +360,12 @@ impl StorageBackend for FileBackend {
 mod file_backend_concurrency_tests {
     use super::*;
     use crate::types::KeyType;
-    use chrono::Utc;
+    use jiff::Timestamp;
     use std::collections::HashMap;
     use std::sync::{Arc, Barrier};
 
     fn metadata(usage_count: u64) -> KeyMetadata {
-        let now = Utc::now();
+        let now = Timestamp::now();
         KeyMetadata {
             id: KeyId::new("concurrent-put"),
             name: "concurrent-put".into(),

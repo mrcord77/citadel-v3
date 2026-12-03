@@ -51,7 +51,7 @@
 use crate::dsa;
 use crate::error::AssertionError;
 use crate::wire::CNA_VERSION;
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 use rand_core::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -93,6 +93,15 @@ pub struct CitadelAssertion {
     pub signature_hex: String,
 }
 
+fn expiration_after(now: i64, ttl_secs: u64) -> Result<i64, AssertionError> {
+    now.checked_add_unsigned(ttl_secs)
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+        .map(|expiry| expiry.as_second())
+        .ok_or_else(|| {
+            AssertionError("assertion lifetime exceeds supported timestamp range".into())
+        })
+}
+
 impl CitadelAssertion {
     /// P382 — Build an unsigned assertion with a clearly-empty signature.
     ///
@@ -117,8 +126,8 @@ impl CitadelAssertion {
         sealed_claims_key_version: Option<u32>,
     ) -> Result<Self, AssertionError> {
         use rand_core::RngCore;
-        let now = Utc::now().timestamp();
-        let expires_at = now + ttl_secs as i64;
+        let now = Timestamp::now().as_second();
+        let expires_at = expiration_after(now, ttl_secs)?;
         let mut id_bytes = [0u8; 16];
         rand_core::OsRng.fill_bytes(&mut id_bytes);
         let assertion_id = hex::encode(id_bytes);
@@ -210,7 +219,7 @@ impl CitadelAssertion {
         }
 
         // Expiry check
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().as_second();
         if self.expires_at <= now {
             return Err(AssertionError(format!(
                 "assertion expired at {} (now {})",
@@ -238,14 +247,10 @@ impl CitadelAssertion {
             assertion_id: self.assertion_id.clone(),
             signing_key_id: self.signing_key_id.clone(),
             signing_key_version: self.signing_key_version,
-            issued_at: Utc
-                .timestamp_opt(self.issued_at, 0)
-                .single()
-                .unwrap_or_else(Utc::now),
-            expires_at: Utc
-                .timestamp_opt(self.expires_at, 0)
-                .single()
-                .unwrap_or_else(Utc::now),
+            issued_at: Timestamp::from_second(self.issued_at)
+                .map_err(|_| AssertionError("invalid issued_at timestamp".into()))?,
+            expires_at: Timestamp::from_second(self.expires_at)
+                .map_err(|_| AssertionError("invalid expires_at timestamp".into()))?,
             has_sealed_claims: self.sealed_claims_hex.is_some(),
         })
     }
@@ -263,9 +268,9 @@ pub struct VerifiedClaims {
     /// Which version of that key.
     pub signing_key_version: u32,
     /// When the assertion was issued.
-    pub issued_at: DateTime<Utc>,
+    pub issued_at: Timestamp,
     /// When the assertion expires.
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Timestamp,
     /// Whether sealed (encrypted) claims are present.
     pub has_sealed_claims: bool,
 }
@@ -364,8 +369,8 @@ impl CitadelAssertionIssuer {
         sealed_claims_key_id: Option<String>,
         sealed_claims_key_version: Option<u32>,
     ) -> Result<CitadelAssertion, AssertionError> {
-        let now = Utc::now().timestamp();
-        let expires_at = now + ttl_secs as i64;
+        let now = Timestamp::now().as_second();
+        let expires_at = expiration_after(now, ttl_secs)?;
 
         // Generate random assertion ID (16 bytes = 32 hex chars)
         let mut id_bytes = [0u8; 16];
@@ -434,7 +439,7 @@ mod tests {
 
         let mut assertion = issuer.issue(claims, 1).expect("issue");
         // Force expiry by setting expires_at in the past
-        assertion.expires_at = Utc::now().timestamp() - 100;
+        assertion.expires_at = Timestamp::now().as_second() - 100;
 
         let result = assertion.verify(&vk);
         assert!(result.is_err(), "expired assertion must be rejected");

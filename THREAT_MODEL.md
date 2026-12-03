@@ -24,11 +24,11 @@ Two wire suites are supported, selected by the suite byte and additively staged
 
 ## What Citadel V3 protects against
 
-### Confirmed by tests (328+ passing, 0 failures)
+### Evidence by threat and operating condition
 
 | Threat | Protection | Test |
 |--------|-----------|------|
-| Replay attack (same ciphertext submitted twice) | Stateful nonce tracking — second attempt rejected | `p066_fail_closed_replay_store_denies_decrypt` |
+| Replay attack (same ciphertext submitted twice) | Managed decryption consumes a claim for the retention period | `it_replay_spam_concurrency_is_safe` |
 | Replay attack across server restart | FileReplayStore persists nonces to disk | Live test confirmed |
 | Ciphertext tampering (any bit flip) | AES-256-GCM authentication tag | `bit_flip_anywhere_fails`, `every_byte_is_authenticated` |
 | Wrong key | KEM decapsulation fails — implicit rejection | `wrong_key_fails`, `wrong_key_rejected` |
@@ -37,7 +37,7 @@ Two wire suites are supported, selected by the suite byte and additively staged
 | Truncated/malformed ciphertext | Structured parsing fails safely | `truncated_fails`, `truncated_ciphertext_rejected` |
 | Random garbage as ciphertext | Does not panic, returns error | `decryption_never_panics_on_garbage` |
 | Key hierarchy violation (revoked parent) | Hierarchy check blocks child key access | `revoked_kek_blocks_dek_decrypt` |
-| Corrupted ciphertext poisoning replay slot | Replay slot only marked after successful decrypt | `p089_corrupted_ciphertext_does_not_poison_replay_slot` |
+| Corrupted ciphertext poisoning replay slot | Reserve before opening, release on decryption failure; release errors conservatively retain the reservation | `p089_corrupted_ciphertext_does_not_poison_replay_slot` |
 | Malformed API input | Structured rejection before crypto operations | `it_malformed_json_returns_4xx` |
 | Auth brute force / key spam | Rate limiter (20 rps default, configurable) | `it_rate_limit_activates_under_spam` |
 | Auth failures leaving no evidence | Written to tamper-evident JSONL audit chain | `AuthFailed` in AuditAction |
@@ -57,8 +57,8 @@ These are explicit non-goals or unverified properties:
 
 ### Key-material timing independence
 
-ML-KEM-768 decapsulation shows a small key-value-dependent timing distribution
-on the tested x86-64 host. The isolated final-private-byte class crossed the
+Earlier ML-KEM-768 measurements showed a small key-value-dependent timing distribution
+on the tested x86-64 host. The 0.3.3 CBD fix and its regression checks are recorded in `TIMING.md`. The isolated final-private-byte class crossed the
 screen in both the RustCrypto release provider and libcrux while random-label
 controls passed; an independent monotonic-clock sample corroborated a tiny
 distribution effect. This is retained as a local/co-resident side-channel
@@ -160,18 +160,18 @@ document must never state a stronger claim than those.
 |-----------|-----------|----------|-------|---------|--------|
 | KEM classical (`0xA3`) | X25519 ECDH | RFC 7748 | x25519-dalek | 2.x | Stable |
 | KEM classical (`0xA4`) | P-384 ECDH | NIST SP 800-186 / SEC1 | p384 | =0.14.0 | RustCrypto pure Rust; `subtle` + constant-time formulas, generated assembly not vendor-assessed; not independently audited |
-| KEM post-quantum (`0xA3`) | ML-KEM-768 | NIST FIPS 203 | ml-kem | =0.3.2 | RustCrypto pure Rust; not independently audited |
-| KEM post-quantum (`0xA4`) | ML-KEM-1024 | NIST FIPS 203 | ml-kem | =0.3.2 | RustCrypto pure Rust; not independently audited |
-| AEAD | AES-256-GCM | NIST SP 800-38D | aes-gcm | 0.10 | Stable |
+| KEM post-quantum (`0xA3`) | ML-KEM-768 | NIST FIPS 203 | ml-kem | =0.3.3 | RustCrypto pure Rust; not independently audited |
+| KEM post-quantum (`0xA4`) | ML-KEM-1024 | NIST FIPS 203 | ml-kem | =0.3.3 | RustCrypto pure Rust; not independently audited |
+| AEAD | AES-256-GCM | NIST SP 800-38D | aes-gcm | 0.11 | Stable |
 | KDF | HKDF-SHA256 | RFC 5869 | hkdf | 0.12 | Stable |
 | MAC (API auth) | HMAC-SHA256 | RFC 2104 | hmac | 0.12 | Stable |
 | Signing (optional) | ML-DSA-65 | NIST FIPS 204 | ml-dsa | =0.1.0-rc.9 | RustCrypto (pure Rust) |
 
-**Hybrid security guarantee:** An attacker must break BOTH the classical arm (X25519
-for `0xA3`, P-384 for `0xA4`) AND the post-quantum arm (ML-KEM-768 / ML-KEM-1024) to
-recover the shared secret. If either primitive is compromised (by cryptanalysis or
-implementation flaw), the other still protects the plaintext. This is the property
-machine-checked by the combiner proofs (see Formal verification).
+**Hybrid security guarantee:** The formal model establishes derived-key secrecy
+under the surviving-arm and KDF assumptions stated above. The implementation
+still requires correct parsing, randomness, key handling and secret-independent
+execution. An implementation defect affecting those shared mechanisms falls
+outside the modeled one-arm compromise.
 
 ---
 
@@ -179,11 +179,11 @@ machine-checked by the combiner proofs (see Formal verification).
 
 | Protection | Implementation |
 |-----------|---------------|
-| Opaque errors | All decrypt failures return identical error type and HTTP status |
+| Opaque errors | Envelope SDK open failures use one error type. HTTP authentication, authorization, rate limiting and service health have separate responses. |
 | Response floor | Deadline-style minimum response time prevents timing cliff |
 | Rate limiting | Three-tier (per-key, per-domain, global) with configurable thresholds |
 | No raw KEM endpoint | Decapsulation is never exposed independently of the authenticated envelope |
-| Audit logging | All auth failures and key lifecycle events logged to tamper-evident JSONL |
+| Audit logging | Credential-check failures and key lifecycle events are recorded in the local JSONL chain |
 
 ---
 

@@ -195,14 +195,15 @@ This is a critical operational concern — choose your replay backend knowing wh
 |---------|----------------------|--------------------------|--------------------------|---------|
 | Memory | *(unset + dev mode)* | **No** | Up to TTL (24h default) | Development only |
 | File | `file` | **Yes** | None | Single-node production |
-| Redis | `redis` | **Yes** | None | Multi-node production |
+| Redis | `redis` | While Redis retains the claim | Depends on persistence and failover | Shared replay service |
 
 > **Memory backend restart risk:** If the API restarts, all nonces seen before the restart are forgotten. An attacker who captured a ciphertext can replay it within the TTL window. This is acceptable in development. **Never use memory replay in production.**
 
 > **File backend restart safety:** Nonces are claimed atomically and written to `CITADEL_DATA_DIR/replay.json` on every successful claim(). A restart reloads the file. TTL-expired entries are purged on load. Single-node only — not safe if multiple API instances share the same data directory.
 
-> **Redis backend:** Nonces are stored in Redis with TTL. Restarts reconnect to the same Redis instance. Safe for multi-node deployments.
-> The production compose configures Redis automatically.
+> **Redis backend:** API instances can contend for a claim in one Redis database. Credential revocation and audit-chain ownership use separate state. The supplied Kubernetes deployment runs one API replica and replaces it during updates, which introduces downtime. Run only one API writer per data volume. The doctor init container accepts advisory exit code 2 for a fresh store and stops on failures.
+
+Before supporting concurrent API replicas, credential mutations need shared, consistent state, and auditing needs a coordinated writer or separately identified per-instance chains. Acceptance should include revoking a credential on one replica and observing rejection on every other replica immediately after acknowledgement, including during rolling replacement.
 
 Dashboard: `https://citadel.yourdomain.com`
 API: `https://citadel.yourdomain.com/api/status`
@@ -334,6 +335,17 @@ If you have an existing deployment with `CITADEL_API_KEY`:
 4. Remove `CITADEL_API_KEY` from your environment
 5. Switch to `docker-compose-production.yml` when ready for TLS
 
+Set `CITADEL_DOMAIN` to the public hostname for Caddy. The default hostname is
+`localhost`, which uses Caddy's local CA. The TLS Compose file publishes ports
+80 and 443 and keeps the API on the internal Compose network.
+
+When upgrading an existing ephemeral Redis replay store, quiesce decryption
+and preserve all live claims and their remaining TTLs before switching stores,
+or keep decryption paused for the full replay TTL. Enabling persistence on a
+new volume cannot recover claims from the previous process. The Kubernetes
+manifest requires a provisioned `ReadWriteOnce` volume. Both Redis manifests
+use synchronous append-only persistence and reject writes at the memory limit.
+
 No key material migration is needed — the data directory is unchanged.
 
 ---
@@ -375,9 +387,18 @@ frequency boost using the host's supported controls. The WSL validation host
 does not prove those production host controls. Do not claim physical
 side-channel resistance or universally constant execution.
 
+### Restoring a key backup
+
+Stop the API and other key writers before restoring. Run `citadel backup restore
+<path> --overwrite --dry-run` against the intended destination to check for
+conflicts. Restore compares the backup with the existing records before writing.
+It rejects a snapshot that would reactivate a revoked or destroyed key. If the
+destination is empty or has itself been rolled back, reconcile the snapshot with
+independently retained revocations before serving requests.
+
 ### FileReplayStore growth
-FileReplayStore is append-only. It does not evict expired entries from disk.
-For long-running deployments:
-- Monitor replay.json file size
-- Use CITADEL_REPLAY_STORE=redis for production (bounded by Redis TTL)
-- Or schedule periodic maintenance to prune expired entries
+
+The file backend rewrites the live replay claims to an atomic snapshot on each
+successful claim or release. Expired entries are omitted from the next write.
+Snapshot size and write cost grow with the number of claims inside the TTL.
+Use Redis for shared replay protection across API instances.

@@ -1,23 +1,29 @@
 # Citadel V3 — Validation Matrix
 
 **Tag:** citadel-v3-beta-001  
-**Current status:** Beta-stage (see [SECURITY_MATURITY.md](SECURITY_MATURITY.md)). Alpha Freeze
+**Project status:** Beta-stage (see [SECURITY_MATURITY.md](SECURITY_MATURITY.md)). Alpha Freeze
 and Hardened Alpha gates below are both superseded by validation work completed since —
 machine-checked combiner proofs for both suites, an independent adversarial falsification
 audit, ACVP vectors now passing, and the CMVP-validated FIPS backend pin. No independent
 third-party audit has been performed; see [SECURITY.md](SECURITY.md#what-we-do-not-claim).
 
-**Current CI run (re-verified 2026-08-06):**
+**Local claim review, 2026-12-03.** The Linux workspace ran 449 passing tests
+with nine ignored. The permission-denied startup test also passed separately as
+an unprivileged user. The live Linux HTTP harness passed 53 checks. On Windows
+the API scenario portion of the PowerShell harness passed 19 checks with no
+skips. These observations cover the single-writer configuration. Replica
+failover, cluster rollout, and independent cryptographic review remain separate.
+
+**Historical CI run (2026-08-06):**
 [run 31141328479](https://github.com/mrcord77/citadel-v3/actions/runs/31141328479) —
 **435 passed / 0 failed / 9 ignored** (default workspace test suite),
 **44 passed / 0 failed / 0 ignored** (ACVP/KAT fixed vectors, `--features kat`),
-**21 passed / 0 failed / 0 ignored** (volume/stress tests). Every named test in the
-tables below is part of this passing run unless marked otherwise. `cargo audit` and
-Docker-image health-check both green on the same run.
+**21 passed / 0 failed / 0 ignored** (volume/stress tests). The run records results for its own revision. Script checks and external
+deployment properties need separate evidence.
 
-**Baseline validation run (below):** 20260501_200031 — the per-row "Last Run" dates are
-that original run's record, kept for history; the current CI run above confirms every
-row is still passing today, not just re-worded as current.
+**Baseline validation run:** 20260501_200031. Dates in the tables identify
+historical observations. A passing example establishes only the behavior its
+assertions actually check.
 
 ---
 
@@ -28,7 +34,7 @@ row is still passing today, not just re-worded as current.
 | X25519 + ML-KEM-768 hybrid KEM | `primitive_kat_*` | citadel-envelope | ✅ PASS | 20260501 | Self-consistency only, not ACVP vectors |
 | AES-256-GCM authenticated encryption | `p006_*`, `p007_*` | citadel-envelope | ✅ PASS | 20260501 | — |
 | HKDF-SHA256 key derivation | `hkdf_kat_*` | citadel-envelope | ✅ PASS | 20260501 | — |
-| Wrong-key isolation (IND-CCA2 property) | `p012_wrong_key_*` | citadel-envelope | ✅ PASS | 20260501 | — |
+| Wrong recipient key rejected | `roundtrip::wrong_key_fails` | citadel-envelope | ✅ PASS | historical | Single negative example. IND-CCA2 is a cryptographic security notion. |
 | ML-KEM ACVP/NIST official vectors | `nist_acvp_kat`, `acvp_mlkem1024`, `production_mlkem_acvp` | citadel-envelope | ✅ PASS (60/60) | current | Superseded — see [SECURITY.md](SECURITY.md#cryptographic-provider-assurance) |
 
 **Suite `0xA4` (P-384 + ML-KEM-1024):** added after this baseline run; not itemized row-by-row
@@ -38,6 +44,16 @@ combiner proofs in `gauntlet/tier12_combiner_proof/` (CTD2 P-384 and ML-KEM-1024
 VERIFIED). See [SECURITY_GUARANTEES.md](SECURITY_GUARANTEES.md) for the full primitive table.
 
 ---
+
+## Claim boundaries and acceptance criteria
+
+| Claim | Evidence and scope | What would strengthen it |
+|---|---|---|
+| A tenant sees only its authorized inventory | `p238_scoped_key_cannot_list_other_domain` checks the complete key-ID set. `p241_scoped_admin_cannot_list_other_domain_api_keys` checks that only the local credential is visible with global, other-domain, and overlapping credentials present. | Exercise both endpoints across independently deployed API instances before extending this result to that topology. |
+| API credential revocation | Live HTTP checks cover revocation on one running server and after restart. Each process owns an in-memory credential table. The deployment uses one API writer. | For active-active service, require revocation acknowledged on replica A to take effect immediately on B, and verify audit continuity under concurrent mutations and replacement. |
+| Managed decryption consumes a ciphertext within the replay TTL | The HTTP restart harness checks one success and nine rejections, then checks retained claims after process termination with the file backend. The bare envelope SDK has no replay store. | For Redis HA, confirm that an acknowledged claim is still present after promotion while two API instances serve requests. A single Redis container restart tests a different condition. |
+| Key recovery after revocation | Backup verification authenticates the saved snapshot. CLI overwrite restore rejects rollback of a revoked or destroyed key when its destination record survives. | If revocation must survive disaster recovery, reconcile restores against an independently retained revocation record. Test a backup taken before revocation and require the restored key to remain unusable. |
+| The hybrid design retains secrecy with one surviving arm | The checked-in CryptoVerif models and receipts concern the derived key under the modeled assumptions. CTD2 exposes a public header and length. | Trace the shipped parser and KDF inputs to the model for each suite during independent implementation review. |
 
 ## Key Hierarchy Enforcement
 
@@ -73,10 +89,11 @@ VERIFIED). See [SECURITY_GUARANTEES.md](SECURITY_GUARANTEES.md) for the full pri
 
 | Scenario | Test Name | Status | Expected Behavior |
 |----------|-----------|--------|-------------------|
-| Truncated replay.json | `file_store_truncated_json_fails_closed` | ✅ PASS | Safe recovery or fail-closed |
-| Invalid JSON replay.json | `file_store_invalid_json_fails_safely` | ✅ PASS | Safe recovery or fail-closed |
-| Missing replay store at startup | validation script step | ✅ PASS | SAFE_FAILED_STARTUP (exit 1) |
-| Permission denied read | — | ⏳ PENDING | Fail-closed expected |
+| Truncated replay.json | `file_store_truncated_json_returns_err` | Regression test | Initialization returns an error |
+| Invalid JSON replay.json | `file_store_invalid_json_returns_err` | Regression test | Initialization returns an error |
+| Missing snapshot on first startup | `file_store_distinguishes_first_start_from_path_errors` | Regression test | Starts empty. Loss of a previous snapshot is indistinguishable from first startup. |
+| Non-directory path component | Same test | Regression test | Initialization returns an error |
+| Permission-denied read | `file_store_denied_directory_lookup_returns_err` | Separate unprivileged Unix CI step | Initialization returns an error when the parent directory cannot be traversed |
 
 ---
 
@@ -127,9 +144,13 @@ VERIFIED). See [SECURITY_GUARANTEES.md](SECURITY_GUARANTEES.md) for the full pri
 
 | Gate | Test | Status | Last Run |
 |------|------|--------|----------|
-| Missing replay store blocks startup | validation script step | ✅ PASS | 20260501_200031 |
-| Corrupt api-keys.json blocks startup | validation script step | ✅ PASS | 20260501_200031 |
-| Missing CITADEL_MASTER_KEY blocks startup | `it_health_no_auth_required` (dev mode only) | ✅ PASS | 20260501 |
+| Production replay backend selection absent | `Assert-StartupRejected -NoReplayStore` | Requires exit 1 and the missing-backend diagnostic | Linux and Windows live checks, 2026-12-03 |
+| Corrupt api-keys.json blocks startup | `Assert-StartupRejected` with invalid credential JSON | Requires exit 1 and the credential parse diagnostic | Linux and Windows live checks, 2026-12-03 |
+| Production master key absent | `Assert-StartupRejected -NoMasterKey` | Requires exit 1 and the missing-key diagnostic | Linux and Windows live checks, 2026-12-03 |
+
+The old harness counted any exception as success, and its first two checks threw
+for either process outcome. The development-mode health check previously cited
+for the third row did not exercise production startup.
 
 ---
 
@@ -177,16 +198,16 @@ VERIFIED). See [SECURITY_GUARANTEES.md](SECURITY_GUARANTEES.md) for the full pri
 ## Known Limitations
 
 - FileReplayStore is single-process only. Redis required for multi-instance.
-- ML-KEM-768 uses the `ml-kem` crate (currently pinned at v0.3.2), which carries an
+- ML-KEM-768 uses the `ml-kem` crate (currently pinned at v0.3.3), which carries an
   "experimental" designation in its own documentation. ACVP vectors pass (see above).
 - API key comparison uses `subtle::ConstantTimeEq` (see `citadel-api/src/main.rs`) — the
   HMAC-hash-equality note above is superseded.
 - No independent security audit has been performed.
-- Backup/restore does not enforce key state preservation (active/revoked) post-restore.
+- Restore into an empty or rolled-back destination requires independent revocation history to establish freshness.
 - **Minimum Rust version varies by crate** — see the `rust-version` field in each crate's
   `Cargo.toml` for its exact requirement; ml-kem's transitive dependencies require a
   toolchain new enough to parse the 2024 edition.
 
 ---
 
-*Baseline generated: 2026-05-02 | Re-verified against current CI (run 31141328479): 2026-08-06 | citadel-v3-beta-001*
+*Baseline generated: 2026-05-02 | Historical CI verification (run 31141328479): 2026-08-06 | citadel-v3-beta-001*

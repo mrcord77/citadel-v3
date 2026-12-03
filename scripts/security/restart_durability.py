@@ -112,10 +112,28 @@ try:
                    CITADEL_ENV='production', CITADEL_REPLAY_STORE='file',
                    CITADEL_DATA_DIR=td, CITADEL_PORT=str(port),
                    CITADEL_RATE_LIMIT_RPS='10000', CITADEL_RATE_LIMIT_BURST='20000')
+        for name in ('CITADEL_REPLAY_STORE', 'CITADEL_MASTER_KEY'):
+            config = env.copy()
+            del config[name]
+            rejected = subprocess.run([BINARY], env=config, capture_output=True, timeout=10)
+            check(f'missing {name} prevents production startup',
+                  rejected.returncode == 1 and f'[FATAL] {name} is not set.'.encode() in rejected.stderr)
+        with tempfile.TemporaryDirectory(prefix='citadel-bad-credentials-') as bad_dir:
+            (Path(bad_dir) / 'api-keys.json').write_text('{')
+            rejected = subprocess.run([BINARY], env={**env, 'CITADEL_DATA_DIR': bad_dir},
+                                      capture_output=True, timeout=10)
+            check('malformed credentials prevent production startup',
+                  rejected.returncode == 1 and b'[FATAL] api-keys.json exists but failed to parse:' in rejected.stderr)
         health = start(env)
         check('production-config server starts', health.get('status') == 'ok', health)
         check('missing credentials rejected', req('/api/status', key=None)[0] == 401)
         check('wrong credentials rejected', req('/api/status', key='wrong-test-key')[0] == 401)
+        audit_events = [json.loads(line) for line in (Path(td) / 'citadel-audit.jsonl').read_text().splitlines()]
+        reasons = [event['action']['AuthFailed']['reason'] for event in audit_events
+                   if isinstance(event['action'], dict) and 'AuthFailed' in event['action']]
+        check('missing and invalid credentials each leave audit evidence',
+              any(reason.startswith('missing or malformed authorization header') for reason in reasons)
+              and any(reason.startswith('invalid API key') for reason in reasons))
         root = create('root', 'Root')
         domain = create('domain-a', 'Domain', root)
         kek = create('kek-a', 'KeyEncrypting', domain)
@@ -165,6 +183,9 @@ try:
         scoped_key = scoped['api_key']
         check('scoped API key can read its own domain', req(f'/api/keys/{dek}', key=scoped_key)[0] == 200)
         check('scoped API key cannot read another domain', req(f'/api/keys/{dek2}', key=scoped_key)[0] == 403)
+        local, expected_plaintext = encrypt(dek)
+        code, body = decrypt(local, key=scoped_key)
+        check('scoped key decrypts within its domain', code == 200 and body.get('plaintext') == expected_plaintext)
         cross, _ = encrypt(dek2)
         code, body = decrypt(cross, key=scoped_key)
         check('cross-domain decrypt rejected', code == 400 and body.get('error') == 'operation failed', {'status':code})

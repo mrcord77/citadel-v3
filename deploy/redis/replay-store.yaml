@@ -12,6 +12,8 @@ metadata:
     app: citadel-redis
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: citadel-redis
@@ -24,6 +26,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 999
         runAsGroup: 999
+        fsGroup: 999
       containers:
         - name: redis
           image: redis:7-alpine
@@ -32,9 +35,16 @@ spec:
             - --maxmemory
             - 128mb
             - --maxmemory-policy
-            - allkeys-lru
+            - noeviction
             - --save
-            - ""              # Disable persistence — replay store is ephemeral by design
+            - ""
+            - --appendonly
+            - "yes"
+            - --appendfsync
+            - always
+          volumeMounts:
+            - name: replay-data
+              mountPath: /data
           ports:
             - containerPort: 6379
           resources:
@@ -58,6 +68,20 @@ spec:
               command: ["redis-cli", "ping"]
             initialDelaySeconds: 5
             periodSeconds: 5
+      volumes:
+        - name: replay-data
+          persistentVolumeClaim:
+            claimName: citadel-redis-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: citadel-redis-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
 ---
 apiVersion: v1
 kind: Service

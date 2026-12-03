@@ -121,7 +121,7 @@ fn cna_issue_and_verify_roundtrip() {
 fn cna_expired_assertion_is_rejected() {
     let (issuer, vk) = make_issuer();
     let mut assertion = issuer.issue(json!({"sub": "u1"}), 60).expect("issue");
-    assertion.expires_at = chrono::Utc::now().timestamp() - 1; // force expiry
+    assertion.expires_at = jiff::Timestamp::now().as_second() - 1; // force expiry
     assert!(assertion.verify(&vk).is_err(), "expired must be rejected");
 }
 
@@ -196,4 +196,30 @@ fn cna_with_sealed_claims_issues_correctly() {
 
     let verified = assertion.verify(&vk).expect("verify");
     assert!(verified.has_sealed_claims);
+}
+#[test]
+fn verifies_assertion_signed_by_d1c07d1() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/pre_jiff_assertion.json")).unwrap();
+    let assertion: citadel_signer::CitadelAssertion =
+        serde_json::from_value(fixture["assertion"].clone()).unwrap();
+    let vk = hex::decode(fixture["public_key"].as_str().unwrap()).unwrap();
+    let claims = assertion.verify(&vk).unwrap();
+    assert_eq!(claims.public_claims, json!({"fixture": true}));
+    assert_eq!(claims.issued_at.as_second(), assertion.issued_at);
+    assert_eq!(claims.expires_at.as_second(), assertion.expires_at);
+}
+
+#[test]
+fn rejects_unrepresentable_assertion_lifetime() {
+    assert!(citadel_signer::CitadelAssertion::build_unsigned(
+        "test",
+        1,
+        json!({}),
+        u64::MAX,
+        None,
+        None,
+        None
+    )
+    .is_err());
 }
