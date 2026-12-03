@@ -21,7 +21,7 @@ path = "src/lib.rs"
 ml-kem = { version = "=0.3.3", default-features = false, features = ["getrandom", "zeroize"] }
 
 # X25519 ECDH - classical KEM for hybrid defense-in-depth
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"] }
 
 # P-384 ECDH — classical arm of suite 0xA4 (CNSA 2.0 category 5 pairing).
 # `default-features = false` deliberately: the default set pulls ecdsa + pkcs8 + pem,
