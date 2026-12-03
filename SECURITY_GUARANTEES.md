@@ -142,8 +142,8 @@ Multiple API instances sharing a load balancer: per-IP rate limiting is per-inst
 |-----------|-----------|----------|---------|
 | KEM classical (`0xA3`) | X25519 ECDH | RFC 7748 | x25519-dalek 2.x |
 | KEM classical (`0xA4`) | P-384 ECDH | NIST SP 800-186 / SEC1 | p384 =0.14.0 |
-| KEM post-quantum (`0xA3`) | ML-KEM-768 | NIST FIPS 203 | ml-kem =0.3.2 |
-| KEM post-quantum (`0xA4`) | ML-KEM-1024 | NIST FIPS 203 | ml-kem =0.3.2 |
+| KEM post-quantum (`0xA3`) | ML-KEM-768 | NIST FIPS 203 | ml-kem =0.3.3 |
+| KEM post-quantum (`0xA4`) | ML-KEM-1024 | NIST FIPS 203 | ml-kem =0.3.3 |
 | AEAD | AES-256-GCM | NIST SP 800-38D | aes-gcm 0.11 |
 | KDF | HKDF-SHA256 | RFC 5869 | hkdf 0.12 |
 | MAC (auth) | HMAC-SHA256 | RFC 2104 | hmac 0.12 |

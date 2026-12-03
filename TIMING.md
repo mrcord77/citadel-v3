@@ -30,23 +30,25 @@ Public inputs / public outcomes:
 - API errors for decrypt failures must stay opaque.
 - Remote `/api/decrypt` responses use a deadline-style response floor so obvious traffic-analysis cliffs do not expose key existence or lifecycle state.
 
-## Known limitation: key-value-dependent decapsulation timing (platform-level)
+## ML-KEM-768 timing status
 
-### Finding
+Citadel pins RustCrypto `ml-kem` 0.3.3. This release removed the secret-indexed
+CBD noise-sampling table seen in the 0.3.2 ctgrind trace. On 2026-12-03 the
+repository's optimized x86-64 Linux/WSL2 harness completed with zero Memcheck
+errors for both the defined-data control and the secret-marked decapsulation.
+This checks memory addressing and control flow on the exercised valid input.
+See the [upstream release notes](https://github.com/RustCrypto/KEMs/blob/ml-kem/v0.3.3/ml-kem/CHANGELOG.md).
 
-Source inspection of the ML-KEM-768 implementations found no ordinary
-constant-time violations:
+The existing release decapsulation benchmark generated 100,000 samples per run
+on one pinned WSL2 CPU with seed 20260906. The control runs reported maximum
+absolute t statistics of 2.42 and 2.36 in the two label orders. The secret
+polynomial comparison reported 2.48 and 2.22. All four were below the project's
+4.5 threshold. This comparison holds the rejection secret fixed.
 
-- no secret-dependent branches;
-- no secret-dependent table lookups;
-- fixed-size loops;
-- constant-time verify/cmov patterns;
-- arithmetic-only Montgomery reduction and NTT operations.
-
-However, bare-metal dudect testing on dedicated x86-64 Linux hardware shows
-reproducible key-material-dependent timing signals in ML-KEM-768 decapsulation.
-Same-key and same-key/two-ciphertext-pool controls pass, so the harness is not
-simply distinguishing ciphertext pools or class layout.
+The separate private-key timing observation recorded in `THREAT_MODEL.md` remains
+open. The earlier whole-key measurements also mixed public and private material.
+An elapsed-time signal alone does not identify its cause, and a clean ctgrind
+trace cannot establish hardware timing independence.
 
 ### Observed results
 
@@ -60,15 +62,13 @@ Rust 1.96/1.97, release profile, 2026-07-09.
 | AWS-LC (aws-lc-rs 1.17.1) | PASS, \|t\| = 2.20 | FAIL: 3.5, 36, 61, 1106, 47 |
 
 No tested ML-KEM-768 provider consistently passed key-A-vs-key-B dudect on
-tested x86-64 hardware. The cross-provider reproduction (three independently
-developed implementations, two languages, one C-with-assembly) rules out an
-implementation-specific code defect with high confidence.
+tested x86-64 hardware. These whole-key comparisons cannot attribute a signal to a particular component.
 
 ### RustCrypto component attribution (2026-09-06)
 
 The historical key-A-vs-key-B comparisons above vary an entire generated key and
 therefore do not distinguish its secret and public components. A later campaign against
-the shipped RustCrypto `ml-kem` 0.3.2 path varied those components independently, used
+the then-shipped RustCrypto `ml-kem` 0.3.2 path varied those components independently, used
 paired null controls, two seeds, and both label orders at 100,000 generated samples/case:
 
 - all 8 decapsulation control/secret-only cases passed (`max |t| = 2.93693`);
@@ -85,34 +85,13 @@ the historical cross-provider whole-key results. See `gauntlet/VALIDATION_FOLLOW
 
 ### Interpretation
 
-This is **not** evidence of a cryptographic break of ML-KEM.
+Public matrix reconstruction accounts for a large component in the RustCrypto
+whole-key comparison. The cause of the separate private-key timing observation
+has not been established.
 
-This is **not** evidence that the source code branches on secrets.
+### Historical attacker-controlled-input screens
 
-It **is** evidence that current ML-KEM-768 decapsulation, on this tested
-hardware and build environment, has not been locally validated as
-key-material-timing-independent.
-
-### Likely cause
-
-Below-source-level microarchitectural effects. ML-KEM polynomial arithmetic
-necessarily performs many multiplications involving secret coefficients
-(`fqmul` → `(int32_t)a * b` where `a` is a secret key coefficient). Even when
-source code is branchless and memory access is fixed, modern x86-64 CPUs can
-expose value-dependent timing through:
-
-- data-operand-dependent instruction timing in integer multipliers;
-- power/frequency response to operand values (Hertzbleed-class);
-- cache/prefetch effects on large key objects (2400-byte secret keys);
-- other microarchitectural mechanisms.
-
-This is consistent with published Hertzbleed-class concerns, where
-constant-time source discipline is not sufficient to guarantee timing
-independence on real CPUs.
-
-### Attacker-controlled-input classes
-
-All attacker-controlled-input timing classes pass dudect:
+The following fixed-key screens passed in the earlier campaign:
 
 - ciphertext variation (different valid ciphertexts, same key): PASS
 - tag/AAD corruption (two failure modes): PASS
@@ -137,43 +116,11 @@ the ciphertext, and the ciphertext-variation classes pass.
 - Post-quantum security claims (the cryptographic construction is sound) —
   **not affected.**
 
-### Required wording for grant and security materials
-
-> Citadel uses standardized FIPS 203 ML-KEM-768 in a hybrid construction with
-> X25519 and AES-256-GCM. The production ML-KEM provider is RustCrypto `ml-kem`
-> 0.3.2 (pure Rust). It largely follows constant-time discipline; a ctgrind
-> (valgrind) analysis localized one secret-indexed table lookup (`Eta::ONES[val]`)
-> in the crate's CBD noise sampling. For the ML-KEM-768 parameter set that table
-> is 32 bytes and, in the tested release ELF, was wholly contained in one aligned
-> 64-byte cache line; its 4-bit index is always in range. That narrows the observed
-> x86-64 risk but does not prove safety across compilers, targets, or
-> microarchitectures. It remains a constant-time anti-pattern in the
-> dependency (see `gauntlet/tier8_ct/`). Our dudect-based timing
-> validation suite passes all attacker-controlled-input classes (ciphertext
-> variation, tag corruption, AAD corruption, KEM-byte corruption).
->
-> Key-value-dependent decapsulation timing is detectable at the microbenchmark
-> level on tested x86-64 hardware, reproduced across three independently
-> developed ML-KEM implementations (PQClean, libcrux, AWS-LC). Source
-> inspection found the dependency-level lookup above; otherwise the effect is
-> consistent with hardware-level data-dependent execution
-> (Hertzbleed-class). This is documented as a known platform-level
-> limitation. We do not claim constant-time validation or side-channel
-> hardening for ML-KEM decapsulation on this platform.
->
-> The service boundary applies opaque error responses, response-time floors,
-> and three-tier rate limiting. No remotely exploitable timing oracle has been
-> demonstrated.
-
 ### Production risk assessment
 
-The observed dependence is on static key material, not on attacker-supplied
-input. A remote attacker querying `/api/decrypt` varies the ciphertext; the
-per-key timing offset is constant across every query against a given key, so
-it does not give a query-adaptive oracle. What it could leak, in the worst
-case, is a small amount of information about the static key
-(Hertzbleed-style attacks need exactly this shape, and they require
-co-residency, enormous query volumes, and no frequency pinning).
+Citadel has no validated platform-wide key-timing-independence claim. The
+service response floor applies at the HTTP boundary. Direct SDK calls and
+co-resident observers fall outside that protection.
 
 Deployments where caution is warranted:
 
@@ -202,7 +149,7 @@ For those deployments, key rotation and dedicated tenancy reduce exposure.
 Do not add dummy work, artificial delays, or timing equalization inside the
 ML-KEM decapsulation path. Such fixes are optimizer-fragile, drift from the
 real execution path over time, add complexity to security-critical code, and
-do not address the root cause (hardware data-dependent execution).
+do not establish secret-independent execution.
 
 If remote equalization is required, enforce it at the service boundary with
 opaque errors and a response floor — not inside the crypto primitive.

@@ -47,7 +47,7 @@ remote timing cliffs but is not a proof that every deployment is timing-independ
 | Crate | Use | Evidence boundary |
 |---|---|---|
 | `x25519-dalek` | X25519 DH | Provider design; not independently verified here |
-| `ml-kem` 0.3.2 | ML-KEM | Exact-pinned; conformance and timing tested; not independently audited |
+| `ml-kem` 0.3.3 | ML-KEM | Upstream CBD lookup fix; optimized ML-KEM-768 ctgrind trace and defined-data control clean on x86-64 WSL2. Hardware timing remains a separate question. |
 | `p384` 0.14.0 | P-384 ECDH | Constant-time formulas by design; generated assembly not vendor-assessed |
 | `aes-gcm` | AEAD | Provider design and local timing screens; platform-dependent |
 | `subtle` | Secret equality/selection | Used on explicit comparison paths |

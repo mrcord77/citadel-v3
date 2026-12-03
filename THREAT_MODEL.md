@@ -57,8 +57,8 @@ These are explicit non-goals or unverified properties:
 
 ### Key-material timing independence
 
-ML-KEM-768 decapsulation shows a small key-value-dependent timing distribution
-on the tested x86-64 host. The isolated final-private-byte class crossed the
+Earlier ML-KEM-768 measurements showed a small key-value-dependent timing distribution
+on the tested x86-64 host. The 0.3.3 CBD fix and its regression checks are recorded in `TIMING.md`. The isolated final-private-byte class crossed the
 screen in both the RustCrypto release provider and libcrux while random-label
 controls passed; an independent monotonic-clock sample corroborated a tiny
 distribution effect. This is retained as a local/co-resident side-channel
@@ -160,8 +160,8 @@ document must never state a stronger claim than those.
 |-----------|-----------|----------|-------|---------|--------|
 | KEM classical (`0xA3`) | X25519 ECDH | RFC 7748 | x25519-dalek | 2.x | Stable |
 | KEM classical (`0xA4`) | P-384 ECDH | NIST SP 800-186 / SEC1 | p384 | =0.14.0 | RustCrypto pure Rust; `subtle` + constant-time formulas, generated assembly not vendor-assessed; not independently audited |
-| KEM post-quantum (`0xA3`) | ML-KEM-768 | NIST FIPS 203 | ml-kem | =0.3.2 | RustCrypto pure Rust; not independently audited |
-| KEM post-quantum (`0xA4`) | ML-KEM-1024 | NIST FIPS 203 | ml-kem | =0.3.2 | RustCrypto pure Rust; not independently audited |
+| KEM post-quantum (`0xA3`) | ML-KEM-768 | NIST FIPS 203 | ml-kem | =0.3.3 | RustCrypto pure Rust; not independently audited |
+| KEM post-quantum (`0xA4`) | ML-KEM-1024 | NIST FIPS 203 | ml-kem | =0.3.3 | RustCrypto pure Rust; not independently audited |
 | AEAD | AES-256-GCM | NIST SP 800-38D | aes-gcm | 0.11 | Stable |
 | KDF | HKDF-SHA256 | RFC 5869 | hkdf | 0.12 | Stable |
 | MAC (API auth) | HMAC-SHA256 | RFC 2104 | hmac | 0.12 | Stable |

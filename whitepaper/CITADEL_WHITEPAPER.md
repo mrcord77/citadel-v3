@@ -205,7 +205,7 @@ scoped accordingly.
 
 ### 4.2 Provider selection
 
-The production ML-KEM provider is RustCrypto `ml-kem` 0.3.2, pinned exactly, with zeroization enabled.
+The production ML-KEM provider is RustCrypto `ml-kem` 0.3.3, pinned exactly, with zeroization enabled.
 An earlier provider chain based on an abandoned library was replaced, and the advisories tied to that
 old chain are absent from the production lockfile. The RustCrypto crates carry their own
 not-independently-audited disclaimer, which local known-answer tests do not remove. This is recorded

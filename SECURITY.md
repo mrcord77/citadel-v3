@@ -94,7 +94,7 @@ Citadel depends on:
 
 | Crate | Purpose | Version | Maintainer |
 |-------|---------|---------|-----------|
-| `ml-kem` | Post-quantum KEM (ML-KEM-768) | =0.3.2 | RustCrypto |
+| `ml-kem` | Post-quantum KEM (ML-KEM-768) | =0.3.3 | RustCrypto |
 | `ml-dsa` | Post-quantum signatures (ML-DSA-65) | =0.1.0-rc.9 | RustCrypto |
 | `x25519-dalek` | Classical ECDH | 2.x | Dalek |
 | `aes-gcm` | Symmetric encryption | 0.10 | RustCrypto |
@@ -105,9 +105,9 @@ Citadel depends on:
 
 All cryptographic dependencies are exact-pinned; any upgrade is an explicit, reviewed decision.
 
-### ML-KEM provider: RustCrypto `ml-kem 0.3.2`
+### ML-KEM provider: RustCrypto `ml-kem 0.3.3`
 
-The production ML-KEM-768 provider is RustCrypto `ml-kem 0.3.2`, pinned exactly with zeroization enabled. It passes the checked-in 25 keygen, 25 encapsulation, and 10 decapsulation final FIPS 203 vectors directly through Citadel's selected provider, a 10,000-round-trip release test, negative key/import tests, and differential checks against libcrux. The replaced PQClean chain and its RUSTSEC-2026-0161 through -0163 advisories are absent from the production lockfile. RustCrypto explicitly states that this crate has not been independently audited; local conformance tests do not erase that limitation. See `PROVIDER_BAKEOFF_2026.md` and `PROVIDER_DECISION_LOG.md`.
+The production ML-KEM provider is pinned to RustCrypto `ml-kem 0.3.3` with zeroization enabled. This release removes the secret-indexed CBD sampling table. The original 0.3.2 provider qualification included the checked-in 25 keygen, 25 encapsulation, and 10 decapsulation final FIPS 203 vectors directly through Citadel's selected provider, a 10,000-round-trip release test, negative key/import tests, and differential checks against libcrux. The replaced PQClean chain and its RUSTSEC-2026-0161 through -0163 advisories are absent from the production lockfile. RustCrypto explicitly states that this crate has not been independently audited; local conformance tests do not erase that limitation. See `PROVIDER_BAKEOFF_2026.md` and `PROVIDER_DECISION_LOG.md`.
 
 The 60 bundled ACVP vectors (25 keygen, 25 encapsulation, 10 decapsulation) execute directly through the selected RustCrypto provider under the test-only `kat` feature. The same vectors also run through libcrux and are compared byte-for-byte as an independent differential check. Deterministic encapsulation is never used by normal production operations.
 
