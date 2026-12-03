@@ -341,6 +341,7 @@ impl ApiKeyStore {
 // ---------------------------------------------------------------------------
 
 struct AppState {
+    revocations: Option<citadel_keystore::revocations::Revocations>,
     keystore: Keystore,
     api_keys_path: String,
     rate_limiter: RateLimiter,
@@ -1120,6 +1121,9 @@ async fn auth_middleware(
     let required =
         required.expect("required_scope returned None after is_none check — logic error");
 
+    if !history_available(&state).await {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let store = match ApiKeyStore::snapshot(state.api_keys_path.clone()).await {
         Ok(store) => store,
         Err(status) => return status.into_response(),
@@ -1601,12 +1605,29 @@ fn lname(level: ThreatLevel) -> &'static str {
 // Routes — crypto key management
 // ---------------------------------------------------------------------------
 
-async fn health() -> impl IntoResponse {
+async fn history_available(state: &Shared) -> bool {
+    let Some(journal) = state.revocations.clone() else {
+        return true;
+    };
+    tokio::task::spawn_blocking(move || journal.snapshot().is_ok())
+        .await
+        .unwrap_or(false)
+}
+
+async fn health(State(state): State<Shared>) -> impl IntoResponse {
+    if !history_available(&state).await {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"status":"revocation history unavailable"})),
+        )
+            .into_response();
+    }
     Json(serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "crypto_backend": crypto_backend_health(),
     }))
+    .into_response()
 }
 
 /// Crypto-backend block of `/health` (packet 047).
@@ -3409,6 +3430,8 @@ pub async fn build_app() -> Router {
     let ks = ks.with_enforcer(Arc::clone(&enforcer));
 
     let state: Shared = Arc::new(AppState {
+        revocations: citadel_keystore::revocations::Revocations::configured()
+            .expect("invalid independent revocation configuration"),
         keystore: ks,
         api_keys_path,
         rate_limiter: RateLimiter::new(rate_rps, rate_burst),

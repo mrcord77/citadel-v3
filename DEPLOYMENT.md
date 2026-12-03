@@ -419,3 +419,35 @@ This configuration shares API credentials only. Keep separate data directories
 for the two-process test and retain the single-writer deployment for managed keys,
 audit and replay state. Independent copies or asynchronously replicated volumes
 do not provide this consistency guarantee.
+
+
+### Recovering managed keys after the data volume is lost
+
+On Linux, provision two private, durable directories outside the API data tree.
+Set `CITADEL_REVOCATION_DIR` to the journal directory and `CITADEL_CHECKPOINT_DIR`
+to an independently retained location. The latter holds the SHA-256 digest
+of the complete journal. Use distinct recovery and retention policies. Restoring
+both from the same old snapshot defeats freshness detection. Both locations
+require coherent file locking, atomic rename, durable fsync and access limited
+to the service and trusted recovery operators.
+
+With writers stopped and the latest known-good key inventory mounted, run
+`citadel backup init-revocations` once. This imports existing revoked and
+destroyed key IDs. Preserve both directories across disasters. Configure the
+same pair on the service and offline CLI before restarting. The first use binds
+the local key store to that authority. Legacy backups can be reconciled against
+this history; revocations lost before initialization need separate evidence.
+
+Use `citadel backup create` and `citadel backup restore` normally. A protected
+backup uses format 2 and carries the deployment ID under authenticated
+encryption. Format 1 remains readable. Restore excludes archived records that
+would reverse a terminal state. A backup made before protection was enabled
+does not independently identify its authority.
+
+The journal is committed before the checkpoint and local key metadata. A crash
+between commits can stop service. If the files disagree, preserve both, stop
+writers, and recover the latest matching pair from independent retention that
+includes every acknowledged revocation. Reinitializing a journal or replacing
+the checkpoint with a hash of an unverified journal loses that guarantee.
+An unavailable or inconsistent pair prevents startup, readiness and protected
+requests. Local backup verification checks archive integrity only.

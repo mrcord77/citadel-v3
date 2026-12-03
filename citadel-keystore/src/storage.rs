@@ -3,6 +3,7 @@
 //! Storage backends: where key metadata and material live.
 
 use crate::error::KeystoreError;
+use crate::revocations::{History, Revocations};
 use crate::types::{KeyId, KeyMetadata, KeyState};
 
 use std::collections::HashMap;
@@ -152,13 +153,26 @@ fn write_restricted(path: &Path, data: &[u8]) -> std::io::Result<()> {
 /// ```
 pub struct FileBackend {
     dir: PathBuf,
+    revocations: Option<Revocations>,
     /// Serialize mutations to the filesystem backend. Atomic rename protects
     /// readers from partial files, but a fixed `<key>.tmp` path is not safe when
     /// concurrent requests update the same key metadata.
     mutation_lock: Mutex<()>,
 }
 
+fn journal_error(error: impl std::fmt::Display) -> KeystoreError {
+    KeystoreError::StorageError(format!("revocation history: {error}"))
+}
+
 impl FileBackend {
+    fn history(&self) -> Result<Option<History>, KeystoreError> {
+        self.revocations
+            .as_ref()
+            .map(Revocations::snapshot)
+            .transpose()
+            .map_err(journal_error)
+    }
+
     pub fn new(dir: impl Into<PathBuf>) -> Result<Self, KeystoreError> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir)
@@ -197,8 +211,32 @@ impl FileBackend {
             }
         }
 
+        let revocations = Revocations::configured().map_err(journal_error)?;
+        if let Some(authority) = &revocations {
+            authority.check_location(&dir).map_err(journal_error)?;
+            let history = authority.snapshot().map_err(journal_error)?;
+            history.bind_store(&dir).map_err(journal_error)?;
+            for key in Self::inspect_keys(&dir)? {
+                if history.blocks(&key) {
+                    return Err(journal_error(
+                        "local key state conflicts with revocation history",
+                    ));
+                }
+            }
+        }
+        if revocations.is_none()
+            && dir
+                .join(".revocation-authority")
+                .try_exists()
+                .map_err(journal_error)?
+        {
+            return Err(journal_error(
+                "existing key store requires its configured revocation authority",
+            ));
+        }
         Ok(Self {
             dir,
+            revocations,
             mutation_lock: Mutex::new(()),
         })
     }
@@ -252,7 +290,17 @@ impl FileBackend {
 
 impl StorageBackend for FileBackend {
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
-        Self::inspect_key(&self.dir, id)
+        let history = self.history()?;
+        let key = Self::inspect_key(&self.dir, id)?;
+        if key
+            .as_ref()
+            .is_some_and(|k| history.as_ref().is_some_and(|h| h.blocks(k)))
+        {
+            return Err(journal_error(
+                "local key state conflicts with revocation history",
+            ));
+        }
+        Ok(key)
     }
 
     fn put(&self, meta: &KeyMetadata) -> Result<(), KeystoreError> {
@@ -260,6 +308,9 @@ impl StorageBackend for FileBackend {
             .mutation_lock
             .lock()
             .map_err(|_| KeystoreError::StorageError("mutation lock poisoned".into()))?;
+        if let Some(authority) = &self.revocations {
+            authority.before_put(meta).map_err(journal_error)?;
+        }
         let path = self.key_path(&meta.id);
         let json = serde_json::to_string_pretty(meta)
             .map_err(|e| KeystoreError::StorageError(format!("serialize: {}", e)))?;
@@ -303,7 +354,15 @@ impl StorageBackend for FileBackend {
     fn list(&self) -> Result<Vec<KeyMetadata>, KeystoreError> {
         let entries = std::fs::read_dir(&self.dir)
             .map_err(|e| KeystoreError::StorageError(format!("readdir: {}", e)))?;
-        Self::read_entries(entries)
+        let keys = Self::read_entries(entries)?;
+        if let Some(history) = self.history()? {
+            if keys.iter().any(|key| history.blocks(key)) {
+                return Err(journal_error(
+                    "local inventory conflicts with revocation history",
+                ));
+            }
+        }
+        Ok(keys)
     }
 
     fn list_by_state(&self, state: KeyState) -> Result<Vec<KeyMetadata>, KeystoreError> {
