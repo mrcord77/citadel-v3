@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+use serde_json::Value;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+use tempfile::tempdir;
+
+fn cli(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_citadel"))
+        .env("CITADEL_DATA_DIR", dir)
+        .env("CITADEL_MASTER_KEY", "11".repeat(32))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn success(output: Output) -> Vec<u8> {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
+fn read_only_commands_preserve_storage_and_report_bad_inventory() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let keys = root.join("keys");
+    cli(root, &["doctor"]);
+    success(cli(root, &["key", "graph"]));
+    let plan = success(cli(
+        root,
+        &["--output", "json", "migrate", "hierarchy", "--dry-run"],
+    ));
+    serde_json::from_slice::<Value>(&plan).unwrap();
+    assert!(!keys.exists());
+    fs::create_dir(&keys).unwrap();
+    fs::write(keys.join("bad.json"), b"{").unwrap();
+    let result = cli(root, &["--output", "json", "doctor"]);
+    assert_eq!(result.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "key-inventory" && c["status"] == "Fail"));
+    assert!(!cli(root, &["migrate", "hierarchy", "--execute"])
+        .status
+        .success());
+    assert_eq!(keys.read_dir().unwrap().count(), 1);
+    assert!(!root.join("citadel-audit.jsonl").exists());
+}
+
+#[test]
+fn independent_cli_writers_continue_the_chain_and_export_public_metadata() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    for name in ["first", "second"] {
+        success(cli(
+            root,
+            &[
+                "key",
+                "generate",
+                "--key-type",
+                "root",
+                "--name",
+                name,
+                "--activate",
+            ],
+        ));
+    }
+    success(cli(root, &["audit", "verify-chain"]));
+    let inspected = success(cli(root, &["key", "inspect", "first", "--output", "json"]));
+    let metadata: Value = serde_json::from_slice(&inspected).unwrap();
+    let version = &metadata["versions"][0];
+    assert!(version["public_key_hex"].is_string());
+    assert!(version.get("secret_key_hex").is_none());
+    let stdout = success(cli(
+        root,
+        &["--output", "json", "audit", "export", "--limit", "1"],
+    ));
+    let exported: Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(exported.as_array().unwrap().len(), 1);
+    let dst = root.join("events.json");
+    success(cli(
+        root,
+        &[
+            "audit",
+            "export",
+            "--format",
+            "json",
+            "--limit",
+            "1",
+            "--output",
+            dst.to_str().unwrap(),
+        ],
+    ));
+    let events: Value = serde_json::from_slice(&fs::read(dst).unwrap()).unwrap();
+    assert_eq!(events.as_array().unwrap().len(), 1);
+    let backup = root.join("keys.ctdlbak");
+    success(cli(root, &["backup", "create", backup.to_str().unwrap()]));
+    success(cli(root, &["backup", "verify", backup.to_str().unwrap()]));
+    let log = root.join("citadel-audit.jsonl");
+    let mut bytes = fs::read(&log).unwrap();
+    bytes.push(0xff);
+    fs::write(&log, bytes).unwrap();
+    assert!(!cli(root, &["audit", "verify-chain"]).status.success());
+    assert!(!cli(root, &["audit", "export", "--format", "json"])
+        .status
+        .success());
+    success(cli(root, &["audit", "export", "--limit", "1"]));
+    assert!(!cli(
+        root,
+        &["key", "generate", "--key-type", "root", "--name", "third"]
+    )
+    .status
+    .success());
+}
+
+#[test]
+fn replay_status_keeps_redis_credentials_out_of_output() {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_citadel"));
+    cmd.env("CITADEL_REPLAY_STORE", "redis")
+        .args(["--output", "json", "replay", "status"]);
+    let missing = cmd.env_remove("CITADEL_REDIS_URL").output().unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    let output = cmd
+        .env(
+            "CITADEL_REDIS_URL",
+            "redis://user:example-password@localhost/",
+        )
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("example-password"));
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(status["redis_url_configured"], true);
+}

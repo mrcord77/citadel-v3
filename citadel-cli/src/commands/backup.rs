@@ -16,7 +16,8 @@ pub enum BackupAction {
     /// Create an encrypted backup of all key metadata.
     Create {
         /// Output file path (e.g. backup.ctdlbak).
-        output: PathBuf,
+        #[arg(value_name = "OUTPUT")]
+        destination: PathBuf,
     },
     /// Verify a backup file can be decrypted and parsed.
     Verify {
@@ -41,7 +42,7 @@ pub enum BackupAction {
 
 pub async fn run(ctx: &CliContext, action: BackupAction) -> i32 {
     match action {
-        BackupAction::Create { output } => cmd_create(ctx, &output).await,
+        BackupAction::Create { destination } => cmd_create(ctx, &destination).await,
         BackupAction::Verify { path } => cmd_verify(&path).await,
         BackupAction::Restore {
             path,

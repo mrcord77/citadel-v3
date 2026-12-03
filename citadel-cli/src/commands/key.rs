@@ -4,9 +4,7 @@
 
 use crate::CliContext;
 use citadel_keystore::{
-    graph::KeyGraph,
-    storage::{FileBackend, StorageBackend},
-    AuditSinkSync, FileAuditSink, IntegrityChainSink, KeyId, KeyType, Keystore, PolicyId,
+    graph::KeyGraph, storage::FileBackend, IntegrityChainSink, KeyId, KeyType, Keystore, PolicyId,
 };
 use clap::Subcommand;
 use std::sync::Arc;
@@ -114,7 +112,7 @@ pub async fn run(ctx: &CliContext, action: KeyAction) -> i32 {
 // Keystore factory
 // ---------------------------------------------------------------------------
 
-fn open_keystore(ctx: &CliContext) -> Result<Keystore, String> {
+pub(super) fn open_keystore(ctx: &CliContext) -> Result<Keystore, String> {
     // P100: Removed set_var("CITADEL_ALLOW_PLAINTEXT_KEYS") and set_var("CITADEL_ENV").
     // The CLI must use the same env rules as production:
     //   - CITADEL_MASTER_KEY set → keys are wrapped at rest (production)
@@ -122,10 +120,9 @@ fn open_keystore(ctx: &CliContext) -> Result<Keystore, String> {
     //   - Neither → fails closed (Keystore::new enforces this)
     // Operators must set dev mode explicitly outside the process if needed.
     let storage = FileBackend::new(ctx.keys_dir()).map_err(|e| format!("storage: {}", e))?;
-    let audit_path = ctx.audit_path();
-    let file_sink: Arc<dyn AuditSinkSync> = Arc::new(FileAuditSink::new(&audit_path));
-    let audit: Arc<dyn AuditSinkSync> = Arc::new(IntegrityChainSink::new(file_sink));
-    Ok(Keystore::new(Arc::new(storage), audit))
+    let audit =
+        IntegrityChainSink::open_file(ctx.audit_path()).map_err(|e| format!("audit: {}", e))?;
+    Ok(Keystore::new(Arc::new(storage), Arc::new(audit)))
 }
 
 fn parse_key_type(s: &str) -> Option<KeyType> {
@@ -145,23 +142,13 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
 // ---------------------------------------------------------------------------
 
 async fn cmd_graph(ctx: &CliContext) -> i32 {
-    let storage = match FileBackend::new(ctx.keys_dir()) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Error: cannot open storage: {}", e);
-            return 1;
-        }
-    };
-
-    let keys = match storage.list() {
+    let keys = match FileBackend::inspect_keys(&ctx.keys_dir()) {
         Ok(k) => k,
         Err(e) => {
             eprintln!("Error: cannot list keys: {}", e);
             return 1;
         }
     };
-
-    let graph = KeyGraph::build(&keys);
 
     if ctx.output_json {
         // JSON output: just the flat key list with parent references.
@@ -185,6 +172,7 @@ async fn cmd_graph(ctx: &CliContext) -> i32 {
         return 0;
     }
 
+    let graph = KeyGraph::build(&keys);
     println!("Citadel Key Hierarchy");
     println!("{}", "═".repeat(60));
     println!();
@@ -199,17 +187,15 @@ async fn cmd_graph(ctx: &CliContext) -> i32 {
 // ---------------------------------------------------------------------------
 
 async fn cmd_inspect(ctx: &CliContext, id_prefix: &str) -> i32 {
-    let storage = match FileBackend::new(ctx.keys_dir()) {
-        Ok(s) => s,
+    let keys = match FileBackend::inspect_keys(&ctx.keys_dir()) {
+        Ok(keys) => keys,
         Err(e) => {
-            eprintln!("Error: {}", e);
+            eprintln!("Error: cannot list keys: {}", e);
             return 1;
         }
     };
-
-    let keys = storage.list().unwrap_or_default();
-    let matching: Vec<_> = keys
-        .iter()
+    let mut matching: Vec<_> = keys
+        .into_iter()
         .filter(|k| k.id.as_str().starts_with(id_prefix) || k.name == id_prefix)
         .collect();
 
@@ -228,9 +214,32 @@ async fn cmd_inspect(ctx: &CliContext, id_prefix: &str) -> i32 {
         return 1;
     }
 
-    let key = matching[0];
+    let mut key = matching.remove(0);
     if ctx.output_json {
-        println!("{}", serde_json::to_string_pretty(key).unwrap_or_default());
+        // Only project public version metadata. The storage serializer includes secret material.
+        let versions: Vec<_> = std::mem::take(&mut key.versions)
+            .into_iter()
+            .map(|v| {
+                let mut metadata = serde_json::json!({
+                    "version": v.version,
+                    "created_at": v.created_at,
+                    "public_key_hex": v.public_key_hex,
+                    "wrapping_key_id": v.wrapping_key_id,
+                    "wrapping_key_version": v.wrapping_key_version,
+                    "wrap_nonce_hex": v.wrap_nonce_hex,
+                });
+                if let Some(mode) = v.wrapping_mode {
+                    metadata["wrapping_mode"] = serde_json::json!(mode);
+                }
+                metadata
+            })
+            .collect();
+        let mut metadata = serde_json::json!(key);
+        metadata["versions"] = versions.into();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&metadata).unwrap_or_default()
+        );
         return 0;
     }
 

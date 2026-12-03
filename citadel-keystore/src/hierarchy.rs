@@ -196,7 +196,7 @@ impl WrappingMode {
                 algorithm,
             } => format!(
                 "key:{}@v{}({})",
-                &parent_key_id[..8.min(parent_key_id.len())],
+                parent_key_id.chars().take(8).collect::<String>(),
                 parent_version,
                 algorithm
             ),

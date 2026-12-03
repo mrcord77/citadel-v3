@@ -3,21 +3,21 @@
 //! `citadel audit` subcommands.
 
 use crate::CliContext;
+use citadel_keystore::IntegrityChainSink;
 use clap::Subcommand;
-use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
 
 #[derive(Subcommand, Debug)]
 pub enum AuditAction {
     /// Export audit log as JSONL or pretty JSON.
     Export {
-        /// Output file (default: stdout).
+        /// Destination file, or the global output mode (text/json). Use ./json for a file named json.
         #[arg(long)]
-        output: Option<std::path::PathBuf>,
+        output: Option<String>,
 
         /// Format: jsonl (one event per line) or json (array).
-        #[arg(long, default_value = "jsonl")]
-        format: String,
+        #[arg(long)]
+        format: Option<String>,
 
         /// Maximum number of events to export.
         #[arg(long)]
@@ -34,7 +34,16 @@ pub async fn run(ctx: &CliContext, action: AuditAction) -> i32 {
             output,
             format,
             limit,
-        } => cmd_export(ctx, output.as_deref(), &format, limit).await,
+        } => {
+            let destination = output
+                .as_deref()
+                .filter(|value| !matches!(*value, "text" | "json"));
+            let format =
+                format
+                    .as_deref()
+                    .unwrap_or(if ctx.output_json { "json" } else { "jsonl" });
+            cmd_export(ctx, destination.map(std::path::Path::new), format, limit).await
+        }
         AuditAction::VerifyChain => cmd_verify_chain(ctx).await,
     }
 }
@@ -60,24 +69,31 @@ async fn cmd_export(
     };
 
     let reader = BufReader::new(file);
-    let mut lines: Vec<String> = reader
+    let lines = reader
         .lines()
-        .map_while(Result::ok)
-        .filter(|l| !l.trim().is_empty())
-        .collect();
-
-    if let Some(n) = limit {
-        lines.truncate(n);
-    }
+        .filter(|line| !matches!(line, Ok(text) if text.trim().is_empty()))
+        .take(limit.unwrap_or(usize::MAX))
+        .collect::<std::io::Result<Vec<_>>>();
+    let lines = match lines {
+        Ok(lines) => lines,
+        Err(e) => {
+            eprintln!("Error reading audit log: {}", e);
+            return 1;
+        }
+    };
 
     let formatted = match format {
         "jsonl" => lines.join("\n"),
         "json" => {
-            let events: Vec<serde_json::Value> = lines
-                .iter()
-                .filter_map(|l| serde_json::from_str(l).ok())
-                .collect();
-            serde_json::to_string_pretty(&events).unwrap_or_default()
+            let events: Result<Vec<serde_json::Value>, _> =
+                lines.iter().map(|l| serde_json::from_str(l)).collect();
+            match events.and_then(|events| serde_json::to_string_pretty(&events)) {
+                Ok(json) => json,
+                Err(e) => {
+                    eprintln!("Error exporting audit JSON: {}", e);
+                    return 1;
+                }
+            }
         }
         _ => {
             eprintln!("Error: unknown format '{}' — use 'jsonl' or 'json'", format);
@@ -101,90 +117,22 @@ async fn cmd_export(
 }
 
 async fn cmd_verify_chain(ctx: &CliContext) -> i32 {
-    let audit_path = ctx.audit_path();
-    if !audit_path.exists() {
-        eprintln!("Error: audit log not found at {:?}", audit_path);
-        return 1;
-    }
-
-    let file = match std::fs::File::open(&audit_path) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("Error opening audit log: {}", e);
-            return 1;
+    match IntegrityChainSink::verify_file(ctx.audit_path()) {
+        Ok((0, _)) => {
+            println!("Audit log is empty. Nothing to verify.");
+            0
         }
-    };
-
-    let reader = BufReader::new(file);
-    let lines: Vec<String> = reader
-        .lines()
-        .map_while(Result::ok)
-        .filter(|l| !l.trim().is_empty())
-        .collect();
-
-    if lines.is_empty() {
-        println!("Audit log is empty — nothing to verify.");
-        return 0;
-    }
-
-    // Genesis hash: SHA-256("citadel-audit-genesis")
-    let genesis = format!("{:x}", Sha256::digest(b"citadel-audit-genesis"));
-    let mut expected_prev = genesis.clone();
-    let mut verified = 0usize;
-    let mut broken_at: Option<usize> = None;
-
-    for (i, line) in lines.iter().enumerate() {
-        let event: serde_json::Value = match serde_json::from_str(line) {
-            Ok(v) => v,
-            Err(_) => {
-                eprintln!("  Line {}: invalid JSON", i + 1);
-                broken_at = Some(i);
-                break;
-            }
-        };
-
-        let seq = event.get("sequence").and_then(|v| v.as_u64());
-        let prev_hash = event
-            .get("prev_hash")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-
-        if seq.is_none() || prev_hash.is_empty() {
-            // Events without chain fields (produced before IntegrityChainSink was active).
-            verified += 1;
-            continue;
-        }
-
-        if prev_hash != expected_prev {
-            eprintln!(
-                "  Chain broken at event {} (seq {:?}): expected prev_hash {}, got {}",
-                i + 1,
-                seq,
-                &expected_prev[..8],
-                &prev_hash[..8.min(prev_hash.len())]
+        Ok((verified, hash)) => {
+            println!(
+                "Chain intact. {} event(s) verified. Last hash: {}...",
+                verified,
+                &hash[..16]
             );
-            broken_at = Some(i);
-            break;
+            0
         }
-
-        // Compute this event's hash for the next link.
-        expected_prev = format!("{:x}", Sha256::digest(line.as_bytes()));
-        verified += 1;
-    }
-
-    if let Some(break_pos) = broken_at {
-        eprintln!(
-            "Chain integrity FAILED at event {}. {} event(s) verified before break.",
-            break_pos + 1,
-            verified
-        );
-        1
-    } else {
-        println!(
-            "Chain intact — {} event(s) verified. Last hash: {}...",
-            verified,
-            &expected_prev[..16]
-        );
-        0
+        Err(error) => {
+            eprintln!("Audit chain verification failed: {}", error);
+            1
+        }
     }
 }

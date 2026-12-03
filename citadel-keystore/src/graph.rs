@@ -37,27 +37,29 @@ impl KeyGraph {
         let total_keys = keys.len();
         let by_id: HashMap<&str, &KeyMetadata> = keys.iter().map(|k| (k.id.as_str(), k)).collect();
 
-        // Determine which keys are children of known parents.
-        let _child_ids: std::collections::HashSet<&str> = keys
+        let mut children_by_parent: HashMap<&str, Vec<&KeyMetadata>> = HashMap::new();
+        for key in keys {
+            if let Some(parent) = &key.parent_id {
+                children_by_parent
+                    .entry(parent.as_str())
+                    .or_default()
+                    .push(key);
+            }
+        }
+        let roots = keys
             .iter()
-            .filter_map(|k| k.parent_id.as_ref().map(|pid| pid.as_str()))
-            .filter(|pid| by_id.contains_key(pid))
-            .collect();
-
-        // Build roots: keys whose parent is not in the set.
-        let root_keys: Vec<&KeyMetadata> = keys
-            .iter()
-            .filter(|k| {
-                k.parent_id
+            .filter(|key| {
+                key.parent_id
                     .as_ref()
-                    .map(|pid| !by_id.contains_key(pid.as_str()))
-                    .unwrap_or(true)
+                    .is_none_or(|id| !by_id.contains_key(id.as_str()))
             })
-            .collect();
-
-        let roots: Vec<GraphNode> = root_keys
-            .iter()
-            .map(|k| build_node(k, &by_id, &mut std::collections::HashSet::new()))
+            .map(|key| {
+                build_node(
+                    key,
+                    &children_by_parent,
+                    &mut std::collections::HashSet::new(),
+                )
+            })
             .collect();
 
         KeyGraph { roots, total_keys }
@@ -98,7 +100,7 @@ impl KeyGraph {
 
 fn build_node<'a>(
     meta: &'a KeyMetadata,
-    by_id: &HashMap<&'a str, &'a KeyMetadata>,
+    children_by_parent: &HashMap<&'a str, Vec<&'a KeyMetadata>>,
     seen: &mut std::collections::HashSet<&'a str>,
 ) -> GraphNode {
     // Guard against cycles in the parent_id graph.
@@ -121,10 +123,11 @@ fn build_node<'a>(
         .unwrap_or_else(|| "unknown".into());
 
     // Find children: keys whose parent_id == this key's id.
-    let children: Vec<GraphNode> = by_id
-        .values()
-        .filter(|k| k.parent_id.as_ref().map(|pid| pid.as_str()) == Some(meta.id.as_str()))
-        .map(|k| build_node(k, by_id, seen))
+    let children = children_by_parent
+        .get(meta.id.as_str())
+        .into_iter()
+        .flatten()
+        .map(|child| build_node(child, children_by_parent, seen))
         .collect();
 
     seen.remove(meta.id.as_str());
@@ -154,10 +157,7 @@ fn render_node(node: &GraphNode, prefix: &str, is_last: bool, out: &mut String) 
     };
 
     // Short key ID (first 8 chars).
-    let short_id = {
-        let s = node.id.as_str();
-        &s[..8.min(s.len())]
-    };
+    let short_id: String = node.id.as_str().chars().take(8).collect();
 
     let ver_str = if node.version_count > 1 {
         format!("v{} ({} vers)", node.current_version, node.version_count)

@@ -545,13 +545,13 @@ impl RedisReplayStore {
         // P395: Validate connectivity at startup — fail fast, not mid-request
         redis_ping(&url).map_err(|e| {
             ReplayError::new(format!(
-                "Redis startup validation failed for '{}': {} \
+                "Redis startup validation failed: {} \
                  — fix CITADEL_REDIS_URL or ensure Redis is running",
-                url, e
+                e
             ))
         })?;
 
-        tracing::info!(url = %url, prefix = %prefix, "Redis replay store: startup PING succeeded");
+        tracing::info!(prefix = %prefix, "Redis replay store: startup PING succeeded");
         Ok(Self::new(url, prefix, fail_closed))
     }
 
@@ -575,7 +575,7 @@ impl ReplayStore for RedisReplayStore {
             Err(e) => {
                 // P396: Both paths deny the operation (keystore denies on Err and Ok(false)).
                 // But Err allows operators to distinguish Redis outage from real replay in logs.
-                tracing::error!(url = %self.url, err = %e,
+                tracing::error!(err = %e,
                     "Redis claim() failed — failing closed (returning Err to signal outage)");
                 Err(ReplayError::new(format!(
                     "Redis outage (fail_closed={}): {} — operation denied to prevent replay bypass",
@@ -605,13 +605,11 @@ impl ReplayStore for RedisReplayStore {
 // Redis helpers (sync, using redis crate blocking API)
 // ---------------------------------------------------------------------------
 
-/// GET a Redis key — returns Some(value) if present, None if absent.
 /// P395 — Redis startup validation: send PING and expect PONG.
 /// Called by `RedisReplayStore::from_env()` to validate connectivity before
 /// the server starts accepting requests.
 #[cfg(feature = "redis-backend")]
 fn redis_ping(url: &str) -> Result<(), String> {
-    use redis::Commands;
     let client = redis::Client::open(url).map_err(|e| format!("connect: {}", e))?;
     let mut con = client
         .get_connection()
@@ -628,21 +626,6 @@ fn redis_ping(url: &str) -> Result<(), String> {
 #[cfg(not(feature = "redis-backend"))]
 fn redis_ping(_url: &str) -> Result<(), String> {
     Err("redis-backend feature not enabled".into())
-}
-
-#[cfg(feature = "redis-backend")]
-fn redis_get(url: &str, key: &str) -> Result<Option<String>, String> {
-    use redis::Commands;
-    let client = redis::Client::open(url).map_err(|e| e.to_string())?;
-    let mut con = client.get_connection().map_err(|e| e.to_string())?;
-    let val: Option<String> = con.get(key).map_err(|e| e.to_string())?;
-    Ok(val)
-}
-
-#[cfg(not(feature = "redis-backend"))]
-#[allow(dead_code)]
-fn redis_get(_url: &str, _key: &str) -> Result<Option<String>, String> {
-    Err("redis-backend feature not enabled; add feature = [\"redis-backend\"] to Cargo.toml".into())
 }
 
 /// Atomic SET NX EX: sets `key` to `"1"` with `ttl_secs` expiry IF key does not exist.

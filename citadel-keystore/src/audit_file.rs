@@ -9,6 +9,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 impl IntegrityChainSink {
+    /// Verify a stored audit chain without opening it for writing.
+    /// Returns the number of verified records and the final hash.
+    pub fn verify_file(path: impl AsRef<Path>) -> io::Result<(u64, String)> {
+        read_chain(&std::fs::File::open(path)?)
+    }
+
     /// Validate the existing log, recover its tail, and continue appending.
     ///
     /// Missing/empty files start at genesis. Invalid JSON, missing chain fields,
@@ -28,33 +34,7 @@ impl IntegrityChainSink {
                 .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
         }
         let file = opts.open(path)?;
-        let mut reader = BufReader::new(&file);
-        let mut sequence = 0u64;
-        let mut prev_hash = format!("{:x}", Sha256::digest(b"citadel-audit-genesis"));
-        let mut line = String::new();
-        loop {
-            line.clear();
-            if reader.read_line(&mut line)? == 0 {
-                break;
-            }
-            if !line.ends_with('\n') {
-                return Err(invalid(sequence, "incomplete final record"));
-            }
-            let json = line.strip_suffix('\n').unwrap();
-            let event: AuditEvent = serde_json::from_str(json)
-                .map_err(|e| invalid(sequence, &format!("invalid event: {e}")))?;
-            if event.sequence != Some(sequence) {
-                return Err(invalid(sequence, "sequence gap or reset"));
-            }
-            if event.prev_hash.as_deref() != Some(prev_hash.as_str()) {
-                return Err(invalid(sequence, "hash link mismatch"));
-            }
-            // Hash the exact stored bytes, matching the writer and CLI verifier.
-            prev_hash = format!("{:x}", Sha256::digest(json.as_bytes()));
-            sequence = sequence
-                .checked_add(1)
-                .ok_or_else(|| invalid(sequence, "sequence exhausted"))?;
-        }
+        let (sequence, prev_hash) = read_chain(&file)?;
         file.sync_all()?;
         #[cfg(unix)]
         {
@@ -75,6 +55,37 @@ impl IntegrityChainSink {
             anchor_interval: 1000,
         })
     }
+}
+
+fn read_chain(file: &std::fs::File) -> io::Result<(u64, String)> {
+    let mut reader = BufReader::new(file);
+    let mut sequence = 0u64;
+    let mut prev_hash = format!("{:x}", Sha256::digest(b"citadel-audit-genesis"));
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        if !line.ends_with('\n') {
+            return Err(invalid(sequence, "incomplete final record"));
+        }
+        let json = line.strip_suffix('\n').unwrap();
+        let event: AuditEvent = serde_json::from_str(json)
+            .map_err(|e| invalid(sequence, &format!("invalid event: {e}")))?;
+        if event.sequence != Some(sequence) {
+            return Err(invalid(sequence, "sequence gap or reset"));
+        }
+        if event.prev_hash.as_deref() != Some(prev_hash.as_str()) {
+            return Err(invalid(sequence, "hash link mismatch"));
+        }
+        // Hash the exact stored bytes, matching the writer and CLI verifier.
+        prev_hash = format!("{:x}", Sha256::digest(json.as_bytes()));
+        sequence = sequence
+            .checked_add(1)
+            .ok_or_else(|| invalid(sequence, "sequence exhausted"))?;
+    }
+    Ok((sequence, prev_hash))
 }
 
 fn invalid(sequence: u64, reason: &str) -> io::Error {

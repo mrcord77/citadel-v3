@@ -37,38 +37,36 @@ async fn cmd_status(ctx: &CliContext) -> i32 {
         }
     };
 
-    let redis_url = std::env::var("CITADEL_REDIS_URL").ok();
-    let fail_closed = std::env::var("CITADEL_REPLAY_FAIL_CLOSED")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or(true);
+    // The API initializes its file and Redis backends in fail-closed mode.
+    let redis_configured = std::env::var("CITADEL_REDIS_URL").is_ok_and(|url| !url.is_empty());
+    let missing_redis_url = backend == "redis" && !redis_configured;
 
     if ctx.output_json {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "backend": backend,
-                "redis_url": redis_url,
-                "fail_closed": fail_closed,
+                "redis_url_configured": redis_configured,
+                "fail_closed": true,
             }))
             .unwrap_or_default()
         );
-        return 0;
+        return i32::from(missing_redis_url);
     }
 
     println!("Replay Store Status");
     println!("{}", "═".repeat(40));
     println!("  Backend:     {}", backend);
     match backend.as_str() {
-        "redis" => match &redis_url {
-            Some(url) => println!("  Redis URL:   {}", url),
-            None => {
-                println!("  Redis URL:   (not set — CITADEL_REDIS_URL required)");
-                eprintln!("WARN: CITADEL_REPLAY_STORE=redis but CITADEL_REDIS_URL is not set");
-                return 1;
-            }
-        },
+        "redis" if missing_redis_url => {
+            eprintln!("CITADEL_REDIS_URL is required for the Redis backend");
+            return 1;
+        }
+        "redis" => println!("  Redis URL:   configured"),
         "file" => {
-            let replay_path = ctx.data_dir.join("replay.json");
+            let replay_path = std::env::var_os("CITADEL_REPLAY_STORE_PATH")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| ctx.data_dir.join("replay.json"));
             println!("  Cache file:  {:?}", replay_path);
             if replay_path.exists() {
                 let size = std::fs::metadata(&replay_path)
@@ -83,13 +81,6 @@ async fn cmd_status(ctx: &CliContext) -> i32 {
             println!("  Note:        In-memory — not persistent across restarts");
         }
     }
-    println!(
-        "  Fail closed: {}",
-        if fail_closed {
-            "yes (production safe)"
-        } else {
-            "no (development only)"
-        }
-    );
+    println!("  Fail closed: yes");
     0
 }
