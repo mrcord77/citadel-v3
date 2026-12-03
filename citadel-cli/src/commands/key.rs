@@ -253,10 +253,13 @@ async fn cmd_inspect(ctx: &CliContext, id_prefix: &str) -> i32 {
     println!("  Usage count:     {}", key.usage_count);
     println!(
         "  Created:         {}",
-        key.created_at.format("%Y-%m-%d %H:%M:%S UTC")
+        key.created_at.strftime("%Y-%m-%d %H:%M:%S UTC")
     );
     if let Some(at) = key.activated_at {
-        println!("  Activated:       {}", at.format("%Y-%m-%d %H:%M:%S UTC"));
+        println!(
+            "  Activated:       {}",
+            at.strftime("%Y-%m-%d %H:%M:%S UTC")
+        );
     }
     if let Some(pid) = &key.parent_id {
         println!("  Parent ID:       {}", pid.as_str());

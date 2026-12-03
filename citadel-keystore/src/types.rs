@@ -13,7 +13,7 @@
 //!   Public key stored as 1952-byte verifying key hex in `public_key_hex`.
 //!   Signing keys are NOT used with the replay store (signatures are not one-time-use).
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -362,7 +362,7 @@ pub struct KeyVersion {
     /// Version number (1, 2, 3, ...).
     pub version: u32,
     /// When this version was created.
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// Serialized public key bytes (hex).
     pub public_key_hex: String,
     /// Secret key material — one of four typed states:
@@ -511,17 +511,17 @@ pub struct KeyMetadata {
     /// Parent key in the hierarchy (None for root).
     pub parent_id: Option<KeyId>,
     /// When this key was first created.
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// When the state last changed.
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
     /// When the key was activated.
-    pub activated_at: Option<DateTime<Utc>>,
+    pub activated_at: Option<Timestamp>,
     /// When the key was rotated (entered ROTATED state).
-    pub rotated_at: Option<DateTime<Utc>>,
+    pub rotated_at: Option<Timestamp>,
     /// When the key was revoked.
-    pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<Timestamp>,
     /// When the key was destroyed.
-    pub destroyed_at: Option<DateTime<Utc>>,
+    pub destroyed_at: Option<Timestamp>,
     /// All versions (current + historical).
     pub versions: Vec<KeyVersion>,
     /// Current (latest) version number.
@@ -546,8 +546,9 @@ impl KeyMetadata {
     }
 
     /// Duration since activation (if activated).
-    pub fn age(&self) -> Option<chrono::Duration> {
-        self.activated_at.map(|a| Utc::now() - a)
+    pub fn age(&self) -> Option<jiff::SignedDuration> {
+        self.activated_at
+            .map(|a| Timestamp::now().duration_since(a))
     }
 
     /// The formal V3 role of this key in the hierarchy.

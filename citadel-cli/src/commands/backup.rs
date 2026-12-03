@@ -138,7 +138,7 @@ async fn cmd_verify(path: &PathBuf) -> i32 {
             println!(
                 "Backup valid: {} key(s), created {}",
                 count,
-                created_at.format("%Y-%m-%d %H:%M:%S UTC")
+                created_at.strftime("%Y-%m-%d %H:%M:%S UTC")
             );
             0
         }

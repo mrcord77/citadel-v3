@@ -341,7 +341,8 @@ mod tests {
         // Simulate passage beyond the policy lifetime while leaving lifecycle
         // state Active, which is the interval between expiry and a sweeper run.
         let mut meta = storage.get(&dek).unwrap().unwrap();
-        meta.activated_at = Some(chrono::Utc::now() - chrono::Duration::days(40));
+        meta.activated_at =
+            Some(jiff::Timestamp::now() - jiff::SignedDuration::from_hours(40 * 24));
         storage.put(&meta).unwrap();
 
         let result = ks.decrypt(&blob, &aad, &ctx).await;

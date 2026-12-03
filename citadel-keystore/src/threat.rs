@@ -20,7 +20,7 @@
 
 use crate::audit::{AuditAction, AuditEvent, AuditSinkSync};
 use crate::policy::KeyPolicy;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -99,7 +99,7 @@ impl std::fmt::Display for ThreatLevel {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ThreatEvent {
     /// When it happened.
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     /// What kind of event.
     pub kind: ThreatEventKind,
     /// How much this event contributes to the threat score (0.0â€“10.0).
@@ -111,7 +111,7 @@ pub struct ThreatEvent {
 impl ThreatEvent {
     pub fn new(kind: ThreatEventKind, severity: f64) -> Self {
         Self {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             kind,
             severity: severity.clamp(0.0, 10.0),
             detail: None,
@@ -222,7 +222,7 @@ pub struct ThreatAssessor {
     /// Audit sink for threat-level changes.
     audit: Option<Arc<dyn AuditSinkSync>>,
     /// History of level transitions.
-    level_history: Vec<(DateTime<Utc>, ThreatLevel, String)>,
+    level_history: Vec<(Timestamp, ThreatLevel, String)>,
 }
 
 impl ThreatAssessor {
@@ -233,7 +233,7 @@ impl ThreatAssessor {
             current_level: ThreatLevel::Low,
             manual_override: None,
             audit: None,
-            level_history: vec![(Utc::now(), ThreatLevel::Low, "initialized".into())],
+            level_history: vec![(Timestamp::now(), ThreatLevel::Low, "initialized".into())],
         }
     }
 
@@ -295,7 +295,7 @@ impl ThreatAssessor {
         if old != ThreatLevel::Low {
             let reason = format!("threat state reset (was {})", old.label());
             self.level_history
-                .push((Utc::now(), ThreatLevel::Low, reason.clone()));
+                .push((Timestamp::now(), ThreatLevel::Low, reason.clone()));
             if let Some(audit) = &self.audit {
                 audit.record(
                     AuditEvent::system_event(AuditAction::PolicyEvaluated {
@@ -327,7 +327,7 @@ impl ThreatAssessor {
     }
 
     /// Get the level transition history.
-    pub fn level_history(&self) -> &[(DateTime<Utc>, ThreatLevel, String)] {
+    pub fn level_history(&self) -> &[(Timestamp, ThreatLevel, String)] {
         &self.level_history
     }
 
@@ -380,8 +380,8 @@ impl ThreatAssessor {
             .clamp(0.0, 100.0);
 
         let time_since_last = self.events.back().map(|e| {
-            let elapsed = Utc::now() - e.timestamp;
-            elapsed.to_std().unwrap_or(Duration::ZERO)
+            let elapsed = Timestamp::now().duration_since(e.timestamp);
+            elapsed.try_into().unwrap_or(Duration::ZERO)
         });
 
         SecurityMetrics {
@@ -403,11 +403,11 @@ impl ThreatAssessor {
     // -----------------------------------------------------------------------
 
     fn compute_score(&self) -> f64 {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut score = 0.0;
 
         for event in &self.events {
-            let age_minutes = (now - event.timestamp).num_minutes().max(0) as f64;
+            let age_minutes = now.duration_since(event.timestamp).as_mins().max(0) as f64;
             let decay = self.config.decay_rate.powf(age_minutes);
             score += event.severity * decay;
         }
@@ -471,7 +471,7 @@ impl ThreatAssessor {
                 old.label()
             );
             self.level_history
-                .push((Utc::now(), new_level, reason.clone()));
+                .push((Timestamp::now(), new_level, reason.clone()));
 
             if let Some(audit) = &self.audit {
                 audit.record(
@@ -485,8 +485,9 @@ impl ThreatAssessor {
     }
 
     fn prune_old_events(&mut self) {
-        let cutoff = Utc::now()
-            - ChronoDuration::from_std(self.config.window).unwrap_or(ChronoDuration::MAX);
+        let cutoff = Timestamp::now()
+            .checked_sub(self.config.window)
+            .unwrap_or(Timestamp::MIN);
         while self.events.front().is_some_and(|e| e.timestamp < cutoff) {
             self.events.pop_front();
         }

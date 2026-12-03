@@ -437,8 +437,8 @@ pub fn check_no_stale_pending_keys(keys: &[KeyMetadata]) -> DoctorCheck {
         .iter()
         .filter(|k| {
             k.state == KeyState::Pending && {
-                let age = chrono::Utc::now() - k.created_at;
-                age.num_hours() > 24
+                let age = jiff::Timestamp::now().duration_since(k.created_at);
+                age.as_hours() > 24
             }
         })
         .map(|k| k.name.as_str())

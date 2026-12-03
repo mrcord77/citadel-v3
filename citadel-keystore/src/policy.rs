@@ -3,7 +3,7 @@
 //! Policy engine: defines when and how keys rotate, expire, and age out.
 
 use crate::types::{KeyMetadata, KeyState, KeyType, PolicyId};
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -178,29 +178,29 @@ pub fn evaluate(policy: &KeyPolicy, key: &KeyMetadata) -> PolicyVerdict {
     if policy.enforce_cryptoperiod {
         if let Some(max_lifetime) = policy.max_lifetime {
             if let Some(activated) = key.activated_at {
-                let age = Utc::now() - activated;
-                let max_lifetime_chrono =
-                    chrono::Duration::from_std(max_lifetime).unwrap_or(chrono::Duration::MAX);
+                let age = Timestamp::now().duration_since(activated);
+                let lifetime = jiff::SignedDuration::try_from(max_lifetime)
+                    .unwrap_or(jiff::SignedDuration::MAX);
 
-                if age >= max_lifetime_chrono {
+                if age >= lifetime {
                     // HARD STOP - key is expired and cannot be used
                     return PolicyVerdict::Expired {
-                        age_days: age.num_days(),
+                        age_days: age.as_hours() / 24,
                         limit_days: max_lifetime.as_secs() / 86400,
                     };
                 }
 
                 // Warn at 80% of max_lifetime (earlier than rotation trigger)
-                let warn_threshold = chrono::Duration::from_std(Duration::from_secs(
+                let warn_threshold = jiff::SignedDuration::try_from(Duration::from_secs(
                     (max_lifetime.as_secs() as f64 * 0.8) as u64,
                 ))
-                .unwrap_or(chrono::Duration::MAX);
+                .unwrap_or(jiff::SignedDuration::MAX);
 
                 if age >= warn_threshold {
-                    let pct = (age.num_seconds() * 100) / max_lifetime_chrono.num_seconds();
+                    let pct = (age.as_nanos() * 100) / lifetime.as_nanos();
                     tracing::warn!(
                         key_id = %key.id,
-                        age_days = age.num_days(),
+                        age_days = age.as_hours() / 24,
                         limit_days = max_lifetime.as_secs() / 86400,
                         percent = pct,
                         "key approaching cryptoperiod expiration ({}%)", pct
@@ -241,12 +241,12 @@ pub fn evaluate(policy: &KeyPolicy, key: &KeyMetadata) -> PolicyVerdict {
 
     // Check age-based triggers
     if let Some(activated) = key.activated_at {
-        let age = Utc::now() - activated;
+        let age = Timestamp::now().duration_since(activated);
         for trigger in &policy.rotation_triggers {
             if let RotationTrigger::Age(max_age) = trigger {
-                let max_age_chrono =
-                    chrono::Duration::from_std(*max_age).unwrap_or(chrono::Duration::MAX);
-                if age >= max_age_chrono {
+                let maximum_age =
+                    jiff::SignedDuration::try_from(*max_age).unwrap_or(jiff::SignedDuration::MAX);
+                if age >= maximum_age {
                     return PolicyVerdict::RotationNeeded {
                         reason: format!(
                             "age {} exceeds max {}",
@@ -256,10 +256,10 @@ pub fn evaluate(policy: &KeyPolicy, key: &KeyMetadata) -> PolicyVerdict {
                     };
                 }
                 // Warn at 90%
-                let warn_threshold = chrono::Duration::from_std(Duration::from_secs(
+                let warn_threshold = jiff::SignedDuration::try_from(Duration::from_secs(
                     (max_age.as_secs() as f64 * 0.9) as u64,
                 ))
-                .unwrap_or(chrono::Duration::MAX);
+                .unwrap_or(jiff::SignedDuration::MAX);
                 if age >= warn_threshold {
                     return PolicyVerdict::Warning {
                         reason: format!(
@@ -276,12 +276,12 @@ pub fn evaluate(policy: &KeyPolicy, key: &KeyMetadata) -> PolicyVerdict {
     PolicyVerdict::Compliant
 }
 
-fn format_duration(d: chrono::Duration) -> String {
-    let days = d.num_days();
+fn format_duration(d: jiff::SignedDuration) -> String {
+    let days = d.as_hours() / 24;
     if days > 0 {
         format!("{}d", days)
     } else {
-        format!("{}h", d.num_hours())
+        format!("{}h", d.as_hours())
     }
 }
 

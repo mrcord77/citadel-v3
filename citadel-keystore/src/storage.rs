@@ -360,12 +360,12 @@ impl StorageBackend for FileBackend {
 mod file_backend_concurrency_tests {
     use super::*;
     use crate::types::KeyType;
-    use chrono::Utc;
+    use jiff::Timestamp;
     use std::collections::HashMap;
     use std::sync::{Arc, Barrier};
 
     fn metadata(usage_count: u64) -> KeyMetadata {
-        let now = Utc::now();
+        let now = Timestamp::now();
         KeyMetadata {
             id: KeyId::new("concurrent-put"),
             name: "concurrent-put".into(),

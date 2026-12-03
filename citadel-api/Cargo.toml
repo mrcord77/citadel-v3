@@ -32,7 +32,7 @@ fips = ["citadel-envelope/fips"]
 
 [dependencies]
 axum = { version = "0.7", features = ["macros"] }
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 citadel-envelope = { path = "../citadel-envelope" }
 citadel-keystore = { path = "../citadel-keystore" }
 citadel-core = { path = "../citadel-core" }

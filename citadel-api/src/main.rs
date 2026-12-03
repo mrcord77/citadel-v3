@@ -255,7 +255,7 @@ impl ApiKeyStore {
 
     fn touch(&mut self, id: &str) {
         if let Some(entry) = self.keys.iter_mut().find(|k| k.id == id) {
-            entry.last_used = Some(chrono::Utc::now().to_rfc3339());
+            entry.last_used = Some(jiff::Timestamp::now().to_string());
         }
     }
 
@@ -1515,8 +1515,8 @@ fn key_to_response(meta: &KeyMetadata) -> KeyResponse {
         state: format!("{}", meta.state),
         version: ver,
         usage_count: meta.usage_count,
-        created_at: meta.created_at.to_rfc3339(),
-        updated_at: meta.updated_at.to_rfc3339(),
+        created_at: meta.created_at.to_string(),
+        updated_at: meta.updated_at.to_string(),
         policy_id: meta.policy_id.as_ref().map(|p| p.as_str().to_string()),
         parent_id: meta.parent_id.as_ref().map(|p| p.to_string()),
     }
@@ -1805,7 +1805,7 @@ async fn rotate_key(
     let key_id = KeyId::new(&id);
 
     // Generate new key ID for rotation
-    let new_key_id_str = format!("{}-rotated-{}", key_id, chrono::Utc::now().timestamp());
+    let new_key_id_str = format!("{}-rotated-{}", key_id, jiff::Timestamp::now().as_second());
 
     // Resolve the key's REAL domain (see activate_key for why v.first() was wrong),
     // and reuse it below for the post-rotation re-registration too — rotation must
@@ -2257,7 +2257,7 @@ async fn verify_signature_handler(
         key_id: req.key_id.clone(),
         key_version: req.key_version,
         signature_hex: req.signature_hex.clone(),
-        signed_at: chrono::Utc::now(),
+        signed_at: jiff::Timestamp::now(),
     };
 
     match state
@@ -2526,7 +2526,7 @@ async fn verify_assertion(
                 "assertion_id": claims.assertion_id,
                 "signing_key_id": claims.signing_key_id,
                 "signing_key_version": claims.signing_key_version,
-                "expires_at": claims.expires_at.timestamp(),
+                "expires_at": claims.expires_at.as_second(),
                 "has_sealed_claims": claims.has_sealed_claims,
             })),
         )
@@ -2556,7 +2556,7 @@ async fn get_threat(
         .threat_history()
         .iter()
         .map(|(ts, lv, reason)| ThreatHistoryEntry {
-            timestamp: ts.to_rfc3339(),
+            timestamp: ts.to_string(),
             level: lv.value(),
             level_name: lname(*lv).to_string(),
             reason: reason.clone(),
@@ -2790,7 +2790,7 @@ async fn create_api_key(
         name: req.name.clone(),
         key_hash: hex::encode(key_hash),
         scopes: scopes.clone(),
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: jiff::Timestamp::now().to_string(),
         active: true,
         last_used: None,
         allowed_domains: req.allowed_domains.clone(), // P230: Set from request
@@ -3230,7 +3230,7 @@ fn bootstrap_api_keys(data_dir: &str) -> (ApiKeyStore, String) {
             name: "bootstrap-admin".to_string(),
             key_hash: hex::encode(hash_bytes),
             scopes: vec![Scope::Admin],
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: jiff::Timestamp::now().to_string(),
             active: true,
             last_used: None,
             allowed_domains: None, // P232: Bootstrap admin is global

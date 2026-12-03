@@ -26,8 +26,8 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
-use chrono::{DateTime, Utc};
 use hkdf::Hkdf;
+use jiff::Timestamp;
 use rand_core::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -48,7 +48,7 @@ const HEADER_LEN: usize = 7 + 1 + 8 + 12; // magic + version + timestamp + nonce
 #[derive(Serialize, Deserialize)]
 struct BackupPayload {
     schema_version: u32,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     keys: Vec<KeyMetadata>,
     key_count: usize,
 }
@@ -69,7 +69,7 @@ pub fn create_backup(keys: &[KeyMetadata], master_key: &[u8; 32]) -> Result<Vec<
 
     let payload = BackupPayload {
         schema_version: 1,
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         keys: keys.to_vec(),
         key_count: keys.len(),
     };
@@ -121,7 +121,7 @@ pub fn create_backup(keys: &[KeyMetadata], master_key: &[u8; 32]) -> Result<Vec<
 /// Verify that a backup file is structurally valid and decryptable.
 ///
 /// Returns `(key_count, created_at)` on success.
-pub fn verify_backup(data: &[u8], master_key: &[u8; 32]) -> Result<(usize, DateTime<Utc>), String> {
+pub fn verify_backup(data: &[u8], master_key: &[u8; 32]) -> Result<(usize, Timestamp), String> {
     let payload = decrypt_backup(data, master_key)?;
     Ok((payload.key_count, payload.created_at))
 }
@@ -150,7 +150,7 @@ pub fn create_backup_with_provider(
 pub fn verify_backup_with_provider(
     data: &[u8],
     provider: &dyn RootKeyProvider,
-) -> Result<(usize, DateTime<Utc>), String> {
+) -> Result<(usize, Timestamp), String> {
     let key = provider.load_root_key().map_err(root_provider_error)?;
     verify_backup(data, &key)
 }

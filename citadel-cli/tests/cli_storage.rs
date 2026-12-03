@@ -187,3 +187,25 @@ fn restore_cannot_reverse_known_revocation_or_destruction() {
         }
     }
 }
+#[test]
+fn restores_backup_written_by_d1c07d1() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("legacy.ctdlbak");
+    fs::write(&path, include_bytes!("fixtures/pre_jiff.ctdlbak")).unwrap();
+    success(
+        Command::new(env!("CARGO_BIN_EXE_citadel"))
+            .env("CITADEL_DATA_DIR", dir.path())
+            .env("CITADEL_MASTER_KEY", format!("{:064x}", 1))
+            .args(["backup", "restore"])
+            .arg(path)
+            .output()
+            .unwrap(),
+    );
+    let metadata = success(cli(
+        dir.path(),
+        &["key", "inspect", "compat", "--output", "json"],
+    ));
+    let metadata: Value = serde_json::from_slice(&metadata).unwrap();
+    assert_eq!(metadata["name"], "compat");
+    assert!(metadata["activated_at"].is_string());
+}

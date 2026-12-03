@@ -37,7 +37,7 @@ aes = { version = "0.9", features = ["zeroize"] }
 polyval = { version = "0.7", features = ["zeroize"] }
 hkdf = "0.12"
 zeroize = { version = "1.7", features = ["derive"] }
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 tracing = "0.1"
 libc = "0.2"
 # Optional: Redis-backed distributed replay store (P078)
