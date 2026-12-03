@@ -1,7 +1,7 @@
 # Citadel V3 Full Validation -- citadel-v3-beta-001
 # Run: powershell -ExecutionPolicy Bypass -File .\citadel_full_validation.ps1
 
-$ts      = Get-Date -Format "yyyyMMdd_HHmmss"
+$ts      = (Get-Date -Format "yyyyMMdd_HHmmss") + "_" + [guid]::NewGuid().ToString("N").Substring(0,8)
 $rootDir = (Get-Location).Path
 $logDir  = "$rootDir\validation_logs_$ts"
 New-Item -ItemType Directory -Path $logDir | Out-Null
@@ -14,6 +14,10 @@ $cargoLog   = "$logDir\cargo_tests.log"
 Start-Transcript -Path $clientLog
 
 $results = @()
+$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+$listener.Start()
+try { $apiPort = $listener.LocalEndpoint.Port } finally { $listener.Stop() }
+$apiBase = "http://127.0.0.1:$apiPort"
 
 function Run-Step {
     param([string]$Name, [scriptblock]$Block)
@@ -31,7 +35,7 @@ function Run-Step {
 }
 
 function Must-Fail {
-    param([string]$Name, [scriptblock]$Block)
+    param([string]$Name, [scriptblock]$Block, [int]$ExpectedStatus = 0)
     Write-Host ""
     Write-Host "==== $Name ===="
     try {
@@ -39,6 +43,10 @@ function Must-Fail {
         Write-Host "[FAIL] $Name - unexpectedly succeeded"
         return @{ name=$Name; status="FAIL"; result=$r; error="Unexpected success" }
     } catch {
+        $status = [int]$_.Exception.Response.StatusCode
+        if ($status -lt 400 -or $status -ge 500 -or ($ExpectedStatus -and $status -ne $ExpectedStatus)) {
+            return @{ name=$Name; status="FAIL"; result=$null; error="Unexpected HTTP status $status. $($_.Exception.Message)" }
+        }
         Write-Host "[PASS] $Name - rejected as expected"
         return @{ name=$Name; status="PASS"; result=$null; error=$_.Exception.Message }
     }
@@ -58,21 +66,32 @@ function Run-Cargo {
 }
 
 function Start-ApiServer {
-    param([string]$DataDir, [string]$Hash)
-    $mk  = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    $cmd = "cd '$rootDir'; " +
-           "`$env:CITADEL_DATA_DIR='$DataDir'; " +
-           "`$env:CITADEL_MASTER_KEY='$mk'; " +
-           "`$env:CITADEL_REPLAY_STORE='file'; " +
-           "`$env:CITADEL_API_KEY_HASH='$Hash'; " +
-           "Remove-Item Env:CITADEL_ALLOW_FLAT_DEKS -ErrorAction Ignore; " +
-           "cargo run -p citadel-api --bin citadel-api"
-    return Start-Process powershell -ArgumentList @("-NoExit", "-Command", $cmd) -PassThru
+    param([string]$DataDir, [string]$Hash, [switch]$NoReplayStore,
+          [switch]$NoMasterKey, [switch]$CaptureError)
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $apiBinary
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardError = $CaptureError.IsPresent
+    $envs = $info.EnvironmentVariables
+    $envs["CITADEL_ENV"] = "production"
+    $envs["CITADEL_DATA_DIR"] = $DataDir
+    $envs["CITADEL_API_KEY_HASH"] = $Hash
+    $envs["CITADEL_PORT"] = [string]$apiPort
+    foreach ($name in "CITADEL_PROFILE","CITADEL_ALLOW_PLAINTEXT_KEYS","CITADEL_ALLOW_FLAT_DEKS","CITADEL_REPLAY_STORE_PATH") {
+        $envs.Remove($name)
+    }
+    if ($NoReplayStore) { $envs.Remove("CITADEL_REPLAY_STORE") }
+    else { $envs["CITADEL_REPLAY_STORE"] = "file" }
+    if ($NoMasterKey) { $envs.Remove("CITADEL_MASTER_KEY") }
+    return [System.Diagnostics.Process]::Start($info)
 }
 
 function Wait-Health {
+    param([System.Diagnostics.Process]$Process)
     for ($i = 0; $i -lt 20; $i++) {
-        try { return Invoke-RestMethod -Uri "http://127.0.0.1:8443/health" } catch {}
+        if ($Process.HasExited) { throw "API exited with status $($Process.ExitCode) before health check" }
+        try { return Invoke-RestMethod -Uri "$apiBase/health" } catch {}
         Start-Sleep -Seconds 1
     }
     throw "API did not become healthy after 20s"
@@ -88,7 +107,6 @@ function New-ApiKeys {
          -Wait -PassThru -NoNewWindow `
          -RedirectStandardOutput $outFile -RedirectStandardError $errFile
     $raw = if (Test-Path $outFile) { Get-Content $outFile -Raw } else { "" }
-    $raw | Out-File "$logDir\generated_api_key.txt"
     Remove-Item $outFile,$errFile -ErrorAction Ignore
 
     $apiKey = ""
@@ -98,8 +116,8 @@ function New-ApiKeys {
         if ($line -match "^KEY:([a-f0-9]{64})$")  { $apiKey = $Matches[1] }
         if ($line -match "^HASH:([a-f0-9]{64})$") { $hash   = $Matches[1] }
     }
-    if ($apiKey.Length -ne 64) { throw "Failed to parse API key from output: $raw" }
-    if ($hash.Length  -ne 64) { throw "Failed to parse API hash from output: $raw" }
+    if ($apiKey.Length -ne 64) { throw "Failed to parse generated API key" }
+    if ($hash.Length  -ne 64) { throw "Failed to parse generated API hash" }
     return @{ apiKey=$apiKey; hash=$hash }
 }
 
@@ -107,21 +125,21 @@ function Create-Key {
     param($Headers, [string]$Name, [string]$Type, $ParentId=$null)
     $payload = @{ name=$Name; key_type=$Type }
     if ($ParentId) { $payload.parent_id = $ParentId }
-    return Invoke-RestMethod -Uri "http://127.0.0.1:8443/api/keys" `
+    return Invoke-RestMethod -Uri "$apiBase/api/keys" `
            -Method Post -Headers $Headers `
            -Body ($payload | ConvertTo-Json) -ContentType "application/json"
 }
 
 function Activate-Key {
     param($Headers, [string]$KeyId)
-    Invoke-RestMethod -Uri "http://127.0.0.1:8443/api/keys/$KeyId/activate" `
+    Invoke-RestMethod -Uri "$apiBase/api/keys/$KeyId/activate" `
         -Method Post -Headers $Headers -Body "{}" -ContentType "application/json"
 }
 
 function Encrypt-Blob {
     param($Headers, [string]$DekId, [string]$Text, [string]$Aad, [string]$Context)
     $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
-    return Invoke-RestMethod -Uri "http://127.0.0.1:8443/api/keys/$DekId/encrypt" `
+    return Invoke-RestMethod -Uri "$apiBase/api/keys/$DekId/encrypt" `
            -Method Post -Headers $Headers `
            -Body (@{ plaintext=$b64; aad=$Aad; context=$Context } | ConvertTo-Json) `
            -ContentType "application/json"
@@ -129,27 +147,25 @@ function Encrypt-Blob {
 
 function Decrypt-Blob {
     param($Headers, $Blob, [string]$Aad, [string]$Context)
-    return Invoke-RestMethod -Uri "http://127.0.0.1:8443/api/decrypt" `
+    return Invoke-RestMethod -Uri "$apiBase/api/decrypt" `
            -Method Post -Headers $Headers `
            -Body (@{ blob=$Blob; aad=$Aad; context=$Context } | ConvertTo-Json -Depth 30) `
            -ContentType "application/json"
 }
 
-function Run-ServerProcess {
-    param([string]$DataDir, [string]$Hash, [switch]$NoReplayStore)
-    $mk  = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    $cmd = "cd '$rootDir'; " +
-           "`$env:CITADEL_DATA_DIR='$DataDir'; " +
-           "`$env:CITADEL_MASTER_KEY='$mk'; " +
-           "`$env:CITADEL_API_KEY_HASH='$Hash'; "
-    if ($NoReplayStore) {
-        $cmd += "Remove-Item Env:CITADEL_REPLAY_STORE -ErrorAction Ignore; "
-    } else {
-        $cmd += "`$env:CITADEL_REPLAY_STORE='file'; "
+function Assert-StartupRejected {
+    param([string]$Reason, [switch]$NoReplayStore, [switch]$NoMasterKey)
+    $process = Start-ApiServer $dataDir $hash -NoReplayStore:$NoReplayStore -NoMasterKey:$NoMasterKey -CaptureError
+    try {
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit(10000)) { throw "API stayed running when startup should have failed" }
+        if ($process.ExitCode -ne 1 -or !$stderr.Result.Contains($Reason)) {
+            throw "Expected exit 1 with '$Reason'; observed exit $($process.ExitCode): $($stderr.Result)"
+        }
+    } finally {
+        if (!$process.HasExited) { $process.Kill(); $process.WaitForExit() }
+        $process.Dispose()
     }
-    $cmd += "cargo run -p citadel-api --bin citadel-api"
-    $p = Start-Process powershell -ArgumentList @("-Command", $cmd) -Wait -PassThru
-    return $p.ExitCode
 }
 
 Write-Host "=== Citadel V3 Full Validation === beta-001 ==="
@@ -188,12 +204,17 @@ $results += Run-Step "cargo clippy -D warnings"  { Run-Cargo "clippy --workspace
 
 $dataDir = "$rootDir\test_data_validation_$ts"
 $env:CITADEL_DATA_DIR     = $dataDir
-$env:CITADEL_MASTER_KEY   = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+$masterBytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($masterBytes) } finally { $rng.Dispose() }
+$env:CITADEL_MASTER_KEY = [BitConverter]::ToString($masterBytes).Replace("-", "").ToLowerInvariant()
 $env:CITADEL_REPLAY_STORE = "file"
 Remove-Item Env:CITADEL_ALLOW_FLAT_DEKS -ErrorAction Ignore
-Remove-Item -Recurse -Force $dataDir -ErrorAction Ignore
 New-Item -ItemType Directory -Path $dataDir | Out-Null
 
+Run-Cargo "build --locked -p citadel-api --bin citadel-api"
+$metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+$apiBinary = Join-Path $metadata.target_directory "debug/citadel-api.exe"
 $keys    = New-ApiKeys
 $apiKey  = $keys.apiKey
 $hash    = $keys.hash
@@ -206,33 +227,26 @@ try {
     $server = Start-ApiServer $dataDir $hash
     Start-Sleep -Seconds 5
 
-    $results += Run-Step "API health check" { Wait-Health }
+    $results += Run-Step "API health check" { Wait-Health $server }
 
     # -- 3. Auth --------------------------------------------------------------
     $results += Must-Fail "no auth returns 401" {
-        Invoke-RestMethod -Uri "http://127.0.0.1:8443/api/status"
-    }
+        Invoke-RestMethod -Uri "$apiBase/api/status"
+    } -ExpectedStatus 401
     $results += Must-Fail "wrong key returns 401" {
-        Invoke-RestMethod -Uri "http://127.0.0.1:8443/api/status" `
+        Invoke-RestMethod -Uri "$apiBase/api/status" `
             -Headers @{ Authorization = "Bearer wrong-key" }
-    }
+    } -ExpectedStatus 401
 
     # -- 4. Hierarchy ---------------------------------------------------------
-    $results += Must-Fail "DEK under Root is rejected" {
-        $r = Create-Key $headers "bad-root" "Root"
-        Activate-Key $headers $r.key_id
-        Create-Key $headers "bad-dek" "DataEncrypting" $r.key_id
-    }
-
-    $results += Must-Fail "KEK under Root is rejected (P211/P213)" {
-        $r2 = Create-Key $headers "bad-root2" "Root"
-        Activate-Key $headers $r2.key_id
-        Create-Key $headers "bad-kek" "KeyEncrypting" $r2.key_id
-    }
-
-    # P213 fix: correct hierarchy is Root -> Domain -> KEK -> DEK
     $root = Create-Key $headers "test-root" "Root"
     Activate-Key $headers $root.key_id
+    $results += Must-Fail "DEK under Root is rejected" {
+        Create-Key $headers "bad-dek" "DataEncrypting" $root.key_id
+    }
+    $results += Must-Fail "KEK under Root is rejected (P211/P213)" {
+        Create-Key $headers "bad-kek" "KeyEncrypting" $root.key_id
+    }
 
     $domain = Create-Key $headers "test-domain" "Domain" $root.key_id
     Activate-Key $headers $domain.key_id
@@ -266,7 +280,7 @@ try {
 
     $server2 = Start-ApiServer $dataDir $hash
     Start-Sleep -Seconds 5
-    Wait-Health | Out-Null
+    Wait-Health $server2 | Out-Null
 
     $results += Run-Step "decrypt succeeds after restart" {
         Decrypt-Blob $headers $blob2 "restart-test" "v3"
@@ -287,13 +301,13 @@ try {
     }
 
     $results += Must-Fail "malformed JSON rejected" {
-        Invoke-RestMethod -Uri "http://127.0.0.1:8443/api/keys" `
+        Invoke-RestMethod -Uri "$apiBase/api/keys" `
             -Method Post -Headers $headers `
             -Body "not json {{" -ContentType "application/json"
     }
 
     $results += Must-Fail "nonexistent key rejected" {
-        Invoke-RestMethod -Uri "http://127.0.0.1:8443/api/keys/not-a-real-key/encrypt" `
+        Invoke-RestMethod -Uri "$apiBase/api/keys/not-a-real-key/encrypt" `
             -Method Post -Headers $headers `
             -Body (@{ plaintext="aGVsbG8="; aad="x"; context="v3" } | ConvertTo-Json) `
             -ContentType "application/json"
@@ -313,10 +327,11 @@ try {
         Start-Sleep -Seconds 2
     }
 
-    $results += Must-Fail "missing replay store fails startup" {
-        $exitCode = Run-ServerProcess -DataDir $dataDir -Hash $hash -NoReplayStore
-        if ($exitCode -eq 0) { throw "API started without replay store (should have failed)" }
-        throw "API rejected missing replay store correctly (exit $exitCode)"
+    $results += Run-Step "missing replay backend fails production startup" {
+        Assert-StartupRejected -NoReplayStore -Reason "[FATAL] CITADEL_REPLAY_STORE is not set."
+    }
+    $results += Run-Step "missing master key fails production startup" {
+        Assert-StartupRejected -NoMasterKey -Reason "[FATAL] CITADEL_MASTER_KEY is not set."
     }
 
     # -- 8. Corrupt api-keys.json ---------------------------------------------
@@ -325,10 +340,8 @@ try {
         Copy-Item $apiKeysFile "$logDir\api-keys.before-corruption.json" -Force
         Set-Content -Path $apiKeysFile -Value "{ corrupt json" -NoNewline
 
-        $results += Must-Fail "corrupt api-keys.json fails startup" {
-            $exitCode = Run-ServerProcess -DataDir $dataDir -Hash $hash
-            if ($exitCode -eq 0) { throw "API started with corrupt api-keys.json (should have failed)" }
-            throw "API rejected corrupt api-keys.json correctly (exit $exitCode)"
+        $results += Run-Step "corrupt api-keys.json fails startup" {
+            Assert-StartupRejected -Reason "[FATAL] api-keys.json exists but failed to parse:"
         }
     } else {
         $results += @{ name="corrupt api-keys.json fails startup"; status="SKIP"; result=$null; error="api-keys.json not found" }
@@ -347,9 +360,9 @@ $summary = @{
     cargo_log  = $cargoLog
     server_log = $serverLog
     client_log = $clientLog
-    pass       = ($results | Where-Object { $_.status -eq "PASS" }).Count
-    fail       = ($results | Where-Object { $_.status -eq "FAIL" }).Count
-    skip       = ($results | Where-Object { $_.status -eq "SKIP" }).Count
+    pass       = @($results | Where-Object { $_.status -eq "PASS" }).Count
+    fail       = @($results | Where-Object { $_.status -eq "FAIL" }).Count
+    skip       = @($results | Where-Object { $_.status -eq "SKIP" }).Count
     results    = $results
 }
 $summary | ConvertTo-Json -Depth 30 | Out-File $resultFile
@@ -363,3 +376,4 @@ Write-Host "Results: $resultFile"
 Write-Host "Logs:    $logDir"
 
 Stop-Transcript
+if ($summary.fail -gt 0) { exit 1 }

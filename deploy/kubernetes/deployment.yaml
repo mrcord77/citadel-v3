@@ -20,15 +20,13 @@ metadata:
     app: citadel
     version: v3
 spec:
-  replicas: 2
+  # Credentials are process-local and the audit file requires a single writer.
+  replicas: 1
   selector:
     matchLabels:
       app: citadel
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
+    type: Recreate
   template:
     metadata:
       labels:
@@ -49,7 +47,8 @@ spec:
       initContainers:
         - name: doctor
           image: citadel:v3
-          command: ["citadel", "doctor"]
+          # Doctor exits 2 for advisories such as a new store with no hierarchy.
+          command: ["/bin/sh", "-c", 'citadel doctor || [ "$?" -eq 2 ]']
           env:
             - name: CITADEL_ENV
               value: "production"

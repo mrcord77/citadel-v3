@@ -195,14 +195,15 @@ This is a critical operational concern — choose your replay backend knowing wh
 |---------|----------------------|--------------------------|--------------------------|---------|
 | Memory | *(unset + dev mode)* | **No** | Up to TTL (24h default) | Development only |
 | File | `file` | **Yes** | None | Single-node production |
-| Redis | `redis` | **Yes** | None | Multi-node production |
+| Redis | `redis` | While Redis retains the claim | Depends on persistence and failover | Shared replay service |
 
 > **Memory backend restart risk:** If the API restarts, all nonces seen before the restart are forgotten. An attacker who captured a ciphertext can replay it within the TTL window. This is acceptable in development. **Never use memory replay in production.**
 
 > **File backend restart safety:** Nonces are claimed atomically and written to `CITADEL_DATA_DIR/replay.json` on every successful claim(). A restart reloads the file. TTL-expired entries are purged on load. Single-node only — not safe if multiple API instances share the same data directory.
 
-> **Redis backend:** Nonces are stored in Redis with TTL. Restarts reconnect to the same Redis instance. Safe for multi-node deployments.
-> The production compose configures Redis automatically.
+> **Redis backend:** API instances can contend for a claim in one Redis database. Credential revocation and audit-chain ownership use separate state. The supplied Kubernetes deployment runs one API replica and replaces it during updates, which introduces downtime. Run only one API writer per data volume. The doctor init container accepts advisory exit code 2 for a fresh store and stops on failures.
+
+Before supporting concurrent API replicas, credential mutations need shared, consistent state, and auditing needs a coordinated writer or separately identified per-instance chains. Acceptance should include revoking a credential on one replica and observing rejection on every other replica immediately after acknowledgement, including during rolling replacement.
 
 Dashboard: `https://citadel.yourdomain.com`
 API: `https://citadel.yourdomain.com/api/status`

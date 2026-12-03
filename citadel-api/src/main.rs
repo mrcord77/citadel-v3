@@ -1179,6 +1179,15 @@ async fn auth_middleware(
         }
         _ => {
             drop(store);
+            state
+                .keystore
+                .record_audit_event(citadel_keystore::audit::AuditAction::AuthFailed {
+                    reason: format!(
+                        "missing or malformed authorization header from {}",
+                        addr.ip()
+                    ),
+                    key_id_attempted: None,
+                });
             (
                 StatusCode::UNAUTHORIZED,
                 Json(ApiError {
@@ -5697,7 +5706,7 @@ mod integration {
     async fn p238_scoped_key_cannot_list_other_domain() {
         // P310: Single app + two domain hierarchy.
         let app = test_app().await;
-        let (_root_id, _domain_a_id, _kek_a_id, _dek_a_id, domain_b_id, _kek_b_id, _) =
+        let (_root_id, _domain_a_id, _kek_a_id, _dek_a_id, domain_b_id, kek_b_id, _) =
             build_two_domain_hierarchy(&app).await;
 
         // Create scoped read key for Domain B only
@@ -5742,9 +5751,16 @@ mod integration {
             "scoped key must be able to list"
         );
         let keys = json(list_res).await;
-        // P238: List returns successfully for scoped key.
-        // TODO: implement domain-filtered listing to verify Domain A keys are excluded.
-        assert!(keys.is_array(), "list must return array");
+        let mut ids: Vec<_> = keys
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|key| key["id"].as_str().unwrap())
+            .collect();
+        ids.sort_unstable();
+        let mut expected = [domain_b_id.as_str(), kek_b_id.as_str()];
+        expected.sort_unstable();
+        assert_eq!(ids, expected);
     }
     #[tokio::test]
     async fn p238_global_admin_can_access_all_domains() {
@@ -5935,7 +5951,7 @@ mod integration {
     #[tokio::test]
     async fn p241_scoped_admin_cannot_list_other_domain_api_keys() {
         let app = test_app().await;
-        let (_root_id, domain_a_id, _kek_a_id, _dek_a_id, _domain_b_id, _kek_b_id, _) =
+        let (_root_id, domain_a_id, _kek_a_id, _dek_a_id, domain_b_id, _kek_b_id, _) =
             build_two_domain_hierarchy(&app).await;
 
         // Create scoped admin for Domain A
@@ -5952,6 +5968,21 @@ mod integration {
             .unwrap()
             .to_string();
 
+        for domains in [vec![&domain_b_id], vec![&domain_a_id, &domain_b_id]] {
+            let response = app
+                .clone()
+                .oneshot(req_post(
+                    "/api/auth/keys",
+                    serde_json::json!({
+                        "name": format!("read-{}", domains.len()),
+                        "scopes": ["read"], "allowed_domains": domains,
+                    }),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::CREATED);
+        }
+
         // Scoped admin lists API keys - should only see its own domain's keys
         let list_res = app
             .clone()
@@ -5965,12 +5996,14 @@ mod integration {
             )
             .await
             .unwrap();
-        // P241: Scoped admin can list its domain's API keys.
-        // TODO: verify global bootstrap key is filtered from scoped admin view.
-        assert!(
-            list_res.status().is_success(),
-            "scoped admin should be able to list keys, got {}",
-            list_res.status()
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let entries = json(list_res).await;
+        let entries = entries.as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["name"], "domain-a-admin");
+        assert_eq!(
+            entries[0]["allowed_domains"],
+            serde_json::json!([domain_a_id])
         );
     }
 

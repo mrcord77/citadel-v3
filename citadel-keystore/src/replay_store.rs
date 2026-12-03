@@ -301,14 +301,18 @@ impl FileReplayStore {
         let cutoff = now.saturating_sub(default_ttl_secs);
 
         let mut claims = HashMap::new();
-        if path.exists() {
-            // P393: Read failure → Err (not silent empty)
-            let data = std::fs::read_to_string(&path)
-                .map_err(|e| ReplayError::new(format!(
-                    "replay file '{}' exists but cannot be read: {} — aborting to prevent replay bypass.",
-                    path.display(), e
-                )))?;
-
+        let data = match std::fs::read_to_string(&path) {
+            Ok(data) => Some(data),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(ReplayError::new(format!(
+                    "cannot read replay file '{}': {}",
+                    path.display(),
+                    error
+                )))
+            }
+        };
+        if let Some(data) = data {
             // P393: Parse failure = corruption → Err (not silent empty)
             let entries = serde_json::from_str::<Vec<FileEntry>>(&data)
                 .map_err(|e| ReplayError::new(format!(
@@ -996,6 +1000,40 @@ mod file_replay_tests {
         // maintenance to prune expired entries.
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_store_distinguishes_first_start_from_path_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replay.json");
+        let ttl = Duration::from_secs(3600);
+        assert_eq!(
+            FileReplayStore::new(&path, ttl, true)
+                .unwrap()
+                .entry_count(),
+            0
+        );
+        std::fs::write(&path, "[]").unwrap();
+        assert!(FileReplayStore::new(path.join("child"), ttl, true).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires a user without DAC override privileges"]
+    fn file_store_denied_directory_lookup_returns_err() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("replay.json");
+        std::fs::write(&path, "[]").unwrap();
+        std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let lookup = std::fs::metadata(&path);
+        let result = FileReplayStore::new(&path, Duration::from_secs(3600), true);
+        std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            lookup.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(result.is_err());
     }
 
     /// P195/P420 — Truncated replay file must return Err on startup (P393 behavior).

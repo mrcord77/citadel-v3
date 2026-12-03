@@ -37,6 +37,12 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace -- --test-threads=1
 
+      - name: Verify production startup, domain access and restart behavior
+        run: python3 scripts/security/restart_durability.py target/debug/citadel-api
+
+      - name: Verify unreadable replay storage fails initialization
+        run: cargo test --locked -p citadel-keystore --lib replay_store::file_replay_tests::file_store_denied_directory_lookup_returns_err -- --ignored --exact
+
       # Standing crypto-identity gate: the deterministic KAT/ACVP vectors are
       # feature-gated (v2_vector needs `kat`) and are otherwise skipped by the
       # workspace test above. Running them here catches AES-GCM/KDF/transcript

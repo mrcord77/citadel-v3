@@ -8,27 +8,30 @@ See [SECURITY.md](SECURITY.md) for vulnerability reporting.
 ## What Citadel Protects
 
 ### Confidentiality of encrypted data
-Ciphertext produced by Citadel is computationally indistinguishable from random bytes
-to any party without access to the corresponding secret key. This holds under the
-security of both the classical arm (X25519 ECDH for suite `0xA3`, P-384 ECDH for suite
-`0xA4`) and the post-quantum arm (ML-KEM-768 / ML-KEM-1024, NIST FIPS 203), and requires
-only one of the two to remain secure (hybrid defense-in-depth). This combiner property
-is machine-checked in CryptoVerif for both suites and both arms (abstract-combiner model;
-see `THREAT_MODEL.md` "Formal verification").
+The confidentiality goal is to conceal the plaintext contents from a party without
+the recipient secret key. CTD2 exposes a recognizable magic value, suite, and
+length information. The CryptoVerif results concern secrecy of the derived key
+under the assumptions of the abstract combiner model for the two supported suites.
+They do not establish end-to-end secrecy of the Rust application or its host.
 
-### Authenticity and integrity of encrypted data
-Every ciphertext includes an AES-256-GCM authentication tag. Any modification to the
-ciphertext, the AAD, or the context string causes decryption to fail. The system uses
-constant-time comparison to prevent timing-based forgery.
+### Envelope integrity and sender identity
+Opening an envelope authenticates its contents and bound AAD/context under the
+derived AEAD key. Anyone with the public key can create a fresh valid envelope.
+Applications requiring sender identity need a separately verified signature or
+an authenticated sender channel. Opening through the envelope SDK alone provides
+no consumption tracking. Replay checks belong to the managed decrypt path.
 
 ### Key material at rest (production mode)
-When `CITADEL_MASTER_KEY` is set, all DEK secret keys are wrapped with AES-256-GCM
-before storage. A stolen `keys/*.json` file is not useful without the master key.
+The keystore chooses wrapping by parent type. A DEK under a KEK is wrapped with
+the parent's hybrid public key and records the parent version needed for recovery.
+The external master key protects material at the top of the wrapping chain.
+Restoring a hierarchy requires the matching master key and required parent versions.
 
 ### Auth failure evidence
-Failed authentication attempts are written to the tamper-evident JSONL audit log
-(`citadel-audit.jsonl`), not only to the rotating tracing log. Attackers cannot
-erase authentication history by rotating log files.
+Requests reaching the API credential check with missing, malformed, or rejected
+bearer credentials generate an `AuthFailed` record in `citadel-audit.jsonl`.
+Requests dropped upstream or rate-limited before credential checking are outside
+this event stream. Evidence survives only while the log and its trusted copies do.
 
 ### Audit continuity and persistence errors
 The API validates the existing audit log and resumes its sequence/hash chain at startup.
@@ -46,7 +49,7 @@ need an independent checkpoint to detect complete replacement or tail deletion.
 ## Replay Protection Guarantees
 
 ### Memory backend (development only)
-**Guarantee:** Replays are rejected within a single process lifetime.  
+**Guarantee:** Replays are rejected within the configured TTL while the same process retains the claim.
 **NOT guaranteed:** After process restart, nonces are forgotten. Any ciphertext captured
 before a restart can be replayed within the TTL window (default 24h).  
 **Clock drift:** Uses `std::time::Instant` (monotonic). Not affected by wall-clock drift.  
@@ -59,24 +62,27 @@ file and, on Unix, its parent directory are synchronized before acknowledgement.
 Claims in `CITADEL_DATA_DIR/replay.json` survive restart within their TTL, assuming
 storage honors those synchronization operations. There is no batching window.
 Windows crash durability has not been verified by the Linux regression checks.
-**NOT guaranteed:** Multi-instance safety. If two API instances share the same data
-directory, race conditions can allow a replay to succeed if the ciphertext arrives
-at the second instance before replication completes.  
+**Process boundary:** Each process owns a separate in-memory mirror and lock.
+Sharing a snapshot path provides no cross-process coordination.
 **Clock drift:** TTL uses Unix timestamps (wall clock). Significant clock drift (> minutes)
 could cause premature TTL expiry. Use NTP-synchronized clocks.  
 **Storage failure:** If `replay.json` cannot be written (`claim()` fails), the replay
 store is fail-closed — the decryption is denied. Data integrity is preserved.  
 **Use for:** Single-node production deployments.
 
-### Redis backend (multi-node production)
-**Guarantee:** Replays are rejected across restarts and across multiple API instances,
-as long as all instances share the same Redis cluster.  
-**NOT guaranteed:** If Redis becomes unavailable and `fail_closed=true` (recommended),
-all decryption is denied. If `fail_closed=false`, a Redis outage creates a replay window.  
-**Clock drift:** Redis TTL uses Redis server time. Keep API hosts and Redis time synchronized.  
-**Storage failure:** With `fail_closed=true` (default in production): Redis unavailability
-causes decryption denial (safe). With `fail_closed=false`: replay window opens during outage.  
-**Use for:** Multi-node production deployments.
+### Redis backend (shared replay claims)
+**Guarantee:** Instances using the same Redis database and key prefix contend for
+one atomic claim until its TTL expires. API process restarts preserve protection
+while Redis retains that claim. Redis restart, restore, or promotion preserves
+protection only for claims present in the resulting dataset. The supplied Redis
+manifests configure synchronous append-only writes and no eviction. Replica
+promotion without loss of acknowledged claims has not been validated here.
+
+**Storage failure:** A Redis claim error denies managed decryption. The API selects
+fail-closed operation. The library's legacy boolean does not enable a fallback
+that returns plaintext on Redis errors.
+
+**Use for:** Replay coordination across clients of the same Redis dataset. See the API writer constraints below.
 
 ---
 
@@ -93,7 +99,7 @@ attacker with memory access can extract key material.
 ### Against operator misconfiguration
 Citadel enforces hard startup gates. It cannot protect against:
 - Using a weak or reused master key
-- Disabling fail-closed replay with `fail_closed=false`
+- Restoring an older Redis dataset during the replay TTL
 - Running in development mode (`CITADEL_ENV=development`) in production
 - Skipping key rotation beyond policy intervals
 
@@ -110,7 +116,10 @@ rotation and rewrap require operator initiation. Keys do not self-rotate.
 
 ## Multi-Instance Assumptions
 
-Multiple API instances can share a Redis replay store safely.
+Redis coordinates replay claims only. The API credential table is loaded into each
+process at startup. A revocation acknowledged by one process does not invalidate
+a second process's cached table. The file audit chain also assumes one writer.
+The supplied deployment runs one API replica per data volume.
 Multiple API instances MUST NOT share a file replay store.
 Multiple API instances sharing a load balancer: per-IP rate limiting is per-instance
 (effective rate = configured RPS × instance count).
@@ -135,7 +144,7 @@ Multiple API instances sharing a load balancer: per-IP rate limiting is per-inst
 | KEM classical (`0xA4`) | P-384 ECDH | NIST SP 800-186 / SEC1 | p384 =0.14.0 |
 | KEM post-quantum (`0xA3`) | ML-KEM-768 | NIST FIPS 203 | ml-kem =0.3.2 |
 | KEM post-quantum (`0xA4`) | ML-KEM-1024 | NIST FIPS 203 | ml-kem =0.3.2 |
-| AEAD | AES-256-GCM | NIST SP 800-38D | aes-gcm 0.10 |
+| AEAD | AES-256-GCM | NIST SP 800-38D | aes-gcm 0.11 |
 | KDF | HKDF-SHA256 | RFC 5869 | hkdf 0.12 |
 | MAC (auth) | HMAC-SHA256 | RFC 2104 | hmac 0.12 |
 | Hash | SHA-256 / SHA3-256 | FIPS 180-4 | sha2/sha3 0.10 |
@@ -146,11 +155,9 @@ The `ml-kem` crate implements NIST FIPS 203 (ML-KEM, formerly Kyber). The crate
 carries an "experimental" designation in its own documentation, meaning it has not yet
 received a formal third-party security audit.
 
-**This does not reduce Citadel's `0xA3` security guarantee** because of the hybrid design:
-an attacker must break BOTH X25519 and ML-KEM-768 to recover the shared secret. If
-ML-KEM-768 is broken (by cryptanalysis or implementation flaw), X25519 still protects
-the plaintext. The hybrid construction provides defense-in-depth. The same reasoning
-applies to `0xA4` (P-384 + ML-KEM-1024).
+The hybrid proof assumes the surviving arm and the modeled combiner meet their
+security assumptions. Shared implementation failures, including disclosure of
+the derived key, fall outside that theorem.
 
 ---
 
