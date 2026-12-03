@@ -334,6 +334,17 @@ If you have an existing deployment with `CITADEL_API_KEY`:
 4. Remove `CITADEL_API_KEY` from your environment
 5. Switch to `docker-compose-production.yml` when ready for TLS
 
+Set `CITADEL_DOMAIN` to the public hostname for Caddy. The default hostname is
+`localhost`, which uses Caddy's local CA. The TLS Compose file publishes ports
+80 and 443 and keeps the API on the internal Compose network.
+
+When upgrading an existing ephemeral Redis replay store, quiesce decryption
+and preserve all live claims and their remaining TTLs before switching stores,
+or keep decryption paused for the full replay TTL. Enabling persistence on a
+new volume cannot recover claims from the previous process. The Kubernetes
+manifest requires a provisioned `ReadWriteOnce` volume. Both Redis manifests
+use synchronous append-only persistence and reject writes at the memory limit.
+
 No key material migration is needed — the data directory is unchanged.
 
 ---
@@ -376,8 +387,8 @@ does not prove those production host controls. Do not claim physical
 side-channel resistance or universally constant execution.
 
 ### FileReplayStore growth
-FileReplayStore is append-only. It does not evict expired entries from disk.
-For long-running deployments:
-- Monitor replay.json file size
-- Use CITADEL_REPLAY_STORE=redis for production (bounded by Redis TTL)
-- Or schedule periodic maintenance to prune expired entries
+
+The file backend rewrites the live replay claims to an atomic snapshot on each
+successful claim or release. Expired entries are omitted from the next write.
+Snapshot size and write cost grow with the number of claims inside the TTL.
+Use Redis for shared replay protection across API instances.

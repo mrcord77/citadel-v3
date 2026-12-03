@@ -18,19 +18,20 @@ services:
       citadel:
         condition: service_healthy
     environment:
-      - CITADEL_DOMAIN=${CITADEL_DOMAIN:-}
+      - CITADEL_DOMAIN=${CITADEL_DOMAIN:-localhost}
 
   citadel:
     build: .
     image: citadel:latest
     container_name: citadel-api
-    ports:
-      - "8443:8443"
     environment:
       - CITADEL_PORT=8443
       - CITADEL_DATA_DIR=/data
-      - CITADEL_API_KEY_HASH=${CITADEL_API_KEY_HASH:-}
-      - CITADEL_SEED_DEMO=${CITADEL_SEED_DEMO:-true}
+      - CITADEL_ENV=production
+      - CITADEL_MASTER_KEY=${CITADEL_MASTER_KEY:?CITADEL_MASTER_KEY must be set}
+      - CITADEL_API_KEY_HASH=${CITADEL_API_KEY_HASH:?CITADEL_API_KEY_HASH must be set}
+      - CITADEL_REPLAY_STORE=file
+      - CITADEL_SEED_DEMO=${CITADEL_SEED_DEMO:-false}
       - CITADEL_LOG_FORMAT=${CITADEL_LOG_FORMAT:-json}
       - CITADEL_RATE_LIMIT_RPS=${CITADEL_RATE_LIMIT_RPS:-20}
       - CITADEL_RATE_LIMIT_BURST=${CITADEL_RATE_LIMIT_BURST:-50}
