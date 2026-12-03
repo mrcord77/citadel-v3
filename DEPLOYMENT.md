@@ -402,3 +402,20 @@ The file backend rewrites the live replay claims to an atomic snapshot on each
 successful claim or release. Expired entries are omitted from the next write.
 Snapshot size and write cost grow with the number of claims inside the TTL.
 Use Redis for shared replay protection across API instances.
+
+
+### Sharing API credential revocations
+
+Set `CITADEL_API_KEYS_PATH` on each API process to the same already provisioned
+`api-keys.json`. Use a private, durable filesystem with coherent reads, atomic
+replacement, directory fsync and cross-process file locks. Keep the adjacent
+`.lock` file at its stable path. Provision the credential file from the existing
+single writer with writers stopped, then restart all instances with this setting.
+A missing shared file prevents bootstrap. Each protected request reads the
+current authority. A revocation response follows the durable write. Requests
+already authorized before that response may finish.
+
+This configuration shares API credentials only. Keep separate data directories
+for the two-process test and retain the single-writer deployment for managed keys,
+audit and replay state. Independent copies or asynchronously replicated volumes
+do not provide this consistency guarantee.

@@ -226,7 +226,68 @@ impl ApiKeyStore {
                 .map_err(|e| format!("fsync {}: {}", tmp_path, e))?;
         }
         std::fs::rename(&tmp_path, path)
-            .map_err(|e| format!("rename {} → {}: {}", tmp_path, path, e))
+            .map_err(|e| format!("rename {} → {}: {}", tmp_path, path, e))?;
+        #[cfg(unix)]
+        std::fs::File::open(
+            std::path::Path::new(path)
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(".")),
+        )
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn read_current(path: &str) -> std::io::Result<Self> {
+        let file = std::fs::File::open(path)?;
+        let store: Self = serde_json::from_reader(file)?;
+        if store
+            .keys
+            .iter()
+            .any(|key| key.allowed_domains.is_none() && !key.scopes.contains(&Scope::Admin))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "unscoped non-admin credential",
+            ));
+        }
+        Ok(store)
+    }
+
+    async fn snapshot(path: String) -> Result<Self, StatusCode> {
+        tokio::task::spawn_blocking(move || Self::read_current(&path))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+    }
+
+    // The lock lives at a stable path because save atomically replaces the JSON inode.
+    fn writer_lock(path: &str) -> std::io::Result<std::fs::File> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(format!("{path}.lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    async fn update(
+        path: String,
+        edit: impl FnOnce(&mut Self) -> Result<(), Box<axum::response::Response>> + Send + 'static,
+    ) -> Result<(), axum::response::Response> {
+        tokio::task::spawn_blocking(move || {
+            let unavailable = || Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response());
+            let _guard = Self::writer_lock(&path).map_err(|_| unavailable())?;
+            let mut current = Self::read_current(&path).map_err(|_| unavailable())?;
+            edit(&mut current)?;
+            current.save(&path).map_err(|_| unavailable())
+        })
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?
+        .map_err(|response| *response)
     }
 
     fn authenticate(&self, provided_hash: &[u8; 32]) -> Option<&ApiKeyEntry> {
@@ -281,7 +342,6 @@ impl ApiKeyStore {
 
 struct AppState {
     keystore: Keystore,
-    api_keys: RwLock<ApiKeyStore>,
     api_keys_path: String,
     rate_limiter: RateLimiter,
     enforcer: Arc<RwLock<citadel_core::StateEnforcer>>, // P247.1: Runtime enforcement choke point
@@ -833,7 +893,7 @@ enum ApiKeyAction {
 /// Global admin can perform all actions; scoped admin has restrictions.
 ///
 /// Returns Ok(()) if authorized, Err(response) if denied.
-async fn authorize_api_key_admin_action(
+fn authorize_api_key_admin_action(
     auth: &AuthContext,
     action: ApiKeyAction,
 ) -> Result<(), Response> {
@@ -1060,7 +1120,10 @@ async fn auth_middleware(
     let required =
         required.expect("required_scope returned None after is_none check — logic error");
 
-    let store = state.api_keys.read().await;
+    let store = match ApiKeyStore::snapshot(state.api_keys_path.clone()).await {
+        Ok(store) => store,
+        Err(status) => return status.into_response(),
+    };
     if store.keys.is_empty() {
         // No API keys configured — fail closed.
         // Operators must set CITADEL_API_KEY_HASH before the server accepts requests.
@@ -1142,11 +1205,13 @@ async fn auth_middleware(
                     drop(store);
 
                     // Update last_used (async, non-blocking)
-                    let state2 = state.clone();
+                    let credentials = state.api_keys_path.clone();
                     tokio::spawn(async move {
-                        let mut s = state2.api_keys.write().await;
-                        s.touch(&key_id);
-                        let _ = s.save(&state2.api_keys_path);
+                        let _ = ApiKeyStore::update(credentials, move |store| {
+                            store.touch(&key_id);
+                            Ok(())
+                        })
+                        .await;
                     });
 
                     req.extensions_mut().insert(ctx);
@@ -2678,11 +2743,14 @@ async fn list_api_keys(
     Extension(auth): Extension<AuthContext>, // P239: Need auth for control-plane enforcement
 ) -> impl IntoResponse {
     // P240: Authorize list action
-    if let Err(response) = authorize_api_key_admin_action(&auth, ApiKeyAction::ListApiKeys).await {
+    if let Err(response) = authorize_api_key_admin_action(&auth, ApiKeyAction::ListApiKeys) {
         return response;
     }
 
-    let store = state.api_keys.read().await;
+    let store = match ApiKeyStore::snapshot(state.api_keys_path.clone()).await {
+        Ok(store) => store,
+        Err(status) => return status.into_response(),
+    };
     let all_keys = store.list_info();
 
     // P240: Filter by allowed_domains for scoped admins
@@ -2753,9 +2821,7 @@ async fn create_api_key(
             scopes: scopes.clone(),
             allowed_domains: req.allowed_domains.clone(),
         },
-    )
-    .await
-    {
+    ) {
         return response;
     }
 
@@ -2796,10 +2862,13 @@ async fn create_api_key(
         allowed_domains: req.allowed_domains.clone(), // P230: Set from request
     };
 
-    let mut store = state.api_keys.write().await;
-    store.add(entry);
-    if let Err(e) = store.save(&state.api_keys_path) {
-        return err500(format!("failed to save: {}", e)).into_response();
+    if let Err(response) = ApiKeyStore::update(state.api_keys_path.clone(), move |store| {
+        store.add(entry);
+        Ok(())
+    })
+    .await
+    {
+        return response;
     }
 
     tracing::info!(key_id = %key_id, name = %req.name, scopes = ?scopes, "created API key");
@@ -2822,50 +2891,58 @@ async fn revoke_api_key(
     Extension(auth): Extension<AuthContext>, // P239: Need auth for control-plane enforcement
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let mut store = state.api_keys.write().await;
+    let revoked_id = id.clone();
+    if let Err(response) = ApiKeyStore::update(state.api_keys_path.clone(), move |store| {
+        let target = store.keys.iter().find(|k| k.id == id);
+        let target_entry = match target {
+            None => {
+                return Err(Box::new(
+                    err(format!("API key '{}' not found", id)).into_response(),
+                ))
+            }
+            Some(entry) => entry.clone(), // Clone to avoid borrow issues
+        };
 
-    let target = store.keys.iter().find(|k| k.id == id);
-    let target_entry = match target {
-        None => return err(format!("API key '{}' not found", id)).into_response(),
-        Some(entry) => entry.clone(), // Clone to avoid borrow issues
-    };
+        // P240: Authorize revocation before proceeding
+        if let Err(response) = authorize_api_key_admin_action(
+            &auth,
+            ApiKeyAction::RevokeApiKey {
+                target_key: target_entry.clone(),
+            },
+        ) {
+            return Err(Box::new(response));
+        }
 
-    // P240: Authorize revocation before proceeding
-    if let Err(response) = authorize_api_key_admin_action(
-        &auth,
-        ApiKeyAction::RevokeApiKey {
-            target_key: target_entry.clone(),
-        },
-    )
+        // Check if already revoked
+        if !target_entry.active {
+            return Err(Box::new(
+                err(format!("API key '{}' already revoked", id)).into_response(),
+            ));
+        }
+
+        // Check last admin protection
+        if target_entry.scopes.contains(&Scope::Admin) {
+            let other_admins = store
+                .keys
+                .iter()
+                .filter(|k| k.id != id && k.active && k.scopes.contains(&Scope::Admin))
+                .count();
+            if other_admins == 0 {
+                return Err(Box::new(
+                    err("cannot revoke the last admin key").into_response(),
+                ));
+            }
+        }
+
+        store.deactivate(&id);
+        Ok(())
+    })
     .await
     {
         return response;
     }
-
-    // Check if already revoked
-    if !target_entry.active {
-        return err(format!("API key '{}' already revoked", id)).into_response();
-    }
-
-    // Check last admin protection
-    if target_entry.scopes.contains(&Scope::Admin) {
-        let other_admins = store
-            .keys
-            .iter()
-            .filter(|k| k.id != id && k.active && k.scopes.contains(&Scope::Admin))
-            .count();
-        if other_admins == 0 {
-            return err("cannot revoke the last admin key").into_response();
-        }
-    }
-
-    store.deactivate(&id);
-    if let Err(e) = store.save(&state.api_keys_path) {
-        return err500(format!("failed to save: {}", e)).into_response();
-    }
-
-    tracing::info!(key_id = %id, "revoked API key");
-    Json(serde_json::json!({"status": "revoked", "key_id": id})).into_response()
+    tracing::info!(key_id = %revoked_id, "revoked API key");
+    Json(serde_json::json!({"status": "revoked", "key_id": revoked_id})).into_response()
 }
 
 async fn whoami(req: Request) -> impl IntoResponse {
@@ -3237,7 +3314,7 @@ fn bootstrap_api_keys(data_dir: &str) -> (ApiKeyStore, String) {
         };
         store.add(entry);
         if let Err(e) = store.save(&path) {
-            tracing::error!("failed to save bootstrap key: {}", e);
+            panic!("failed to save bootstrap key: {e}");
         }
         tracing::info!("created bootstrap admin key from environment");
     } else {
@@ -3270,11 +3347,25 @@ pub async fn build_app() -> Router {
         .and_then(|v| v.parse().ok())
         .unwrap_or(50);
 
-    let (api_key_store, api_keys_path) = {
+    let api_keys_path = {
         // P144: create data_dir before bootstrap_api_keys() tries to write api-keys.json
         std::fs::create_dir_all(&data_dir)
             .unwrap_or_else(|e| tracing::warn!("could not pre-create data dir: {}", e));
-        bootstrap_api_keys(&data_dir)
+        match std::env::var("CITADEL_API_KEYS_PATH") {
+            Ok(path) => {
+                // An externally provisioned authority must never bootstrap from a replica's environment.
+                ApiKeyStore::read_current(&path)
+                    .expect("shared API credential store unavailable or invalid");
+                path
+            }
+            Err(std::env::VarError::NotPresent) => {
+                let path = format!("{data_dir}/api-keys.json");
+                let _guard =
+                    ApiKeyStore::writer_lock(&path).expect("cannot lock API credential store");
+                bootstrap_api_keys(&data_dir).1
+            }
+            Err(e) => panic!("invalid CITADEL_API_KEYS_PATH: {e}"),
+        }
     };
 
     let keys_dir = format!("{}/keys", data_dir);
@@ -3319,7 +3410,6 @@ pub async fn build_app() -> Router {
 
     let state: Shared = Arc::new(AppState {
         keystore: ks,
-        api_keys: RwLock::new(api_key_store),
         api_keys_path,
         rate_limiter: RateLimiter::new(rate_rps, rate_burst),
         enforcer, // P247.2: Add enforcer to state
