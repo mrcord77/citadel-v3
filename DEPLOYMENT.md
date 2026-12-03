@@ -387,6 +387,15 @@ frequency boost using the host's supported controls. The WSL validation host
 does not prove those production host controls. Do not claim physical
 side-channel resistance or universally constant execution.
 
+### Restoring a key backup
+
+Stop the API and other key writers before restoring. Run `citadel backup restore
+<path> --overwrite --dry-run` against the intended destination to check for
+conflicts. Restore compares the backup with the existing records before writing.
+It rejects a snapshot that would reactivate a revoked or destroyed key. If the
+destination is empty or has itself been rolled back, reconcile the snapshot with
+independently retained revocations before serving requests.
+
 ### FileReplayStore growth
 
 The file backend rewrites the live replay claims to an atomic snapshot on each

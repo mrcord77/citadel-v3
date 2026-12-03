@@ -52,7 +52,7 @@ VERIFIED). See [SECURITY_GUARANTEES.md](SECURITY_GUARANTEES.md) for the full pri
 | A tenant sees only its authorized inventory | `p238_scoped_key_cannot_list_other_domain` checks the complete key-ID set. `p241_scoped_admin_cannot_list_other_domain_api_keys` checks that only the local credential is visible with global, other-domain, and overlapping credentials present. | Exercise both endpoints across independently deployed API instances before extending this result to that topology. |
 | API credential revocation | Live HTTP checks cover revocation on one running server and after restart. Each process owns an in-memory credential table. The deployment uses one API writer. | For active-active service, require revocation acknowledged on replica A to take effect immediately on B, and verify audit continuity under concurrent mutations and replacement. |
 | Managed decryption consumes a ciphertext within the replay TTL | The HTTP restart harness checks one success and nine rejections, then checks retained claims after process termination with the file backend. The bare envelope SDK has no replay store. | For Redis HA, confirm that an acknowledged claim is still present after promotion while two API instances serve requests. A single Redis container restart tests a different condition. |
-| Key recovery after revocation | Backup verification authenticates the saved snapshot. CLI restore with `--overwrite` writes the recorded key state, which can predate a revocation. | If revocation must survive disaster recovery, reconcile restores against an independently retained revocation record. Test a backup taken before revocation and require the restored key to remain unusable. |
+| Key recovery after revocation | Backup verification authenticates the saved snapshot. CLI overwrite restore rejects rollback of a revoked or destroyed key when its destination record survives. | If revocation must survive disaster recovery, reconcile restores against an independently retained revocation record. Test a backup taken before revocation and require the restored key to remain unusable. |
 | The hybrid design retains secrecy with one surviving arm | The checked-in CryptoVerif models and receipts concern the derived key under the modeled assumptions. CTD2 exposes a public header and length. | Trace the shipped parser and KDF inputs to the model for each suite during independent implementation review. |
 
 ## Key Hierarchy Enforcement
@@ -203,7 +203,7 @@ for the third row did not exercise production startup.
 - API key comparison uses `subtle::ConstantTimeEq` (see `citadel-api/src/main.rs`) — the
   HMAC-hash-equality note above is superseded.
 - No independent security audit has been performed.
-- Backup/restore does not enforce key state preservation (active/revoked) post-restore.
+- Restore into an empty or rolled-back destination requires independent revocation history to establish freshness.
 - **Minimum Rust version varies by crate** — see the `rust-version` field in each crate's
   `Cargo.toml` for its exact requirement; ml-kem's transitive dependencies require a
   toolchain new enough to parse the 2024 edition.

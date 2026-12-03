@@ -138,3 +138,52 @@ fn replay_status_keeps_redis_credentials_out_of_output() {
     let status: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(status["redis_url_configured"], true);
 }
+
+#[test]
+fn restore_cannot_reverse_known_revocation_or_destruction() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let backup = root.join("before.ctdlbak");
+    let backup = backup.to_str().unwrap();
+    success(cli(
+        root,
+        &[
+            "key",
+            "generate",
+            "--key-type",
+            "root",
+            "--name",
+            "original",
+            "--activate",
+        ],
+    ));
+    let metadata: Value = serde_json::from_slice(&success(cli(
+        root,
+        &["--output", "json", "key", "inspect", "original"],
+    )))
+    .unwrap();
+    let id = metadata["id"].as_str().unwrap();
+    success(cli(root, &["backup", "create", backup]));
+    success(cli(root, &["key", "revoke", id, "--reason", "retired"]));
+    let record = root.join("keys").join(format!("{id}.json"));
+    for state in ["Revoked", "Destroyed"] {
+        let before = fs::read(&record).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&before).unwrap()["state"],
+            state
+        );
+        for preview in [true, false] {
+            let mut args = vec!["backup", "restore", backup, "--overwrite"];
+            if preview {
+                args.push("--dry-run");
+            }
+            let result = cli(root, &args);
+            assert_eq!(result.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&result.stderr).contains("Restore refused"));
+            assert_eq!(fs::read(&record).unwrap(), before);
+        }
+        if state == "Revoked" {
+            success(cli(root, &["key", "destroy", id, "--confirm"]));
+        }
+    }
+}

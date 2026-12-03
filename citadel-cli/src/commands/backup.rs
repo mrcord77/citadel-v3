@@ -6,6 +6,7 @@ use crate::CliContext;
 use citadel_keystore::{
     backup::{create_backup, restore_backup, verify_backup},
     storage::{FileBackend, StorageBackend},
+    KeyState,
 };
 use clap::Subcommand;
 use std::path::PathBuf;
@@ -33,8 +34,9 @@ pub enum BackupAction {
         #[arg(long)]
         dry_run: bool,
 
-        /// Overwrite existing keys (default: fail if a key ID already exists in storage).
+        /// Replace existing key records during an offline restore.
         /// Without this flag, conflicting keys are reported and skipped.
+        /// Existing revoked and destroyed records are protected from rollback.
         #[arg(long)]
         overwrite: bool,
     },
@@ -172,59 +174,73 @@ async fn cmd_restore(ctx: &CliContext, path: &PathBuf, dry_run: bool, overwrite:
         }
     };
 
+    // Restore is an offline operation. Check every record before writing the first.
+    let keys_dir = ctx.keys_dir();
+    let mut pending = Vec::new();
+    let mut skipped = 0usize;
+    let mut seen = std::collections::HashSet::new();
+    for key in &keys {
+        if !seen.insert(&key.id) {
+            eprintln!(
+                "Restore refused: duplicate key ID {} in backup.",
+                key.id.as_str()
+            );
+            return 1;
+        }
+        match FileBackend::inspect_key(&keys_dir, &key.id) {
+            Ok(Some(_)) if !overwrite => {
+                eprintln!("Skipping existing key '{}' ({})", key.name, key.id.as_str());
+                skipped += 1;
+            }
+            Ok(Some(existing))
+                if matches!(existing.state, KeyState::Revoked | KeyState::Destroyed) =>
+            {
+                if existing.state == key.state {
+                    // Preserve the local record, including its key material and lifecycle dates.
+                    skipped += 1;
+                } else if existing.state == KeyState::Revoked && key.state == KeyState::Destroyed {
+                    pending.push(key);
+                } else {
+                    eprintln!(
+                        "Restore refused: key '{}' ({}) is {} locally and {} in the backup.",
+                        key.name,
+                        key.id.as_str(),
+                        existing.state,
+                        key.state
+                    );
+                    return 1;
+                }
+            }
+            Ok(_) => pending.push(key),
+            Err(e) => {
+                eprintln!("Cannot inspect existing key '{}': {}", key.name, e);
+                return 1;
+            }
+        }
+    }
+
     if dry_run {
-        println!("Dry run — would restore {} key(s):", keys.len());
-        for k in &keys {
-            println!("  {} ({}) — {}", k.name, k.id.as_str(), k.state);
+        println!(
+            "Dry run: {} key(s) to restore, {} skipped.",
+            pending.len(),
+            skipped
+        );
+        for key in pending {
+            println!("  {} ({}) - {}", key.name, key.id.as_str(), key.state);
         }
         return 0;
     }
 
-    // Write key files to disk.
-    let storage = match FileBackend::new(ctx.keys_dir()) {
+    let storage = match FileBackend::new(keys_dir) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Error: {}", e);
             return 1;
         }
     };
-
     let mut restored = 0usize;
-    let mut skipped = 0usize;
     let mut errors = 0usize;
-
-    for key in &keys {
-        // P088 — Conflict policy: check before writing.
-        // Default: fail-if-exists (skip conflicting keys and report them).
-        // --overwrite: unconditionally overwrite any existing key with same ID.
-        match storage.get(&key.id) {
-            Ok(Some(existing)) if !overwrite => {
-                eprintln!(
-                    "  CONFLICT: key '{}' ({}) already exists (state={}) — skipping. \
-                     Use --overwrite to replace.",
-                    key.name,
-                    key.id.as_str(),
-                    existing.state
-                );
-                skipped += 1;
-                continue;
-            }
-            Ok(Some(existing)) => {
-                eprintln!(
-                    "  OVERWRITE: replacing '{}' ({}) (existing state={}, backup state={})",
-                    key.name,
-                    key.id.as_str(),
-                    existing.state,
-                    key.state
-                );
-            }
-            Ok(None) => {} // New key — restore normally.
-            Err(e) => {
-                eprintln!("  Error checking '{}': {}", key.name, e);
-                errors += 1;
-                continue;
-            }
-        }
+    for key in pending {
         match storage.put(key) {
             Ok(()) => {
                 println!("  Restored: {} ({})", key.name, key.id.as_str());

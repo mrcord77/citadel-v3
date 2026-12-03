@@ -207,6 +207,19 @@ impl FileBackend {
         self.dir.join(format!("{}.json", id.as_str()))
     }
 
+    /// Read one record without creating the storage directory or altering permissions.
+    pub fn inspect_key(dir: &Path, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
+        let path = dir.join(format!("{}.json", id.as_str()));
+        let data = match std::fs::read_to_string(path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(KeystoreError::StorageError(format!("read: {}", e))),
+        };
+        serde_json::from_str(&data)
+            .map(Some)
+            .map_err(|e| KeystoreError::StorageError(format!("parse: {}", e)))
+    }
+
     /// Inspect an inventory without initializing storage or changing its permissions.
     /// A store that has not yet been created has no keys.
     pub fn inspect_keys(dir: &Path) -> Result<Vec<KeyMetadata>, KeystoreError> {
@@ -239,11 +252,7 @@ impl FileBackend {
 
 impl StorageBackend for FileBackend {
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
-        let path = self.key_path(id);
-        if !path.exists() {
-            return Ok(None);
-        }
-        Self::read_key_file(&path).map(Some)
+        Self::inspect_key(&self.dir, id)
     }
 
     fn put(&self, meta: &KeyMetadata) -> Result<(), KeystoreError> {
