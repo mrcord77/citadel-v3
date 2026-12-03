@@ -314,10 +314,37 @@ impl ApiKeyStore {
         }
     }
 
-    fn touch(&mut self, id: &str) {
-        if let Some(entry) = self.keys.iter_mut().find(|k| k.id == id) {
-            entry.last_used = Some(jiff::Timestamp::now().to_string());
-        }
+    // Usage metadata is best effort. Bound its queue and batch durable writes so
+    // telemetry cannot fill the blocking pool while credential reads wait behind it.
+    fn usage_writer(path: String) -> tokio::sync::mpsc::Sender<(String, jiff::Timestamp)> {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
+        tokio::spawn(async move {
+            while let Some(first) = rx.recv().await {
+                let mut latest = std::collections::HashMap::from([first]);
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                for _ in 0..1024 {
+                    let Ok((id, at)) = rx.try_recv() else { break };
+                    let previous = latest.entry(id).or_insert(at);
+                    *previous = std::cmp::max(*previous, at);
+                }
+                let _ = Self::update(path.clone(), move |store| {
+                    for entry in &mut store.keys {
+                        if let Some(at) = latest.get(&entry.id) {
+                            let previous = entry
+                                .last_used
+                                .as_ref()
+                                .and_then(|s| s.parse::<jiff::Timestamp>().ok());
+                            if previous.is_none_or(|t| t < *at) {
+                                entry.last_used = Some(at.to_string());
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .await;
+            }
+        });
+        tx
     }
 
     fn list_info(&self) -> Vec<ApiKeyInfo> {
@@ -343,6 +370,7 @@ impl ApiKeyStore {
 struct AppState {
     keystore: Keystore,
     api_keys_path: String,
+    usage_writer: tokio::sync::mpsc::Sender<(String, jiff::Timestamp)>,
     rate_limiter: RateLimiter,
     enforcer: Arc<RwLock<citadel_core::StateEnforcer>>, // P247.1: Runtime enforcement choke point
     /// Pre-computed dummy decrypt material for timing-oracle mitigation. On every
@@ -1204,15 +1232,9 @@ async fn auth_middleware(
                     let key_id = entry.id.clone();
                     drop(store);
 
-                    // Update last_used (async, non-blocking)
-                    let credentials = state.api_keys_path.clone();
-                    tokio::spawn(async move {
-                        let _ = ApiKeyStore::update(credentials, move |store| {
-                            store.touch(&key_id);
-                            Ok(())
-                        })
-                        .await;
-                    });
+                    let _ = state
+                        .usage_writer
+                        .try_send((key_id, jiff::Timestamp::now()));
 
                     req.extensions_mut().insert(ctx);
                     next.run(req).await.into_response()
@@ -3410,6 +3432,7 @@ pub async fn build_app() -> Router {
 
     let state: Shared = Arc::new(AppState {
         keystore: ks,
+        usage_writer: ApiKeyStore::usage_writer(api_keys_path.clone()),
         api_keys_path,
         rate_limiter: RateLimiter::new(rate_rps, rate_burst),
         enforcer, // P247.2: Add enforcer to state
