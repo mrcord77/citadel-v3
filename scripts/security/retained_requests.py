@@ -1,6 +1,8 @@
 """Verify accepted denials with an unavailable journal and after backup restoration."""
 import hashlib
 import hmac
+import http.client
+import multiprocessing
 import os
 from pathlib import Path
 import secrets
@@ -10,6 +12,14 @@ import tempfile
 import time
 
 from replica_revocation import request, server, server_process
+
+
+def send_without_reading(port, path, token, sent):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    connection.request("PUT", path, headers={"Authorization": "Bearer " + token})
+    sent.set()
+    # Never consume the response. The parent kills this client after observing acceptance.
+    time.sleep(60)
 
 
 def run(api, cli, root):
@@ -44,6 +54,7 @@ def run(api, cli, root):
             if kind=="Domain":domain=parent
         key=parent
         credential=call("POST","/api/auth/keys",{"name":"reader","scopes":["record-read"],"allowed_domains":[domain]},codes=(201,))
+        warmed = call("POST", "/api/auth/keys", {"name":"warmed", "scopes":["record-read"], "allowed_domains":[domain]}, codes=(201,))
         blob=call("POST",f"/api/v1/keys/{key}/records/r/encrypt",{"plaintext":"recover me","aad":"","context":""})
     record={"blob":blob,"aad":"","context":""}
     route="/api/v1/records/r/decrypt"
@@ -51,13 +62,33 @@ def run(api, cli, root):
     cred_op="/api/v1/revocations/credentials/"+credential["key_id"]
     backup(data,"create",root/"old.bak")
     with server_process(api,data,env) as (port,process):
-        assert call("POST",route,record)["plaintext"]=="recover me"
+        assert call("POST",route,record,credential["api_key"])["plaintext"]=="recover me"
+        assert call("POST", route, record, warmed["api_key"])["plaintext"] == "recover me"
+        call("PUT", "/api/v1/revocations/credentials/" + warmed["key_id"])
+        call("POST", route, record, warmed["api_key"], codes=(401,))
         checkpoint.rename(root/"offline-checkpoint")
         call("PUT",key_op,codes=(503,))
         (root/"offline-checkpoint").rename(checkpoint)
         call("GET",key_op,codes=(404,))
         journal.rename(root/"offline-journal")
         call("PUT",key_op,who=credential["api_key"],codes=(403,))
+        ctx = multiprocessing.get_context("spawn")
+        sent = ctx.Event()
+        client = ctx.Process(target=send_without_reading, args=(port, key_op, token, sent))
+        client.start()
+        try:
+            assert sent.wait(10)
+            for _ in range(100):
+                code, status = request(port, "GET", key_op, token)
+                if code == 200 and status["status"] == "pending":
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError("server never retained the unattended request")
+        finally:
+            client.kill()
+            client.join(10)
+        assert client.exitcode is not None
         first=call("POST",f"/api/keys/{key}/revoke",{"reason":"retired"},codes=(202,))
         assert first==call("PUT",key_op,codes=(202,))
         assert first["status"]=="pending" and first["operation_id"]==key

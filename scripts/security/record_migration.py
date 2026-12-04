@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import secrets
@@ -95,7 +96,40 @@ def run(api, cli, root):
                                    signature_hex=signed["signature_hex"]))
             if version == 1:
                 post(f"/api/keys/{signing}/rotate", {})
+        for name in ("a", "b"):
+            blob = post(f"/api/v1/keys/{source}/records/{name}/encrypt", dict(associated, plaintext=name))
+            db.execute("INSERT INTO records VALUES(?,0,?,?,?)", (name, json.dumps(blob), "a", "c"))
+        db.commit()
+
+        # The first row commits. The process loses the API result for the second row before committing it.
+        def interrupted_worker():
+            with sqlite3.connect(root / "records.db") as worker_db:
+                def convert(record_id, body):
+                    result = post(f"/api/v1/records/{record_id}/migrate", body, who=both)
+                    if record_id == "b":
+                        os._exit(73)
+                    return result
+                migrate(worker_db, dest, convert)
+
+        worker = multiprocessing.get_context("fork").Process(target=interrupted_worker)
+        worker.start()
+        worker.join(20)
+        if worker.is_alive():
+            worker.kill()
+            worker.join()
+        assert worker.exitcode == 73
+        def revisions():
+            return list(db.execute("SELECT id,revision FROM records WHERE id IN ('a','b') ORDER BY id"))
+        assert revisions() == [("a", 1), ("b", 0)]
+        assert migrate(db, dest, lambda r, body: post(f"/api/v1/records/{r}/migrate", body, who=both)) == (1, 0)
+        assert revisions() == [("a", 1), ("b", 1)]
+        for name, raw in db.execute("SELECT id,blob FROM records WHERE id IN ('a','b')"):
+            response = post(f"/api/v1/records/{name}/decrypt", dict(associated, blob=json.loads(raw)))
+            assert response["plaintext"] == name
         post(f"/api/keys/{source}/revoke", {"reason": "migration complete"})
+        code, body = request(port, "POST", route, both, payload)
+        assert code in (400, 403) and isinstance(body, dict) and "error" in body
+        assert "ciphertext_hex" not in body and "plaintext" not in body
     backup(data, "create", archive)
     backup(restored, "restore", archive)
     with server(api, restored, env) as port:
