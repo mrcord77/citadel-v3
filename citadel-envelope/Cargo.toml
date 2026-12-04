@@ -183,3 +183,7 @@ required-features = ["std"]
 name = "timing_attribution"
 harness = false
 required-features = ["timing-diagnostics"]
+
+[[example]]
+name = "decap_workload"
+required-features = ["kat"]
