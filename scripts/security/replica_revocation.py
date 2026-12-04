@@ -92,6 +92,13 @@ def run(binary, root):
             assert status == 200
             names = {item["name"] for item in inventory}
             assert "offline" not in names and "forbidden" not in names and "survivor" in names
+            status, created = request(second, "POST", keys, survivor,
+                                      {"name": "authorized-after-reconnect", "scopes": ["admin"]})
+            assert status == 201
+            status, on_first = request(first, "GET", keys, survivor)
+            assert status == 200
+            assert any(entry["id"] == created["key_id"] and entry["active"] for entry in on_first)
+            assert all(entry["name"] not in ("forbidden", "offline") for entry in on_first)
     print("PASS two-process revocation, restart, authority outage and side-effect checks")
 
 

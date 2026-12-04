@@ -54,7 +54,14 @@ def run(api, cli, initializer, root):
         kek = create(port, "kek", "KeyEncrypting", domain)
         revoked, destroyed, control = [create(port, name, "DataEncrypting", kek)
                                        for name in ("revoked", "destroyed", "control")]
-        assert all(use(port, kid) == 200 for kid in (revoked, destroyed, control))
+        archived = {}
+        for kid in (revoked, destroyed, control):
+            # Keep each envelope unread until recovery to avoid replay rejection.
+            plaintext = f"recovery record {secrets.token_hex(24)}\n\u03bb"
+            status, envelope = request(port, "POST", f"/api/keys/{kid}/encrypt", token,
+                                       {"plaintext": plaintext, "aad": "archive", "context": "pre-loss"})
+            assert status == 200 and envelope["ciphertext_hex"]
+            archived[kid] = (plaintext.encode("utf-8"), envelope)
     archive = root / "before.ctdlbak"
     command(cli, source, "backup", "create", archive)
     with server(api, source, env) as port:
@@ -68,6 +75,15 @@ def run(api, cli, initializer, root):
             status = use(port, kid)
             assert status in (400, 403, 404), f"restored terminal key accepted or mishandled: HTTP {status}"
             assert not (restored / "keys" / f"{kid}.json").exists()
+        for kid, (original, envelope) in archived.items():
+            status, body = request(port, "POST", "/api/decrypt", token,
+                                   {"blob": envelope, "aad": "archive", "context": "pre-loss"})
+            if kid == control:
+                assert status == 200 and body["plaintext"].encode("utf-8") == original, (
+                    "surviving key did not recover the original pre-loss bytes", status)
+            else:
+                assert status in (400, 403, 404) and "plaintext" not in body, (
+                    "terminal key released archived plaintext or returned an unexpected error", status)
         current = journal_file.read_bytes()
         for condition in ("missing", "rolled-back"):
             if condition == "missing":
@@ -108,7 +124,7 @@ def run(api, cli, initializer, root):
     startup = subprocess.run([api], env=dict(env, CITADEL_DATA_DIR=str(restored), CITADEL_PORT="0"),
                              timeout=15, capture_output=True)
     assert startup.returncode and b"checkpoint" in startup.stderr
-    print("PASS empty destination, revoked/destroyed keys, usable control, outage, rollback and startup refusal")
+    print("PASS exact pre-loss plaintext recovered only for the surviving key; terminal keys, outage and rollback denied")
 
 
 if __name__ == "__main__":
