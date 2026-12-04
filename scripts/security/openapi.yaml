@@ -41,7 +41,7 @@ components:
 
     Scope:
       type: string
-      enum: [read, encrypt, manage, admin]
+      enum: [read, encrypt, record-read, record-write, manage, admin]
 
     GenerateKeyReq:
       type: object
@@ -529,6 +529,90 @@ paths:
                 $ref: '#/components/schemas/ApiError'
         '401':
           $ref: '#/components/responses/AuthError401'
+        '415':
+          $ref: '#/components/responses/UnsupportedMedia415'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity422'
+
+  /api/v1/keys/{id}/records/{record_id}/encrypt:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: record_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    post:
+      summary: Encrypt a repeatably readable UTF-8 record (record-write scope)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EncryptReq'
+      responses:
+        '200':
+          description: Encrypted blob
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EncryptedBlob'
+        '400':
+          description: Encryption failed (wrong key type, inactive, etc)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '401':
+          $ref: '#/components/responses/AuthError401'
+        '403':
+          description: Access denied
+        '415':
+          $ref: '#/components/responses/UnsupportedMedia415'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity422'
+
+  /api/v1/records/{record_id}/decrypt:
+    parameters:
+      - name: record_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    post:
+      summary: Read a stored record (record-read scope)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecryptReq'
+      responses:
+        '200':
+          description: Decrypted data
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  plaintext:
+                    type: string
+        '400':
+          description: Operation failed (deliberately opaque)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '401':
+          $ref: '#/components/responses/AuthError401'
+        '403':
+          description: Missing record-read scope
         '415':
           $ref: '#/components/responses/UnsupportedMedia415'
         '422':

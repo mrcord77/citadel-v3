@@ -19,7 +19,7 @@ Opening an envelope authenticates its contents and bound AAD/context under the
 derived AEAD key. Anyone with the public key can create a fresh valid envelope.
 Applications requiring sender identity need a separately verified signature or
 an authenticated sender channel. Opening through the envelope SDK alone provides
-no consumption tracking. Replay checks belong to the managed decrypt path.
+no consumption tracking. The managed message endpoint `/api/decrypt` enforces replay claims.
 
 ### Key material at rest (production mode)
 The keystore chooses wrapping by parent type. A DEK under a KEK is wrapped with
@@ -47,6 +47,13 @@ need an independent checkpoint to detect complete replacement or tail deletion.
 ---
 
 ## Replay Protection Guarantees
+
+The backend guarantees below apply to managed messages. Stored records created
+with the v1 record API permit repeated authorized reads. Their authenticated
+data starts with a distinct binary purpose tag and binds the resolved domain,
+key ID, key version, record ID and caller AAD. The application must supply its
+expected record ID and maintain its own current revision. An older valid blob
+for that same record can still be read while its key and credentials permit it.
 
 ### Memory backend (development only)
 **Guarantee:** Replays are rejected within the configured TTL while the same process retains the claim.
@@ -116,10 +123,11 @@ rotation and rewrap require operator initiation. Keys do not self-rotate.
 
 ## Multi-Instance Assumptions
 
-Redis coordinates replay claims only. The API credential table is loaded into each
-process at startup. A revocation acknowledged by one process does not invalidate
-a second process's cached table. The file audit chain also assumes one writer.
-The supplied deployment runs one API replica per data volume.
+Redis coordinates replay claims only. API requests check the configured
+credential table. Replicas using the same supported shared credential file
+observe revocation on subsequent requests. Separate credential files can diverge.
+Concurrent key metadata updates are serialized within one keystore process.
+The file keystore and audit chain require one API writer per data volume.
 Multiple API instances MUST NOT share a file replay store.
 Multiple API instances sharing a load balancer: per-IP rate limiting is per-instance
 (effective rate = configured RPS × instance count).

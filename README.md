@@ -57,6 +57,25 @@ Dashboard (after running the steps above): http://localhost:8443 — sign in wit
 For a production deployment (hashed API key, Redis-backed replay protection, TLS),
 see [QUICKSTART.md](QUICKSTART.md).
 
+### Stored application records
+
+Use `POST /api/v1/keys/{key_id}/records/{record_id}/encrypt` with a
+domain-scoped `record-write` credential. Supply JSON strings for `plaintext`,
+`aad` and `context`. Store the returned blob in your application database.
+To read, send `{"blob": ..., "aad": "...", "context": "..."}` to
+`POST /api/v1/records/{record_id}/decrypt` with a `record-read` credential.
+A successful response contains the original UTF-8 string in `plaintext`.
+Use the record ID from the application's own lookup. The decrypt operation
+authenticates that ID, the key and version, the key's domain, and the supplied
+AAD and context. Anyone with record-read authority for the domain can read
+its records if they have the blob and associated inputs. The application owns
+per-record authorization and selection of the latest revision.
+
+A read may be retried after a lost response. Each attempt checks the caller's
+current credentials and key policy. Retain previous key versions to read
+older records after rotation. Legacy `/api/decrypt` keeps its replay window.
+Only records written through the versioned operation support repeat reads.
+
 ### From Source
 
 Requires a recent stable Rust — see the `rust-version` field in each crate's `Cargo.toml`

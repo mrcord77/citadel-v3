@@ -67,6 +67,9 @@ jobs:
           python3 scripts/security/compare_api_decrypt.py target/debug/citadel-api target/debug/citadel-api \
             "$RUNNER_TEMP/redis-workload" --compose-redis --pairs 2 --requests 8 --concurrency 1 4 --history-cli target/debug/citadel
 
+      - name: Exercise stored-record reads, rotation and recovery
+        run: python3 scripts/security/stored_records.py target/debug/citadel-api target/debug/citadel
+
   # ── Volume and stress tests ──────────────────────────────────────────
   stress-tests:
     name: Stress Tests
