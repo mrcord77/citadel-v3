@@ -200,7 +200,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq cmake
 
       - name: Build citadel-api (release)
-        run: cargo build -p citadel-api --release
+        run: cargo build --locked -p citadel-api -p citadel-cli --release
 
       - name: Install schemathesis
         run: pip3 install --user schemathesis
@@ -211,6 +211,11 @@ jobs:
           API_KEY="schema-ci-key"
           API_KEY_HASH=$(echo -n "$API_KEY" | openssl dgst -sha256 -mac HMAC -macopt hexkey:$MASTER_KEY | awk '{print $NF}')
           DATA_DIR=$(mktemp -d)
+          export CITADEL_MASTER_KEY="$MASTER_KEY" CITADEL_DATA_DIR="$DATA_DIR"
+          export CITADEL_REVOCATION_DIR="$(mktemp -d)" CITADEL_CHECKPOINT_DIR="$(mktemp -d)"
+          export CITADEL_API_KEYS_PATH="$(mktemp -d)/credentials.json"
+          jq -n --arg hash "$API_KEY_HASH" '{keys:[{id:"ck_bootstrap", name:"schema-admin", key_hash:$hash, scopes:["admin"], created_at:(now|todate), active:true}]}' > "$CITADEL_API_KEYS_PATH"
+          ./target/release/citadel backup init-revocations
           echo "CITADEL_API_KEY=$API_KEY" >> $GITHUB_ENV
           echo "CI_DATA_DIR=$DATA_DIR" >> $GITHUB_ENV
           CITADEL_MASTER_KEY=$MASTER_KEY \
