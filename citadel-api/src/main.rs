@@ -389,6 +389,7 @@ impl ApiKeyStore {
 
 struct AppState {
     authority_deployment: Option<String>,
+    external_credentials: bool,
     revocations: Option<citadel_keystore::revocations::Revocations>,
     keystore: Keystore,
     api_keys_path: String,
@@ -1170,9 +1171,16 @@ async fn auth_middleware(
     let required =
         required.expect("required_scope returned None after is_none check — logic error");
 
-    // Only the dedicated administrative routes can accept a deny request
-    // while the journal is offline. Credential authentication remains mandatory.
-    if !path.starts_with("/api/v1/revocations/") && !history_available(&state).await {
+    // Revocation handlers enforce authority-specific requirements during an outage.
+    let key_revoke =
+        method == "POST" && path.starts_with("/api/keys/") && path.ends_with("/revoke");
+    let credential_revoke =
+        method == "DELETE" && path.starts_with("/api/auth/keys/") && state.external_credentials;
+    if !path.starts_with("/api/v1/revocations/")
+        && !key_revoke
+        && !credential_revoke
+        && !history_available(&state).await
+    {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let store = match ApiKeyStore::snapshot(state.api_keys_path.clone()).await {
@@ -2041,7 +2049,7 @@ async fn retained_credential_request(
     if let Err(r) = require_global_admin(&auth) {
         return r;
     }
-    if std::env::var_os("CITADEL_API_KEYS_PATH").is_none() {
+    if !state.external_credentials {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     if method == axum::http::Method::PUT {
@@ -2069,6 +2077,19 @@ async fn revoke_key(
     Path(id): Path<String>,
     Json(req): Json<RevokeReq>,
 ) -> impl IntoResponse {
+    let can_retain = state.revocations.is_some() && require_global_admin(&auth).is_ok();
+    if !history_available(&state).await {
+        if can_retain {
+            return retained_key_request(
+                State(state),
+                Extension(auth),
+                Path(id),
+                axum::http::Method::PUT,
+            )
+            .await;
+        }
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let key_id = KeyId::new(&id);
 
     let resolved_domain =
@@ -2103,6 +2124,18 @@ async fn revoke_key(
             tracing::debug!(key_id = %key_id, "StateEnforcer: revoked key");
 
             Json(serde_json::json!({"status": "revoked"})).into_response()
+        }
+        Err(e)
+            if can_retain
+                && matches!(e.0, citadel_keystore::error::KeystoreError::StorageError(_)) =>
+        {
+            retained_key_request(
+                State(state),
+                Extension(auth),
+                Path(id),
+                axum::http::Method::PUT,
+            )
+            .await
         }
         Err(e) => err(e.to_string()).into_response(),
     }
@@ -3727,6 +3760,7 @@ pub async fn build_app() -> Router {
         .map(|r| r.deployment().expect("invalid revocation authority"));
     let state: Shared = Arc::new(AppState {
         authority_deployment,
+        external_credentials: std::env::var_os("CITADEL_API_KEYS_PATH").is_some(),
         revocations,
         keystore: ks,
         usage_writer: ApiKeyStore::usage_writer(api_keys_path.clone()),
