@@ -1,0 +1,14 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.28s
+     Running tests/production_mlkem_acvp.rs (/home/andre/.cache/citadel-api-compare-target/debug/deps/production_mlkem_acvp-39d42c7cab1016da)
+
+running 7 tests
+test selected_provider_validates_public_and_expanded_secret_keys ... ok
+test selected_provider_rejects_malformed_lengths_and_wrong_keys ... ok
+test selected_provider_decapsulation_matches_all_10_vectors ... ok
+test selected_provider_encapsulation_matches_all_25_vectors ... ok
+test selected_provider_keygen_matches_all_25_vectors ... ok
+test selected_provider_matches_independent_libcrux_on_all_60_vectors ... ok
+test selected_provider_passes_10_000_randomized_round_trips ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.85s
+
