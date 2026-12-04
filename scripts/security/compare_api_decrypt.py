@@ -46,12 +46,14 @@ def compose_redis(env, temp):
                 raise RuntimeError(f"unexpected Redis persistence setting: {setting}")
         image = subprocess.check_output(["docker", "inspect", "--format", "{{.Image}}",
                                          invoke("ps", "-q", "redis")], text=True).strip()
-        yield f"redis://127.0.0.1:{int(port)}", image, redis
-        # Reload the append-only volume in a fresh container after both arms finish.
-        expected = int(redis("DBSIZE"))
-        invoke("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "90", "redis")
-        if expected < 1 or int(redis("DBSIZE")) != expected:
-            raise RuntimeError("Redis did not restore the expected number of replay claims")
+        def recreate():
+            expected = int(redis("DBSIZE"))
+            invoke("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "90", "redis")
+            if expected < 1 or int(redis("DBSIZE")) != expected:
+                raise RuntimeError("Redis did not restore the expected number of replay claims")
+            return "redis://" + invoke("port", "redis", "6379")
+
+        yield f"redis://127.0.0.1:{int(port)}", image, redis, recreate
     finally:
         invoke("down", "--volumes")
 
@@ -84,6 +86,27 @@ def fixtures(binary, data, env, token, count):
 def cpu_seconds(pid):
     fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def verify_redis_recovery(binary, source, env, token, records, recreate):
+    env = dict(env, CITADEL_REDIS_PREFIX="recovery:" + secrets.token_hex(16) + ":")
+    if "CITADEL_REVOCATION_DIR" in env:
+        env["CITADEL_API_KEYS_PATH"] = str(source / "api-keys.json")
+
+    def verify_unread(port, record):
+        expected, payload = record
+        status, body = request(port, "POST", "/api/decrypt", token, payload)
+        if status != 200 or body.get("plaintext", "").encode() != expected:
+            raise RuntimeError(f"unread recovery control failed: {status}")
+
+    with server(binary, source, env) as port:
+        verify_unread(port, records[0])
+    env["CITADEL_REDIS_URL"] = recreate()
+    with server(binary, source, env) as port:
+        status, body = request(port, "POST", "/api/decrypt", token, records[0][1])
+        if status not in (400, 403, 409) or "plaintext" in body:
+            raise RuntimeError(f"previously read record accepted after restart: {status}")
+        verify_unread(port, records[1])
 
 
 def measure(binary, source, env, token, records, concurrency, redis=None):
@@ -213,7 +236,7 @@ def main():
             ["stat", "-f", "-c", "%T", path], text=True).strip() for role, path in mounts.items()}
         redis = None
         if args.compose_redis:
-            url, image, redis = stack.enter_context(compose_redis(env, temp))
+            url, image, redis, recreate = stack.enter_context(compose_redis(env, temp))
             env.update(CITADEL_REPLAY_STORE="redis", CITADEL_REDIS_URL=url)
             metadata.update(replay_store="redis", redis_image=image, appendonly="yes", appendfsync="always")
         (args.out / "environment.json").write_text(json.dumps(metadata, indent=2))
@@ -232,6 +255,8 @@ def main():
                     b.writerow((concurrency, pair, index, arm, *metrics))
                     raw.flush()
                     batches.flush()
+        if redis:
+            verify_redis_recovery(binaries["candidate"], source, env, token, records, recreate)
     summary = summarize(args.out)
     print(f"Verified {len(args.concurrency) * args.pairs * 2 * args.requests} measured plaintext responses")
     if args.check_budget and any(row["budget"]["verdict"] != "meets budget" for row in summary.values()):

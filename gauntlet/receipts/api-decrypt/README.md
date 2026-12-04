@@ -71,7 +71,10 @@ host and its storage. They cannot establish a deployment service level.
 
 The initial harness removed its temporary Compose file after the last batch
 and before teardown. The summary was recomputed from all 48 completed batch
-rows. The corrected harness keeps the file until the Redis reload check and
-teardown finish. The [raw requests](redis-compose/requests.csv),
+rows. Redis reloaded all 6,912 claims (including warmup) when the container
+was replaced. A separate 64-request smoke run with the corrected harness
+also restarted the API, rejected a previously read ciphertext and recovered
+the exact original bytes from a second, unread ciphertext after replacement.
+The [raw requests](redis-compose/requests.csv),
 [batches](redis-compose/batches.csv) and [configuration](redis-compose/environment.json)
 are retained for inspection.
