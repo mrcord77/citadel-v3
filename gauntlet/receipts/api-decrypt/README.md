@@ -52,3 +52,26 @@ PYTHONPATH=scripts/security python3 -c 'from pathlib import Path; from compare_a
 This experiment measures API capacity for ordinary valid decryptions. The earlier
 63–65% measurement concerned the isolated hybrid decapsulation workload. Neither
 experiment attributes elapsed time to individual private bytes.
+
+## Deployment-template Redis comparison
+
+Both deployment templates select Redis. The [Redis trial](redis-compose/summary.json)
+used the same source, toolchain, lockfiles, workload and budgets as above.
+Build both servers with `--features redis-backend` and add `--compose-redis` to
+the qualification command. Docker Compose creates a disposable project using
+the repository Redis service. The harness checks append-only persistence with
+fsync on every write, uses a fresh replay namespace per arm and checks each
+batch's increase in Redis claims and rejection of a duplicate decrypt.
+
+All 6,144 measured responses matched the plaintext. At concurrency 8 the
+paired p95 upper bound was 1.050 and the throughput lower bound was 0.901.
+At 32 those bounds were 4.793 and 0.430, and the median paired throughput
+ratio was 0.941. Neither load qualified. These bounds describe this loopback
+host and its storage. They cannot establish a deployment service level.
+
+The initial harness removed its temporary Compose file after the last batch
+and before teardown. The summary was recomputed from all 48 completed batch
+rows. The corrected harness keeps the file until the Redis reload check and
+teardown finish. The [raw requests](redis-compose/requests.csv),
+[batches](redis-compose/batches.csv) and [configuration](redis-compose/environment.json)
+are retained for inspection.

@@ -1,0 +1,44 @@
+{
+  "8": {
+    "current": {
+      "p50_ms": 28.236244,
+      "p95_ms": 131.347276,
+      "verified_decrypts_s": 220.43559931401535,
+      "server_cpu_ms_per_decrypt": 3.6328125
+    },
+    "candidate": {
+      "p50_ms": 27.77105,
+      "p95_ms": 36.791188500000004,
+      "verified_decrypts_s": 272.96840408924163,
+      "server_cpu_ms_per_decrypt": 3.8281250000000004
+    },
+    "budget": {
+      "p95_ratio_median": 0.9901169512642173,
+      "p95_ratio_upper": 1.0496782326027225,
+      "throughput_ratio_median": 0.9932182980974864,
+      "throughput_ratio_lower": 0.9014552299963812,
+      "verdict": "inconclusive"
+    }
+  },
+  "32": {
+    "current": {
+      "p50_ms": 122.194659,
+      "p95_ms": 560.3986955,
+      "verified_decrypts_s": 120.5332643312419,
+      "server_cpu_ms_per_decrypt": 3.7500000000000004
+    },
+    "candidate": {
+      "p50_ms": 207.71515075,
+      "p95_ms": 669.707298,
+      "verified_decrypts_s": 100.50396902390963,
+      "server_cpu_ms_per_decrypt": 3.984375
+    },
+    "budget": {
+      "p95_ratio_median": 1.0935065999722786,
+      "p95_ratio_upper": 4.793449683669904,
+      "throughput_ratio_median": 0.9405230135197783,
+      "throughput_ratio_lower": 0.42957700377111724,
+      "verdict": "point estimate outside budget"
+    }
+  }
+}
