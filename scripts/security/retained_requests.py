@@ -58,7 +58,7 @@ def run(api, cli, root):
         call("GET",key_op,codes=(404,))
         journal.rename(root/"offline-journal")
         call("PUT",key_op,who=credential["api_key"],codes=(403,))
-        first=call("PUT",key_op,codes=(202,))
+        first=call("POST",f"/api/keys/{key}/revoke",{"reason":"retired"},codes=(202,))
         assert first==call("PUT",key_op,codes=(202,))
         assert first["status"]=="pending" and first["operation_id"]==key
         call("POST",route,record,codes=(503,))

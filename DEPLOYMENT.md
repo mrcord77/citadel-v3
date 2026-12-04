@@ -425,8 +425,7 @@ do not provide this consistency guarantee.
 
 On Linux, provision two private, durable directories outside the API data tree.
 Set `CITADEL_REVOCATION_DIR` to the journal directory and `CITADEL_CHECKPOINT_DIR`
-to an independently retained location. The latter holds the SHA-256 digest
-of the complete journal. Use distinct recovery and retention policies. Restoring
+to an independently retained location. The checkpoint holds the deployment ID, authorized journal digests, and durably accepted key revocation requests. Use distinct recovery and retention policies. Restoring
 both from the same old snapshot defeats freshness detection. Both locations
 require coherent file locking, atomic rename, durable fsync and access limited
 to the service and trusted recovery operators.
@@ -444,13 +443,22 @@ encryption. Format 1 remains readable. Restore excludes archived records that
 would reverse a terminal state. A backup made before protection was enabled
 does not independently identify its authority.
 
-The journal is committed before the checkpoint and local key metadata. A crash
-between commits can stop service. If the files disagree, preserve both, stop
-writers, and recover the latest matching pair from independent retention that
-includes every acknowledged revocation. Reinitializing a journal or replacing
-the checkpoint with a hash of an unverified journal loses that guarantee.
-An unavailable or inconsistent pair prevents startup, readiness and protected
-requests. Local backup verification checks archive integrity only.
+Stop all service and CLI writers before upgrading the authority format. The first
+new API process verifies and upgrades an existing digest-only checkpoint.
+Subsequent journal updates first persist a checkpoint authorizing the previous
+and proposed journal digests. The service writes the journal and then commits
+its exact digest to the checkpoint. After interruption the service can reconcile
+either authorized version. An unrelated digest fails verification. Preserve the
+files and recover independently retained history that includes all acknowledged
+denials if verification fails. Keep the latest checkpoint during stale data restores.
+
+Global administrators can submit idempotent key revocations during a journal
+outage. HTTP 202 means the checkpoint durably accepted denial for that key ID.
+Poll `GET /api/v1/revocations/keys/{id}` for completion. An unavailable checkpoint
+prevents acknowledgment. Until journal recovery, ordinary protected requests
+and readiness fail closed. A fresh service process requires both authorities to
+start. Credential revocation uses the independent shared credential store.
+Local backup verification checks archive integrity only.
 
 
 ### Disposable recovery drill on provisioned storage

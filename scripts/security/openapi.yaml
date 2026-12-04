@@ -54,6 +54,10 @@ components:
           maxLength: 256
         key_type:
           $ref: '#/components/schemas/KeyType'
+        record_suite:
+          type: string
+          enum: [x25519-mlkem768, p384-mlkem1024]
+          description: Optional suite for a DataEncrypting key. Defaults to x25519-mlkem768.
         policy_id:
           type: string
           nullable: true
@@ -627,6 +631,39 @@ paths:
           $ref: '#/components/responses/UnsupportedMedia415'
         '422':
           $ref: '#/components/responses/UnprocessableEntity422'
+
+  /api/v1/records/{record_id}/migrate:
+    parameters:
+      - name: record_id
+        in: path
+        required: true
+        schema: {type: string, minLength: 1}
+    post:
+      summary: Convert a stored record to another key in the same domain
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [destination_key_id, blob, aad, context]
+              additionalProperties: false
+              properties:
+                destination_key_id: {type: string}
+                blob: {$ref: '#/components/schemas/EncryptedBlob'}
+                aad: {type: string}
+                context: {type: string}
+      responses:
+        '200':
+          description: Replacement envelope for application-side conditional write
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EncryptedBlob'}
+        '400': {description: Operation failed}
+        '401': {description: Unauthorized}
+        '403': {description: Forbidden}
+        '429': {description: Rate limited}
+        '503': {description: Authority unavailable}
 
   /api/v1/records/{record_id}/decrypt:
     parameters:

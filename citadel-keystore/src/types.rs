@@ -356,9 +356,21 @@ mod secret_material_tests {
 // Key version (tracks rotation history)
 // ---------------------------------------------------------------------------
 
+/// Envelope suite used by a managed data-encrypting key.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub enum RecordSuite {
+    #[default]
+    #[serde(rename = "x25519-mlkem768")]
+    X25519,
+    #[serde(rename = "p384-mlkem1024")]
+    P384,
+}
+
 /// A specific version of a key (created on generation or rotation).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeyVersion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_suite: Option<RecordSuite>,
     /// Version number (1, 2, 3, ...).
     pub version: u32,
     /// When this version was created.

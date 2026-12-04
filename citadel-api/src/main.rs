@@ -113,7 +113,9 @@ fn required_scope(path: &str, method: &str) -> Option<Scope> {
     if path.starts_with("/api/v1/keys/") && path.ends_with("/encrypt") {
         return Some(Scope::RecordWrite);
     }
-    if path.starts_with("/api/v1/records/") && path.ends_with("/decrypt") {
+    if path.starts_with("/api/v1/records/")
+        && (path.ends_with("/decrypt") || path.ends_with("/migrate"))
+    {
         return Some(Scope::RecordRead);
     }
     if path.ends_with("/encrypt") || path == "/api/decrypt" {
@@ -387,6 +389,7 @@ impl ApiKeyStore {
 
 struct AppState {
     authority_deployment: Option<String>,
+    external_credentials: bool,
     revocations: Option<citadel_keystore::revocations::Revocations>,
     keystore: Keystore,
     api_keys_path: String,
@@ -1168,9 +1171,16 @@ async fn auth_middleware(
     let required =
         required.expect("required_scope returned None after is_none check — logic error");
 
-    // Only the dedicated administrative routes can accept a deny request
-    // while the journal is offline. Credential authentication remains mandatory.
-    if !path.starts_with("/api/v1/revocations/") && !history_available(&state).await {
+    // Revocation handlers enforce authority-specific requirements during an outage.
+    let key_revoke =
+        method == "POST" && path.starts_with("/api/keys/") && path.ends_with("/revoke");
+    let credential_revoke =
+        method == "DELETE" && path.starts_with("/api/auth/keys/") && state.external_credentials;
+    if !path.starts_with("/api/v1/revocations/")
+        && !key_revoke
+        && !credential_revoke
+        && !history_available(&state).await
+    {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let store = match ApiKeyStore::snapshot(state.api_keys_path.clone()).await {
@@ -1319,6 +1329,7 @@ async fn auth_middleware(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GenerateKeyReq {
+    record_suite: Option<citadel_keystore::types::RecordSuite>,
     name: String,
     key_type: String,
     policy_id: Option<String>,
@@ -1835,26 +1846,29 @@ async fn generate_key(
     // P364: KeyType::Signing must use generate_signing_key() — requires a parent (KEK).
     let parent = req.parent_id.map(|p| KeyId::new(&p));
 
-    let id_result: Result<KeyId, String> = if kt == KeyType::Signing {
-        // Signing keys require an explicit parent KEK.
-        // generate_signing_key() uses ML-DSA-65; generate() uses X25519+ML-KEM-768.
-        match parent.clone() {
-            None => {
-                Err("KeyType::Signing requires a parent_id (must be a KeyEncrypting key)".into())
+    let id_result: Result<KeyId, String> =
+        if req.record_suite.is_some() && kt != KeyType::DataEncrypting {
+            Err("record_suite requires a data-encrypting key".into())
+        } else if kt == KeyType::Signing {
+            // Signing keys require an explicit parent KEK.
+            // generate_signing_key() uses ML-DSA-65; generate() uses X25519+ML-KEM-768.
+            match parent.clone() {
+                None => Err(
+                    "KeyType::Signing requires a parent_id (must be a KeyEncrypting key)".into(),
+                ),
+                Some(parent_kek) => state
+                    .keystore
+                    .generate_signing_key(&req.name, policy, parent_kek)
+                    .await
+                    .map_err(|e| e.to_string()),
             }
-            Some(parent_kek) => state
+        } else {
+            state
                 .keystore
-                .generate_signing_key(&req.name, policy, parent_kek)
+                .generate_for_suite(&req.name, kt, policy, parent, req.record_suite)
                 .await
-                .map_err(|e| e.to_string()),
-        }
-    } else {
-        state
-            .keystore
-            .generate(&req.name, kt, policy, parent)
-            .await
-            .map_err(|e| e.to_string())
-    };
+                .map_err(|e| e.to_string())
+        };
 
     match id_result {
         Ok(id) => {
@@ -2035,7 +2049,7 @@ async fn retained_credential_request(
     if let Err(r) = require_global_admin(&auth) {
         return r;
     }
-    if std::env::var_os("CITADEL_API_KEYS_PATH").is_none() {
+    if !state.external_credentials {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     if method == axum::http::Method::PUT {
@@ -2063,6 +2077,19 @@ async fn revoke_key(
     Path(id): Path<String>,
     Json(req): Json<RevokeReq>,
 ) -> impl IntoResponse {
+    let can_retain = state.revocations.is_some() && require_global_admin(&auth).is_ok();
+    if !history_available(&state).await {
+        if can_retain {
+            return retained_key_request(
+                State(state),
+                Extension(auth),
+                Path(id),
+                axum::http::Method::PUT,
+            )
+            .await;
+        }
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let key_id = KeyId::new(&id);
 
     let resolved_domain =
@@ -2097,6 +2124,18 @@ async fn revoke_key(
             tracing::debug!(key_id = %key_id, "StateEnforcer: revoked key");
 
             Json(serde_json::json!({"status": "revoked"})).into_response()
+        }
+        Err(e)
+            if can_retain
+                && matches!(e.0, citadel_keystore::error::KeystoreError::StorageError(_)) =>
+        {
+            retained_key_request(
+                State(state),
+                Extension(auth),
+                Path(id),
+                axum::http::Method::PUT,
+            )
+            .await
         }
         Err(e) => err(e.to_string()).into_response(),
     }
@@ -2233,6 +2272,109 @@ async fn decrypt_data(
     decrypt_for(state, auth, body, CiphertextPurpose::ReplayProtected).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MigrateRecordReq {
+    destination_key_id: String,
+    blob: EncryptedBlob,
+    aad: String,
+    context: String,
+}
+
+async fn migrate_record(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path(record_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let deadline = tokio::time::Instant::now() + DECRYPT_FLOOR;
+    let result = migrate_record_inner(&state, &auth, &record_id, &body).await;
+    state.timing_dummy.burn();
+    tokio::time::sleep_until(deadline).await;
+    match result {
+        Ok(blob) => Json(blob).into_response(),
+        Err(status) => (
+            status,
+            Json(ApiError {
+                error: "operation failed".into(),
+                request_id: Some(new_request_id()),
+            }),
+        )
+            .into_response(),
+    }
+}
+
+async fn migrate_record_inner(
+    state: &Shared,
+    auth: &AuthContext,
+    record: &str,
+    body: &[u8],
+) -> Result<EncryptedBlob, StatusCode> {
+    if !has_scope(&auth.scopes, &Scope::RecordWrite) || !has_scope(&auth.scopes, &Scope::RecordRead)
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let req: MigrateRecordReq =
+        serde_json::from_slice(body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    for id in [&req.destination_key_id, &req.blob.key_id] {
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+    let source = KeyId::new(&req.blob.key_id);
+    let target = KeyId::new(&req.destination_key_id);
+    for (key, op) in [(&source, Operation::Decrypt), (&target, Operation::Encrypt)] {
+        authorize_domain_access(state, auth, op, Some(key))
+            .await
+            .map_err(|r| r.status())?;
+    }
+    let domain = state
+        .keystore
+        .resolve_domain_for_key(&source)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    if state
+        .keystore
+        .resolve_domain_for_key(&target)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+        != domain
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let (reader, writer) = {
+        let rules = state.enforcer.read().await;
+        (
+            rules
+                .authorize_decrypt(source.as_str(), Some(domain.as_str()))
+                .map_err(|_| StatusCode::FORBIDDEN)?,
+            rules
+                .authorize_encrypt(target.as_str(), Some(domain.as_str()), None)
+                .map_err(|_| StatusCode::FORBIDDEN)?,
+        )
+    };
+    let aad = citadel_envelope::Aad::raw(req.aad.as_bytes());
+    let ctx = citadel_envelope::Context::raw(req.context.as_bytes());
+    let purpose = CiphertextPurpose::StoredRecordV1(record);
+    let plain = state
+        .keystore
+        .decrypt_authorized_for(&reader, &req.blob, &aad, &ctx, purpose)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let plain = zeroize::Zeroizing::new(plain);
+    state
+        .keystore
+        .encrypt_authorized_for(&writer, &plain, &aad, &ctx, purpose)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+const DECRYPT_FLOOR: std::time::Duration = std::time::Duration::from_millis(10);
+
 async fn decrypt_record(
     State(state): State<Shared>,
     Extension(auth): Extension<AuthContext>,
@@ -2264,7 +2406,6 @@ async fn decrypt_for(
     // still distinguishable under repeated probes, so keep the public response
     // floor comfortably above the observed success path rather than merely above
     // the fastest error path.
-    const DECRYPT_FLOOR: std::time::Duration = std::time::Duration::from_millis(10);
     let response_deadline = tokio::time::Instant::now() + DECRYPT_FLOOR;
 
     let response = match serde_json::from_slice::<serde_json::Value>(&body) {
@@ -3619,6 +3760,7 @@ pub async fn build_app() -> Router {
         .map(|r| r.deployment().expect("invalid revocation authority"));
     let state: Shared = Arc::new(AppState {
         authority_deployment,
+        external_credentials: std::env::var_os("CITADEL_API_KEYS_PATH").is_some(),
         revocations,
         keystore: ks,
         usage_writer: ApiKeyStore::usage_writer(api_keys_path.clone()),
@@ -3721,6 +3863,7 @@ pub async fn build_app() -> Router {
             "/api/v1/keys/:id/records/:record_id/encrypt",
             post(encrypt_record),
         )
+        .route("/api/v1/records/:record_id/migrate", post(migrate_record))
         .route("/api/v1/records/:record_id/decrypt", post(decrypt_record))
         .route("/api/keys/:id/sign", post(sign_data))
         .route("/api/verify", post(verify_signature_handler))
