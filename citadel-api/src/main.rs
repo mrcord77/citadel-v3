@@ -104,6 +104,9 @@ fn required_scope(path: &str, method: &str) -> Option<Scope> {
     if path == "/api/auth/whoami" {
         return Some(Scope::Read);
     }
+    if path.starts_with("/api/v1/revocations/") {
+        return Some(Scope::Admin);
+    }
     if path.starts_with("/api/auth/") {
         return Some(Scope::Admin);
     }
@@ -383,6 +386,7 @@ impl ApiKeyStore {
 // ---------------------------------------------------------------------------
 
 struct AppState {
+    authority_deployment: Option<String>,
     revocations: Option<citadel_keystore::revocations::Revocations>,
     keystore: Keystore,
     api_keys_path: String,
@@ -1164,7 +1168,9 @@ async fn auth_middleware(
     let required =
         required.expect("required_scope returned None after is_none check — logic error");
 
-    if !history_available(&state).await {
+    // Only the dedicated administrative routes can accept a deny request
+    // while the journal is offline. Credential authentication remains mandatory.
+    if !path.starts_with("/api/v1/revocations/") && !history_available(&state).await {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let store = match ApiKeyStore::snapshot(state.api_keys_path.clone()).await {
@@ -1972,6 +1978,82 @@ async fn rotate_key(
                 .into_response()
         }
         Err(e) => err(e.to_string()).into_response(),
+    }
+}
+
+async fn retained_key_request(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+    method: axum::http::Method,
+) -> Response {
+    if let Err(r) = require_global_admin(&auth) {
+        return r;
+    }
+    let (Some(authority), Some(deployment)) = (
+        state.revocations.clone(),
+        state.authority_deployment.clone(),
+    ) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if id.len() != 32
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let operation = id.clone();
+    let submitting = method == axum::http::Method::PUT;
+    let result = tokio::task::spawn_blocking(move || {
+        if submitting {
+            authority.request(&deployment, &id)?;
+        }
+        authority.request_status(&deployment, &id)
+    })
+    .await;
+    match result {
+        Ok(Ok(Some(completed))) => {
+            let code = if submitting && !completed {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            };
+            (code,Json(serde_json::json!({"operation_id":operation,"target":"key","status":if completed {"completed"} else {"pending"}}))).into_response()
+        }
+        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+async fn retained_credential_request(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<String>,
+    method: axum::http::Method,
+) -> Response {
+    if let Err(r) = require_global_admin(&auth) {
+        return r;
+    }
+    if std::env::var_os("CITADEL_API_KEYS_PATH").is_none() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if method == axum::http::Method::PUT {
+        let response = revoke_credential(&state, &auth, id.clone(), true).await;
+        if !response.status().is_success() {
+            return response;
+        }
+    }
+    let store = match ApiKeyStore::snapshot(state.api_keys_path.clone()).await {
+        Ok(s) => s,
+        Err(status) => return status.into_response(),
+    };
+    match store.keys.iter().find(|k| k.id == id && !k.active) {
+        Some(_) => {
+            Json(serde_json::json!({"operation_id":id,"target":"credential","status":"completed"}))
+                .into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -3000,6 +3082,16 @@ async fn revoke_api_key(
     Extension(auth): Extension<AuthContext>, // P239: Need auth for control-plane enforcement
     Path(id): Path<String>,
 ) -> impl IntoResponse {
+    revoke_credential(&state, &auth, id, false).await
+}
+
+async fn revoke_credential(
+    state: &Shared,
+    auth: &AuthContext,
+    id: String,
+    idempotent: bool,
+) -> Response {
+    let auth = auth.clone();
     let revoked_id = id.clone();
     if let Err(response) = ApiKeyStore::update(state.api_keys_path.clone(), move |store| {
         let target = store.keys.iter().find(|k| k.id == id);
@@ -3024,6 +3116,9 @@ async fn revoke_api_key(
 
         // Check if already revoked
         if !target_entry.active {
+            if idempotent {
+                return Ok(());
+            }
             return Err(Box::new(
                 err(format!("API key '{}' already revoked", id)).into_response(),
             ));
@@ -3517,9 +3612,14 @@ pub async fn build_app() -> Router {
     // now happens at the keystore boundary, not just in the API layer.
     let ks = ks.with_enforcer(Arc::clone(&enforcer));
 
+    let revocations = citadel_keystore::revocations::Revocations::configured()
+        .expect("invalid independent revocation configuration");
+    let authority_deployment = revocations
+        .as_ref()
+        .map(|r| r.deployment().expect("invalid revocation authority"));
     let state: Shared = Arc::new(AppState {
-        revocations: citadel_keystore::revocations::Revocations::configured()
-            .expect("invalid independent revocation configuration"),
+        authority_deployment,
+        revocations,
         keystore: ks,
         usage_writer: ApiKeyStore::usage_writer(api_keys_path.clone()),
         api_keys_path,
@@ -3528,6 +3628,24 @@ pub async fn build_app() -> Router {
         timing_dummy: TimingDummy::new(),
     });
 
+    if let Some(authority) = state.revocations.clone() {
+        let shutdown = Arc::downgrade(&state);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                if shutdown.strong_count() == 0 {
+                    break;
+                }
+                let authority = authority.clone();
+                if let Ok(Err(error)) =
+                    tokio::task::spawn_blocking(move || authority.reconcile()).await
+                {
+                    tracing::debug!(%error,"revocation reconciliation will retry");
+                }
+            }
+        });
+    }
     let cleanup_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -3590,6 +3708,14 @@ pub async fn build_app() -> Router {
         .route("/api/keys/:id/revoke", post(revoke_key))
         .route("/api/keys/:id/destroy", post(destroy_key))
         .route("/api/keys/:id/encrypt", post(encrypt_data))
+        .route(
+            "/api/v1/revocations/keys/:id",
+            get(retained_key_request).put(retained_key_request),
+        )
+        .route(
+            "/api/v1/revocations/credentials/:id",
+            get(retained_credential_request).put(retained_credential_request),
+        )
         .route("/api/decrypt", post(decrypt_data))
         .route(
             "/api/v1/keys/:id/records/:record_id/encrypt",

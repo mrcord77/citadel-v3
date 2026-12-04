@@ -354,3 +354,11 @@ Contact: commit@reposignal.io
 ## Author
 
 Andre Cordero — andre.cordero36@gmail.com
+
+### Revoking access during a journal outage
+
+A global administrator can send `PUT /api/v1/revocations/keys/{id}` for a lowercase 32-character hexadecimal key ID. A 202 response means the independent checkpoint has durably accepted the denial. A running API reconciles the terminal journal automatically when it is available. Poll the same URL with GET until its status is `completed`. Repeating PUT is safe. The checkpoint permanently reserves the supplied ID, including an ID that does not exist. Verify the ID before submission. If the authority returns 503, acceptance is unconfirmed. Retry the same ID. The existing synchronous revoke endpoint still requires a healthy journal.
+
+For a bearer credential use `PUT /api/v1/revocations/credentials/{id}`. This requires an explicitly configured credential store via `CITADEL_API_KEYS_PATH`. A completed response means the credential store records the credential as inactive. Protect that file separately from data backups. Keep both the revocation journal and its checkpoint outside the restored data tree and retain the latest checkpoint independently. Restoring every authority to an older point in time can undo a denial.
+
+Stop all API and CLI writers before upgrading an existing authority. The first API startup verifies the legacy checkpoint against the journal and upgrades its format. Older binaries cannot read the upgraded checkpoint. Start the new API with both authorities online. During a subsequent journal outage ordinary data operations fail closed.

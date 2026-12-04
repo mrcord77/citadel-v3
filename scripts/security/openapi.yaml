@@ -214,6 +214,57 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v1/revocations/keys/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      summary: Inspect retained revocation for keys
+      responses:
+        '200': {description: Operation status}
+        '400': {description: Invalid request}
+        '401': {description: Unauthorized}
+        '403': {description: Forbidden}
+        '404': {description: Unknown operation or target}
+        '503': {description: Authority unavailable}
+    put:
+      summary: Submit retained revocation for keys
+      responses:
+        '200': {description: Operation status}
+        '400': {description: Invalid request}
+        '401': {description: Unauthorized}
+        '403': {description: Forbidden}
+        '404': {description: Unknown operation or target}
+        '503': {description: Authority unavailable}
+        '202': {description: Durably accepted}
+
+  /api/v1/revocations/credentials/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      summary: Inspect retained revocation for credentials
+      responses:
+        '200': {description: Operation status}
+        '400': {description: Invalid request}
+        '401': {description: Unauthorized}
+        '403': {description: Forbidden}
+        '404': {description: Unknown operation or target}
+        '503': {description: Authority unavailable}
+    put:
+      summary: Submit retained revocation for credentials
+      responses:
+        '200': {description: Operation status}
+        '400': {description: Invalid request}
+        '401': {description: Unauthorized}
+        '403': {description: Forbidden}
+        '404': {description: Unknown operation or target}
+        '503': {description: Authority unavailable}
+
   /:
     get:
       summary: Dashboard HTML

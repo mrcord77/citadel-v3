@@ -4,7 +4,7 @@ use crate::types::{KeyMetadata, KeyState};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,8 @@ pub struct Revocations {
 pub struct History {
     deployment: String,
     terminal: BTreeMap<String, KeyState>,
+    #[serde(skip)]
+    requests: BTreeSet<String>,
 }
 
 impl History {
@@ -43,7 +45,19 @@ impl History {
         }
     }
 
+    // A retained request is authoritative even if a crash left active metadata on disk.
+    pub(crate) fn apply_requests(&self, key: &mut KeyMetadata) {
+        if self.requests.contains(key.id.as_str()) && key.state != KeyState::Destroyed {
+            key.state = KeyState::Revoked;
+        }
+    }
+
     pub fn blocks(&self, key: &KeyMetadata) -> bool {
+        if self.requests.contains(key.id.as_str())
+            && !matches!(key.state, KeyState::Revoked | KeyState::Destroyed)
+        {
+            return true;
+        }
         match self.terminal.get(key.id.as_str()) {
             Some(KeyState::Revoked) => {
                 !matches!(key.state, KeyState::Revoked | KeyState::Destroyed)
@@ -70,6 +84,23 @@ fn install(dir: &Path, name: &str, content: &[u8], initialize: bool) -> io::Resu
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Checkpoint {
+    digest: String,
+    deployment: String,
+    requested: BTreeSet<String>,
+    /// Only these exact journal bytes are authorized during an interrupted commit.
+    next_digest: Option<String>,
+}
+
+fn canonical_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 impl Revocations {
@@ -119,7 +150,7 @@ impl Revocations {
             .truncate(false)
             .read(true)
             .write(true)
-            .open(self.journal_dir.join("journal.lock"))?;
+            .open(self.checkpoint_dir.join("authority.lock"))?;
         if write {
             file.lock()?;
         } else {
@@ -128,15 +159,48 @@ impl Revocations {
         Ok(file)
     }
 
-    fn checked(&self) -> io::Result<History> {
+    fn checkpoint(&self) -> io::Result<Checkpoint> {
+        let raw = fs::read_to_string(self.checkpoint_dir.join("checkpoint.sha256"))?;
+        if raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(Checkpoint {
+                digest: raw,
+                deployment: String::new(),
+                requested: BTreeSet::new(),
+                next_digest: None,
+            });
+        }
+        let cp: Checkpoint = serde_json::from_str(&raw)?;
+        if !canonical_hex(&cp.deployment, 32)
+            || !canonical_hex(&cp.digest, 64)
+            || cp
+                .next_digest
+                .as_ref()
+                .is_some_and(|v| !canonical_hex(v, 64))
+            || cp.requested.iter().any(|v| !canonical_hex(v, 32))
+        {
+            return Err(invalid("invalid revocation checkpoint"));
+        }
+        Ok(cp)
+    }
+
+    fn write_checkpoint(&self, cp: &Checkpoint, initialize: bool) -> io::Result<()> {
+        install(
+            &self.checkpoint_dir,
+            "checkpoint.sha256",
+            &serde_json::to_vec(cp)?,
+            initialize,
+        )
+    }
+
+    fn checked(&self, cp: &Checkpoint) -> io::Result<History> {
         let bytes = fs::read(self.journal_dir.join("revocations.json"))?;
-        let checkpoint = fs::read_to_string(self.checkpoint_dir.join("checkpoint.sha256"))?;
-        if hex::encode(Sha256::digest(&bytes)) != checkpoint {
+        let digest = hex::encode(Sha256::digest(&bytes));
+        if digest != cp.digest && cp.next_digest.as_ref() != Some(&digest) {
             return Err(invalid(
                 "revocation journal disagrees with the independently retained checkpoint",
             ));
         }
-        let history: History = serde_json::from_slice(&bytes)?;
+        let mut history: History = serde_json::from_slice(&bytes)?;
         if history
             .terminal
             .values()
@@ -144,23 +208,101 @@ impl Revocations {
         {
             return Err(invalid("invalid terminal key state in revocation journal"));
         }
+        if !cp.deployment.is_empty() && cp.deployment != history.deployment {
+            return Err(invalid("revocation authority deployment mismatch"));
+        }
+        history.requests = cp.requested.clone();
         Ok(history)
     }
 
     pub fn snapshot(&self) -> io::Result<History> {
         let _lock = self.lock(false)?;
-        self.checked()
+        self.checked(&self.checkpoint()?)
     }
 
-    fn save(&self, history: &History, initialize: bool) -> io::Result<()> {
+    fn commit(&self, history: &History, cp: &mut Checkpoint) -> io::Result<()> {
         let bytes = serde_json::to_vec(history)?;
-        install(&self.journal_dir, "revocations.json", &bytes, initialize)?;
-        install(
-            &self.checkpoint_dir,
-            "checkpoint.sha256",
-            hex::encode(Sha256::digest(&bytes)).as_bytes(),
-            initialize,
-        )
+        let digest = hex::encode(Sha256::digest(&bytes));
+        // Keep the exact on-disk predecessor across a retry of an interrupted transition.
+        cp.digest = hex::encode(Sha256::digest(fs::read(
+            self.journal_dir.join("revocations.json"),
+        )?));
+        cp.deployment = history.deployment.clone();
+        cp.next_digest = Some(digest.clone());
+        self.write_checkpoint(cp, false)?;
+        install(&self.journal_dir, "revocations.json", &bytes, false)?;
+        cp.digest = digest;
+        cp.next_digest = None;
+        self.write_checkpoint(cp, false)
+    }
+
+    /// Bind this API process to a checked authority before accepting offline requests.
+    pub fn deployment(&self) -> io::Result<String> {
+        let _guard = self.lock(true)?;
+        let mut cp = self.checkpoint()?;
+        let history = self.checked(&cp)?;
+        if cp.deployment.is_empty() {
+            cp.deployment = history.deployment.clone();
+            self.write_checkpoint(&cp, false)?;
+        }
+        Ok(history.deployment)
+    }
+
+    /// A request is a permanent, idempotent denial for a canonical key ID.
+    pub fn request(&self, deployment: &str, id: &str) -> io::Result<()> {
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid key ID",
+            ));
+        }
+        let _guard = self.lock(true)?;
+        let mut cp = self.checkpoint()?;
+        if cp.deployment != deployment || deployment.is_empty() {
+            return Err(invalid("unexpected authority"));
+        }
+        cp.requested.insert(id.to_owned());
+        // Repeat the durable write even on a retry following an ambiguous directory fsync.
+        self.write_checkpoint(&cp, false)
+    }
+
+    pub fn request_status(&self, deployment: &str, id: &str) -> io::Result<Option<bool>> {
+        let _guard = self.lock(false)?;
+        let cp = self.checkpoint()?;
+        if cp.deployment != deployment || deployment.is_empty() {
+            return Err(invalid("unexpected authority"));
+        }
+        if !cp.requested.contains(id) {
+            return Ok(None);
+        }
+        Ok(Some(
+            cp.next_digest.is_none()
+                && self.checked(&cp).is_ok_and(|h| h.terminal.contains_key(id)),
+        ))
+    }
+
+    pub fn reconcile(&self) -> io::Result<()> {
+        let _guard = self.lock(true)?;
+        let mut cp = self.checkpoint()?;
+        if cp.requested.is_empty() && cp.next_digest.is_none() {
+            return Ok(());
+        }
+        let mut h = self.checked(&cp)?;
+        let mut changed = cp.next_digest.is_some();
+        for key in &cp.requested {
+            if !h.terminal.contains_key(key) {
+                h.terminal.insert(key.clone(), KeyState::Revoked);
+                changed = true;
+            }
+        }
+        if changed {
+            self.commit(&h, &mut cp)?;
+        }
+        Ok(())
     }
 
     pub fn initialize(&self, keys: &[KeyMetadata]) -> io::Result<()> {
@@ -175,10 +317,19 @@ impl Revocations {
             .filter(|k| matches!(k.state, KeyState::Revoked | KeyState::Destroyed))
             .map(|k| (k.id.as_str().to_owned(), k.state))
             .collect();
-        self.save(
-            &History {
-                deployment: hex::encode(id),
-                terminal,
+        let history = History {
+            deployment: hex::encode(id),
+            terminal,
+            requests: BTreeSet::new(),
+        };
+        let bytes = serde_json::to_vec(&history)?;
+        install(&self.journal_dir, "revocations.json", &bytes, true)?;
+        self.write_checkpoint(
+            &Checkpoint {
+                digest: hex::encode(Sha256::digest(&bytes)),
+                deployment: history.deployment,
+                requested: BTreeSet::new(),
+                next_digest: None,
             },
             true,
         )
@@ -187,7 +338,8 @@ impl Revocations {
     pub(crate) fn before_put(&self, key: &KeyMetadata) -> io::Result<()> {
         let terminal = matches!(key.state, KeyState::Revoked | KeyState::Destroyed);
         let _guard = self.lock(terminal)?;
-        let mut history = self.checked()?;
+        let mut cp = self.checkpoint()?;
+        let mut history = self.checked(&cp)?;
         if history.blocks(key) {
             return Err(invalid("key state conflicts with revocation history"));
         }
@@ -195,7 +347,7 @@ impl Revocations {
             history
                 .terminal
                 .insert(key.id.as_str().to_owned(), key.state);
-            self.save(&history, false)?;
+            self.commit(&history, &mut cp)?;
         }
         Ok(())
     }
