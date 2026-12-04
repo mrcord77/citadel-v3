@@ -1,0 +1,50 @@
+[
+  {
+    "device": "redis",
+    "writes": 5,
+    "flushes": 4,
+    "fua": 0,
+    "durability_errors": 0,
+    "dropped_4k_pages": 0
+  },
+  {
+    "device": "journal",
+    "writes": 13,
+    "flushes": 4,
+    "fua": 0,
+    "durability_errors": 4,
+    "dropped_4k_pages": 11
+  },
+  {
+    "device": "state",
+    "writes": 42,
+    "flushes": 26,
+    "fua": 0,
+    "durability_errors": 0,
+    "dropped_4k_pages": 0
+  },
+  {
+    "device": "keys",
+    "writes": 9,
+    "flushes": 4,
+    "fua": 0,
+    "durability_errors": 0,
+    "dropped_4k_pages": 0
+  },
+  {
+    "device": "redis",
+    "writes": 1,
+    "flushes": 1,
+    "fua": 0,
+    "durability_errors": 0,
+    "dropped_4k_pages": 0
+  },
+  {
+    "device": "journal",
+    "writes": 8,
+    "flushes": 7,
+    "fua": 0,
+    "durability_errors": 0,
+    "dropped_4k_pages": 0
+  }
+]

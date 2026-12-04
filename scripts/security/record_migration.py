@@ -68,25 +68,42 @@ def run(api, cli, root):
         for scope in ("record-read", "record-write"):
             identity = post("/api/auth/keys", dict(name=scope, scopes=[scope], allowed_domains=[domain]), 201)
             post(route, payload, 403, identity["api_key"])
+        both = post("/api/auth/keys", dict(name="migration", scopes=["record-read", "record-write"],
+                                           allowed_domains=[domain]), 201)["api_key"]
         def conflict(record, payload):
             replacement = post(route, payload)
             with sqlite3.connect(root / "records.db") as writer:
                 writer.execute("UPDATE records SET revision=revision+1,blob=? WHERE id=?", (json.dumps(updated), record))
             return replacement
         assert migrate(db, dest, conflict) == (0, 1)
-        assert migrate(db, dest, lambda _, p: post(route, p)) == (1, 0)
+        assert migrate(db, dest, lambda _, p: post(route, p, who=both)) == (1, 0)
         assert migrate(db, dest, lambda *_: None) == (0, 0)
         converted = json.loads(db.execute("SELECT blob FROM records").fetchone()[0])
         assert bytes.fromhex(converted["ciphertext_hex"])[6] == 0xA4
         post(f"/api/keys/{dest}/rotate", {})
         latest = post(f"/api/v1/keys/{dest}/records/test/encrypt", dict(associated, plaintext="after rotation"))
         assert bytes.fromhex(latest["ciphertext_hex"])[6] == 0xA4
+        round_trip = post(route, dict(associated, blob=converted, destination_key_id=source), who=both)
+        assert bytes.fromhex(round_trip["ciphertext_hex"])[6] == 0xA3
+        assert post("/api/v1/records/test/decrypt", dict(associated, blob=round_trip))["plaintext"] == "concurrent edit"
+        signing = key("Signing", kek)
+        signatures = []
+        for version in (1, 2):
+            signed = post(f"/api/keys/{signing}/sign", {"payload_hex": "010203"})
+            assert signed["key_version"] == version
+            signatures.append(dict(key_id=signing, key_version=version, payload_hex="010203",
+                                   signature_hex=signed["signature_hex"]))
+            if version == 1:
+                post(f"/api/keys/{signing}/rotate", {})
         post(f"/api/keys/{source}/revoke", {"reason": "migration complete"})
     backup(data, "create", archive)
     backup(restored, "restore", archive)
     with server(api, restored, env) as port:
         read = "/api/v1/records/test/decrypt"
         post(read, dict(associated, blob=original), 400)
+        for signature in signatures:
+            assert post("/api/verify", signature)["valid"] is True
+            assert post("/api/verify", dict(signature, payload_hex="010204"))["valid"] is False
         for blob, text in [(converted, "concurrent edit"), (latest, "after rotation")]:
             assert post(read, dict(associated, blob=blob))["plaintext"] == text
     print("PASS concurrent edit survived migration, destination rotation, source revocation and restore")
