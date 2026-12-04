@@ -369,4 +369,18 @@ Create and activate a destination `DataEncrypting` key in the source domain. Set
 
 Send the current envelope, its original AAD and context, and the `destination_key_id` to `POST /api/v1/records/{record_id}/migrate` using a credential with both record scopes in that domain. The API returns a replacement envelope. Commit it only if the application row still has the revision that supplied the source envelope. The SQLite example in `examples/migrate_records_sqlite.py` implements this conditional update and can resume after interruption. Switch new writes to the destination, rerun conflicts, verify destination reads, and account for backups that still contain source envelopes before retiring the source.
 
-Both managed suites use ML-KEM. This migration changes the record encryption key and suite. Parent wrapping still uses A3. Migration to an independent post-quantum algorithm family requires a separately implemented and reviewed suite and a plan for the wrapping hierarchy.
+Both managed suites use ML-KEM. This migration changes the record encryption key and suite. Existing parent keys default to A3. A Domain or KeyEncrypting key can select A4 for child wrapping using the wrapping_suite field at creation. Migration to an independent post-quantum algorithm family requires a separately implemented and reviewed suite and a plan for the wrapping hierarchy.
+
+### Migrating children to a replacement KEK
+
+Create and activate a replacement KeyEncrypting key in the same domain. Set `wrapping_suite` to `p384-mlkem1024` to use A4. Existing key versions without a suite field continue to use A3. A replacement KEK still uses its Domain parent's suite for its own protection.
+
+Stop other API and CLI writers for this key store. Using the same data directory, master key and revocation authority as the API, run:
+
+```sh
+citadel key migrate-parent --from OLD_KEK_ID --to NEW_KEK_ID --max-children 100
+```
+
+Exit 2 means the bounded batch completed with children remaining. Run the same command again to resume. Exit 1 means an error needs investigation. Each completed child is durable independently. The command verifies the new wraps, updates affected historical versions and the configured rotation parent, and commits the child in one replacement. It skips revoked and destroyed children. The older single-key recovery command has different semantics and can recover through a revoked parent.
+
+Keep both KEKs active throughout migration. Before retiring the source, finish with zero remaining, account for offline backups that still need it and verify reads using the replacement hierarchy. The command does not retire keys or rewrite old archives.

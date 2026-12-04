@@ -69,6 +69,17 @@ pub enum KeyAction {
         confirm: bool,
     },
 
+    /// Move live children between active KEKs in one domain. Stop all other writers first.
+    MigrateParent {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        /// Commit at most this many children during this invocation.
+        #[arg(long)]
+        max_children: Option<usize>,
+    },
+
     /// Re-wrap a key under a different parent KEK (after parent rotation).
     Rewrap {
         /// Key ID to rewrap.
@@ -104,6 +115,38 @@ pub async fn run(ctx: &CliContext, action: KeyAction) -> i32 {
         KeyAction::Rotate { id } => cmd_rotate(ctx, &id).await,
         KeyAction::Revoke { id, reason } => cmd_revoke(ctx, &id, &reason).await,
         KeyAction::Destroy { id, confirm } => cmd_destroy(ctx, &id, confirm).await,
+        KeyAction::MigrateParent {
+            from,
+            to,
+            max_children,
+        } => {
+            let result = match open_keystore(ctx) {
+                Ok(store) => {
+                    store
+                        .migrate_wrapping_parent(
+                            &KeyId::new(&from),
+                            &KeyId::new(&to),
+                            max_children.unwrap_or(usize::MAX),
+                        )
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok((moved, remaining)) => {
+                    println!("migrated={moved} remaining={remaining}");
+                    if remaining == 0 {
+                        0
+                    } else {
+                        2
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Parent migration failed: {error}");
+                    1
+                }
+            }
+        }
         KeyAction::Rewrap { id, parent } => cmd_rewrap(ctx, &id, parent.as_deref()).await,
     }
 }
