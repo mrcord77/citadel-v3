@@ -25,12 +25,15 @@ use alloc::vec::Vec;
 
 #[cfg(feature = "kat")]
 use ml_kem::Seed;
+#[cfg(any(not(feature = "mlkem-native"), feature = "timing-diagnostics"))]
+use ml_kem::{kem::Decapsulate, ml_kem_768::Ciphertext as MlKemCiphertext};
 use ml_kem::{
-    kem::{Decapsulate as MlKemDecapsulate, Encapsulate as MlKemEncapsulate, Kem, KeyExport},
-    ml_kem_768::{
-        Ciphertext as MlKemCiphertext, DecapsulationKey as MlKemSecretKey,
-        EncapsulationKey as MlKemPublicKey,
-    },
+    kem::KeyExport,
+    ml_kem_768::{DecapsulationKey as MlKemSecretKey, EncapsulationKey as MlKemPublicKey},
+};
+#[cfg(not(feature = "mlkem-native"))]
+use ml_kem::{
+    kem::{Encapsulate, Kem},
     MlKem768,
 };
 #[allow(deprecated)]
@@ -100,6 +103,7 @@ impl PublicKey {
         &self.x25519
     }
 
+    #[cfg(any(not(feature = "mlkem-native"), feature = "kat", test))]
     pub(crate) fn mlkem_pk(&self) -> MlKemPublicKey {
         let encoded = self.mlkem_bytes.into();
         MlKemPublicKey::new(&encoded).expect("validated at construction")
@@ -274,6 +278,7 @@ impl HybridX25519MlKem768Provider {
     /// Deterministic FIPS 203 key generation for checked-in vectors only.
     #[doc(hidden)]
     #[allow(deprecated)]
+    #[cfg(not(feature = "mlkem-native"))]
     pub fn kat_mlkem_keygen(d: [u8; 32], z: [u8; 32]) -> ([u8; 1184], [u8; 2400]) {
         let mut seed_bytes = [0u8; 64];
         seed_bytes[..32].copy_from_slice(&d);
@@ -289,6 +294,7 @@ impl HybridX25519MlKem768Provider {
 
     /// Deterministic FIPS 203 encapsulation for checked-in vectors only.
     #[doc(hidden)]
+    #[cfg(not(feature = "mlkem-native"))]
     pub fn kat_mlkem_encapsulate(
         ek: &[u8; 1184],
         m: [u8; 32],
@@ -305,6 +311,7 @@ impl HybridX25519MlKem768Provider {
     /// FIPS 203 decapsulation for checked-in vectors, including implicit rejection.
     #[doc(hidden)]
     #[allow(deprecated)]
+    #[cfg(not(feature = "mlkem-native"))]
     pub fn kat_mlkem_decapsulate(
         dk: &[u8; 2400],
         ct: &[u8; 1088],
@@ -315,6 +322,37 @@ impl HybridX25519MlKem768Provider {
         let mut out = [0u8; 32];
         out.copy_from_slice(ss.as_ref());
         Ok(out)
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "mlkem-native")]
+    pub fn kat_mlkem_keygen(d: [u8; 32], z: [u8; 32]) -> ([u8; 1184], [u8; 2400]) {
+        let mut seed = [0; 64];
+        seed[..32].copy_from_slice(&d);
+        seed[32..].copy_from_slice(&z);
+        let (pk, sk) =
+            citadel_mlkem_native::mlkem768::keypair(&seed).expect("vector key generation");
+        (pk, *sk)
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "mlkem-native")]
+    pub fn kat_mlkem_encapsulate(
+        ek: &[u8; 1184],
+        m: [u8; 32],
+    ) -> Result<([u8; 1088], [u8; 32]), EncodingError> {
+        citadel_mlkem_native::mlkem768::kat_encapsulate(ek, &m).map_err(|_| EncodingError)
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "mlkem-native")]
+    pub fn kat_mlkem_decapsulate(
+        dk: &[u8; 2400],
+        ct: &[u8; 1088],
+    ) -> Result<[u8; 32], DecryptionError> {
+        citadel_mlkem_native::mlkem768::decapsulate(dk, ct)
+            .map(|ss| *ss)
+            .map_err(|_| DecryptionError)
     }
 
     /// Deterministic complete hybrid keypair for envelope-v2 vectors only.
@@ -378,7 +416,23 @@ impl KemProvider for HybridX25519MlKem768Provider {
         let x25519_sk = StaticSecret::random();
         let x25519_pk = X25519PublicKey::from(&x25519_sk);
 
+        #[cfg(not(feature = "mlkem-native"))]
         let (mlkem_sk, mlkem_pk) = MlKem768::generate_keypair();
+        #[cfg(feature = "mlkem-native")]
+        let (mlkem_sk, mlkem_pk) = {
+            use rand_core::{OsRng, RngCore};
+            let mut seed = Zeroizing::new([0; 64]);
+            OsRng.fill_bytes(&mut seed[..]);
+            let (pk, sk) =
+                citadel_mlkem_native::mlkem768::keypair(&seed).expect("ML-KEM key generation");
+            #[allow(deprecated)]
+            let secret = MlKemSecretKey::from_expanded_bytes((&*sk).into())
+                .expect("generated ML-KEM secret key");
+            (
+                secret,
+                MlKemPublicKey::new((&pk).into()).expect("generated ML-KEM public key"),
+            )
+        };
 
         (
             PublicKey::from_parts_mlkem(x25519_pk, &mlkem_pk),
@@ -394,7 +448,11 @@ impl KemProvider for HybridX25519MlKem768Provider {
             return Err(EncodingError);
         }
 
+        #[cfg(not(feature = "mlkem-native"))]
         let (mlkem_ct, mlkem_ss) = pk.mlkem_pk().encapsulate();
+        #[cfg(feature = "mlkem-native")]
+        let (mlkem_ct, mlkem_ss) = citadel_mlkem_native::mlkem768::encapsulate(&pk.mlkem_bytes)
+            .map_err(|_| EncodingError)?;
 
         let mut combined_raw = Zeroizing::new([0u8; SHARED_SECRET_BYTES * 2]);
         combined_raw[..SHARED_SECRET_BYTES].copy_from_slice(x25519_ss.as_bytes());
@@ -420,13 +478,22 @@ impl KemProvider for HybridX25519MlKem768Provider {
 
         let mlkem_ct_bytes = &ct[X25519_KEY_BYTES..];
         let mlkem_ct_array: [u8; 1088] = mlkem_ct_bytes.try_into().map_err(|_| DecryptionError)?;
+        #[cfg(not(feature = "mlkem-native"))]
         let mlkem_ct: MlKemCiphertext = mlkem_ct_array.into();
 
         let x25519_ss = sk.x25519().diffie_hellman(&x25519_epk);
         if !x25519_ss.was_contributory() {
             return Err(DecryptionError);
         }
+        #[cfg(not(feature = "mlkem-native"))]
         let mlkem_ss = sk.mlkem_sk().decapsulate(&mlkem_ct);
+        #[cfg(feature = "mlkem-native")]
+        #[allow(deprecated)]
+        let mlkem_ss = {
+            let expanded = Zeroizing::new(sk.mlkem_sk().to_expanded_bytes());
+            citadel_mlkem_native::mlkem768::decapsulate(expanded.as_ref(), &mlkem_ct_array)
+                .map_err(|_| DecryptionError)?
+        };
 
         let mut combined_raw = Zeroizing::new([0u8; SHARED_SECRET_BYTES * 2]);
         combined_raw[..SHARED_SECRET_BYTES].copy_from_slice(x25519_ss.as_bytes());

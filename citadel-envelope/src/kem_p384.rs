@@ -26,12 +26,14 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use ml_kem::{
-    kem::{Decapsulate as MlKemDecapsulate, Encapsulate as MlKemEncapsulate, KeyExport},
-    ml_kem_1024::{
-        Ciphertext as MlKemCiphertext, DecapsulationKey as MlKemSecretKey,
-        EncapsulationKey as MlKemPublicKey,
-    },
+    kem::KeyExport,
+    ml_kem_1024::{DecapsulationKey as MlKemSecretKey, EncapsulationKey as MlKemPublicKey},
     Seed,
+};
+#[cfg(not(feature = "mlkem-native"))]
+use ml_kem::{
+    kem::{Decapsulate, Encapsulate},
+    ml_kem_1024::Ciphertext as MlKemCiphertext,
 };
 use p384::{
     ecdh::{diffie_hellman, EphemeralSecret},
@@ -118,6 +120,7 @@ impl P384MlKem1024SecretKey {
     /// `from_seed` is infallible, which is the whole reason D3 stores a seed: the
     /// deprecated expanded-key path returns `Result` and would put a failure mode on
     /// every `open()`.
+    #[cfg(not(feature = "mlkem-native"))]
     fn mlkem_key(&self) -> MlKemSecretKey {
         MlKemSecretKey::from_seed(Seed::from(*self.mlkem_seed))
     }
@@ -305,6 +308,12 @@ pub fn diagnostic_p384_ecdh_only(
     Ok(out)
 }
 
+#[cfg(feature = "mlkem-native")]
+fn native_public_key(seed: &[u8; 64]) -> MlKemPublicKey {
+    let (pk, _) = citadel_mlkem_native::mlkem1024::keypair(seed).expect("ML-KEM key generation");
+    MlKemPublicKey::new((&pk).into()).expect("generated ML-KEM public key")
+}
+
 /// Hybrid P-384 + ML-KEM-1024 provider (suite `0xA4`).
 pub struct HybridP384MlKem1024Provider;
 
@@ -331,8 +340,12 @@ impl KemProvider for HybridP384MlKem1024Provider {
         let mut seed = Zeroizing::new([0u8; MLKEM_SEED_BYTES]);
         let mut rng = OsRng;
         rng.fill_bytes(seed.as_mut());
+        #[cfg(not(feature = "mlkem-native"))]
         let mlkem_sk = MlKemSecretKey::from_seed(Seed::from(*seed));
+        #[cfg(not(feature = "mlkem-native"))]
         let mlkem_pk = mlkem_sk.encapsulation_key().clone();
+        #[cfg(feature = "mlkem-native")]
+        let mlkem_pk = native_public_key(&seed);
 
         (
             P384MlKem1024PublicKey {
@@ -356,7 +369,12 @@ impl KemProvider for HybridP384MlKem1024Provider {
         // points. P-384 is a prime-order group with cofactor 1, and `parse_p384_point` /
         // `from_sec1_bytes` already reject the identity, so no valid public key can drive
         // the shared point to identity.
+        #[cfg(not(feature = "mlkem-native"))]
         let (mlkem_ct, mlkem_ss) = pk.mlkem.encapsulate();
+        #[cfg(feature = "mlkem-native")]
+        let (mlkem_ct, mlkem_ss) =
+            citadel_mlkem_native::mlkem1024::encapsulate(pk.mlkem.to_bytes().as_ref())
+                .map_err(|_| EncodingError)?;
 
         let mut shared = Zeroizing::new(Vec::with_capacity(P384_SHARED_BYTES + MLKEM_SHARED_BYTES));
         shared.extend_from_slice(p384_ss.raw_secret_bytes());
@@ -378,10 +396,19 @@ impl KemProvider for HybridP384MlKem1024Provider {
         let mlkem_ct_bytes: [u8; MLKEM1024_CT_BYTES] = ct[P384_POINT_BYTES..]
             .try_into()
             .map_err(|_| DecryptionError)?;
+        #[cfg(not(feature = "mlkem-native"))]
         let mlkem_ct: MlKemCiphertext = mlkem_ct_bytes.into();
 
         let p384_ss = diffie_hellman(sk.p384.to_nonzero_scalar(), ephemeral_pk.as_affine());
+        #[cfg(not(feature = "mlkem-native"))]
         let mlkem_ss = sk.mlkem_key().decapsulate(&mlkem_ct);
+        #[cfg(feature = "mlkem-native")]
+        let mlkem_ss = {
+            let (_, expanded) = citadel_mlkem_native::mlkem1024::keypair(&sk.mlkem_seed)
+                .map_err(|_| DecryptionError)?;
+            citadel_mlkem_native::mlkem1024::decapsulate(&expanded, &mlkem_ct_bytes)
+                .map_err(|_| DecryptionError)?
+        };
 
         let mut shared = Zeroizing::new(Vec::with_capacity(P384_SHARED_BYTES + MLKEM_SHARED_BYTES));
         shared.extend_from_slice(p384_ss.raw_secret_bytes());
@@ -400,7 +427,10 @@ impl KemProvider for HybridP384MlKem1024Provider {
     fn public_key_of(sk: &Self::SecretKey) -> Self::PublicKey {
         P384MlKem1024PublicKey {
             p384: sk.p384.public_key(),
+            #[cfg(not(feature = "mlkem-native"))]
             mlkem: sk.mlkem_key().encapsulation_key().clone(),
+            #[cfg(feature = "mlkem-native")]
+            mlkem: native_public_key(&sk.mlkem_seed),
         }
     }
 }

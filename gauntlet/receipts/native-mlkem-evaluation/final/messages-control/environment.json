@@ -1,0 +1,42 @@
+{
+  "binary_sha256": {
+    "current": "99410ff8b34ac89068756b4b4c0b12578cbb8fbdec8115253ce7bb2f3cd62b66",
+    "candidate": "99410ff8b34ac89068756b4b4c0b12578cbb8fbdec8115253ce7bb2f3cd62b66"
+  },
+  "workload": "single-use-message",
+  "host": "Linux-6.6.114.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "cpu_affinity": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "pairs": 12,
+  "requests_per_batch": 128,
+  "concurrency": [
+    8,
+    32
+  ],
+  "independent_history": true,
+  "payload_bytes": 1024,
+  "warmup_requests": 16,
+  "replay_store": "file",
+  "order_seed": 20261203,
+  "filesystems": {
+    "data": "tmpfs",
+    "journal": "tmpfs",
+    "checkpoint": "tmpfs"
+  }
+}

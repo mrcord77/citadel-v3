@@ -34,6 +34,8 @@ WORKDIR /build
 # host `target/` cache papered over it — never actually testable in a clean
 # container until this fix.)
 COPY Cargo.toml Cargo.lock ./
+COPY citadel-mlkem-native/Cargo.toml citadel-mlkem-native/build.rs citadel-mlkem-native/
+COPY citadel-mlkem-native/src/ citadel-mlkem-native/src/
 COPY citadel-core/Cargo.toml citadel-core/Cargo.toml
 COPY citadel-envelope/Cargo.toml citadel-envelope/Cargo.toml
 COPY citadel-keystore/Cargo.toml citadel-keystore/Cargo.toml

@@ -60,6 +60,9 @@ mod backend;
 #[doc(hidden)]
 pub mod backend_awslc;
 
+#[cfg(all(feature = "mlkem-native", feature = "fips"))]
+compile_error!("select one ML-KEM provider");
+
 /// Crypto-backend identity and (on fips builds) FIPS module status, for operators
 /// and health endpoints. Packet 047: lets consumers report which backend is
 /// compiled in without depending on `aws-lc-rs` themselves.
@@ -70,6 +73,8 @@ pub mod fips_status {
     /// `"rustcrypto"` on default builds, `"aws-lc-fips"` under `--features fips`.
     pub const BACKEND_NAME: &str = if cfg!(feature = "fips") {
         "aws-lc-fips"
+    } else if cfg!(feature = "mlkem-native") {
+        "rustcrypto+mlkem-native"
     } else {
         "rustcrypto"
     };

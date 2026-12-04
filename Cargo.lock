@@ -500,6 +500,7 @@ dependencies = [
  "aes-gcm",
  "aws-lc-fips-sys",
  "aws-lc-rs",
+ "citadel-mlkem-native",
  "criterion",
  "dudect-bencher",
  "fips203",
@@ -557,6 +558,15 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "citadel-mlkem-native"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "rand_core 0.6.4",
  "zeroize",
 ]
 

@@ -4010,7 +4010,14 @@ mod crypto_backend_health_tests {
                 "cmvp_status must carry the bounded wording, got {cmvp:?}"
             );
         } else {
-            assert_eq!(backend, "rustcrypto");
+            assert_eq!(
+                backend,
+                if cfg!(feature = "mlkem-native") {
+                    "rustcrypto+mlkem-native"
+                } else {
+                    "rustcrypto"
+                }
+            );
             assert!(
                 v["fips_module"].is_null(),
                 "default builds must report no fips module"
