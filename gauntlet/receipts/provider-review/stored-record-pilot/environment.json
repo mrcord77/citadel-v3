@@ -1,0 +1,44 @@
+{
+  "binary_sha256": {
+    "current": "cd1876cfe814a19dbfda439d80d36eaf5ec17a8923096e6a7acdd9ab3407426e",
+    "candidate": "0d434e72a7df217b906ff3b4bd61cc4af0272a307fff283da9d96d9fc6299af2"
+  },
+  "host": "Linux-6.6.114.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "cpu_affinity": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "pairs": 12,
+  "requests_per_batch": 128,
+  "concurrency": [
+    8,
+    32
+  ],
+  "independent_history": true,
+  "payload_bytes": 1024,
+  "warmup_requests": 16,
+  "replay_store": "redis",
+  "order_seed": 20261207,
+  "filesystems": {
+    "data": "ext2/ext3",
+    "journal": "ext2/ext3",
+    "checkpoint": "v9fs"
+  },
+  "redis_image": "sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99",
+  "appendonly": "yes",
+  "appendfsync": "always"
+}
