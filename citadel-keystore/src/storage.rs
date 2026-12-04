@@ -216,7 +216,8 @@ impl FileBackend {
             authority.check_location(&dir).map_err(journal_error)?;
             let history = authority.snapshot().map_err(journal_error)?;
             history.bind_store(&dir).map_err(journal_error)?;
-            for key in Self::inspect_keys(&dir)? {
+            for mut key in Self::inspect_keys(&dir)? {
+                history.apply_requests(&mut key);
                 if history.blocks(&key) {
                     return Err(journal_error(
                         "local key state conflicts with revocation history",
@@ -291,7 +292,10 @@ impl FileBackend {
 impl StorageBackend for FileBackend {
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
         let history = self.history()?;
-        let key = Self::inspect_key(&self.dir, id)?;
+        let mut key = Self::inspect_key(&self.dir, id)?;
+        if let (Some(h), Some(k)) = (&history, &mut key) {
+            h.apply_requests(k);
+        }
         if key
             .as_ref()
             .is_some_and(|k| history.as_ref().is_some_and(|h| h.blocks(k)))
@@ -354,8 +358,11 @@ impl StorageBackend for FileBackend {
     fn list(&self) -> Result<Vec<KeyMetadata>, KeystoreError> {
         let entries = std::fs::read_dir(&self.dir)
             .map_err(|e| KeystoreError::StorageError(format!("readdir: {}", e)))?;
-        let keys = Self::read_entries(entries)?;
+        let mut keys = Self::read_entries(entries)?;
         if let Some(history) = self.history()? {
+            for k in &mut keys {
+                history.apply_requests(k);
+            }
             if keys.iter().any(|key| history.blocks(key)) {
                 return Err(journal_error(
                     "local inventory conflicts with revocation history",
