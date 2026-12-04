@@ -79,6 +79,41 @@ def measure(binary, source, env, token, records, concurrency):
                      len(ordered) / duration, 1000 * cpu_used / len(ordered))
 
 
+def summarize(output):
+    """Summarize paired batches, using the frozen bounds for 12-pair comparisons."""
+    with (output / "batches.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    metrics = ("p50_ms", "p95_ms", "verified_decrypts_s", "server_cpu_ms_per_decrypt")
+    result = {}
+    for concurrency in sorted({int(r["concurrency"]) for r in rows}):
+        arms = {a: {int(r["pair"]): r for r in rows
+                    if int(r["concurrency"]) == concurrency and r["arm"] == a}
+                for a in ("current", "candidate")}
+        pairs = sorted(arms["current"])
+        if set(pairs) != set(arms["candidate"]) or not pairs:
+            raise ValueError("incomplete paired observations")
+        summary = {a: {m: statistics.median(float(row[m]) for row in observations.values())
+                       for m in metrics} for a, observations in arms.items()}
+        if len(pairs) == 12:
+            def ratios(metric):
+                return sorted(float(arms["candidate"][i][metric]) / float(arms["current"][i][metric])
+                              for i in pairs)
+            latency = ratios("p95_ms")
+            throughput = ratios("verified_decrypts_s")
+            verdict = "inconclusive"
+            if latency[9] <= 1.10 and throughput[2] >= .95:
+                verdict = "meets budget"
+            elif statistics.median(latency) > 1.10 or statistics.median(throughput) < .95:
+                verdict = "point estimate outside budget"
+            summary["budget"] = {"p95_ratio_median": statistics.median(latency),
+                                 "p95_ratio_upper": latency[9],
+                                 "throughput_ratio_median": statistics.median(throughput),
+                                 "throughput_ratio_lower": throughput[2], "verdict": verdict}
+        result[str(concurrency)] = summary
+    (output / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("current", type=Path)
@@ -92,7 +127,14 @@ def main():
     parser.add_argument("--journal-parent", type=Path)
     parser.add_argument("--checkpoint-parent", type=Path)
     parser.add_argument("--seed", type=int, default=20261203)
+    parser.add_argument("--check-budget", action="store_true",
+                        help="require both frozen concurrency gates to qualify; otherwise exit 2")
     args = parser.parse_args()
+    if len(set(args.concurrency)) != len(args.concurrency):
+        parser.error("concurrency levels must be unique")
+    if args.check_budget and (args.pairs != 12 or args.requests != 128 or set(args.concurrency) != {8, 32}
+                              or not args.history_cli):
+        parser.error("the release budget requires 12 pairs, 128 requests, protected history, and concurrency 8 and 32")
     if (args.journal_parent or args.checkpoint_parent) and not args.history_cli:
         parser.error("history parents require --history-cli")
     if min(args.concurrency) < 1 or args.pairs < 2 or args.requests < max(args.concurrency):
@@ -138,7 +180,10 @@ def main():
                     b.writerow((concurrency, pair, index, arm, *metrics))
                     raw.flush()
                     batches.flush()
+    summary = summarize(args.out)
     print(f"Verified {len(args.concurrency) * args.pairs * 2 * args.requests} measured plaintext responses")
+    if args.check_budget and any(row["budget"]["verdict"] != "meets budget" for row in summary.values()):
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

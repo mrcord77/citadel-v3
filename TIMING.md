@@ -231,7 +231,7 @@ deployment supplies a traffic and capacity objective.
 
 ```sh
 python3 scripts/security/compare_api_decrypt.py CURRENT_API CANDIDATE_API NEW_OUTPUT \
-  --pairs 12 --requests 128 --concurrency 8 32 --seed 20261205 \
+  --check-budget --pairs 12 --requests 128 --concurrency 8 32 --seed 20261205 \
   --history-cli CURRENT_CLI --data-parent DATA --journal-parent HISTORY \
   --checkpoint-parent CHECKPOINT
 ```
@@ -240,10 +240,14 @@ The history-enabled comparison uses file replay protection and file-backed
 credential authorization. Relative results for this host do not establish an
 absolute SLA, cross-site availability, or private-byte timing independence.
 
+The [recorded confirmation run](gauntlet/receipts/api-decrypt/README.md)
+qualified at 8 concurrent requests and was inconclusive at 32. The runner writes
+`summary.json`; with `--check-budget` it exits 2 if either limit is unqualified.
+
 #### Evidence available for the private-byte finding
 
-At repository revision `f2d0c98`, the earliest commit in the default branch
-history (`18aaf81`) already contains the account in `THREAT_MODEL.md`. It
+The full default-branch history at `f2d0c98` traces the account in
+`THREAT_MODEL.md` to commit `d4ac79c`. It
 reports a signal with two providers, passing random-label controls and a second
 clock. The tracked files reviewed do not identify the exact executable for that
 specific comparison or include its raw observations, run order and per-run
