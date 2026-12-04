@@ -356,7 +356,7 @@ mod secret_material_tests {
 // Key version (tracks rotation history)
 // ---------------------------------------------------------------------------
 
-/// Envelope suite used by a managed data-encrypting key.
+/// Envelope suite of a managed keypair, used for record encryption or child-key wrapping.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub enum RecordSuite {
     #[default]

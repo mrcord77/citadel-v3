@@ -1329,6 +1329,7 @@ async fn auth_middleware(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GenerateKeyReq {
+    wrapping_suite: Option<citadel_keystore::types::RecordSuite>,
     record_suite: Option<citadel_keystore::types::RecordSuite>,
     name: String,
     key_type: String,
@@ -1849,6 +1850,10 @@ async fn generate_key(
     let id_result: Result<KeyId, String> =
         if req.record_suite.is_some() && kt != KeyType::DataEncrypting {
             Err("record_suite requires a data-encrypting key".into())
+        } else if req.wrapping_suite.is_some()
+            && !matches!(kt, KeyType::KeyEncrypting | KeyType::Domain)
+        {
+            Err("wrapping_suite requires a KEK or Domain key".into())
         } else if kt == KeyType::Signing {
             // Signing keys require an explicit parent KEK.
             // generate_signing_key() uses ML-DSA-65; generate() uses X25519+ML-KEM-768.
@@ -1865,7 +1870,13 @@ async fn generate_key(
         } else {
             state
                 .keystore
-                .generate_for_suite(&req.name, kt, policy, parent, req.record_suite)
+                .generate_for_suite(
+                    &req.name,
+                    kt,
+                    policy,
+                    parent,
+                    req.record_suite.or(req.wrapping_suite),
+                )
                 .await
                 .map_err(|e| e.to_string())
         };

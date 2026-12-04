@@ -54,6 +54,10 @@ components:
           maxLength: 256
         key_type:
           $ref: '#/components/schemas/KeyType'
+        wrapping_suite:
+          type: string
+          enum: [x25519-mlkem768, p384-mlkem1024]
+          description: Suite used by a Domain or KeyEncrypting key to wrap children. Defaults to x25519-mlkem768.
         record_suite:
           type: string
           enum: [x25519-mlkem768, p384-mlkem1024]

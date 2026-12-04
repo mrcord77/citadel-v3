@@ -411,6 +411,55 @@ impl Keystore {
         )))
     }
 
+    fn seal_for_version(
+        &self,
+        version: &KeyVersion,
+        plaintext: &[u8],
+        aad: &Aad,
+        context: &Context,
+    ) -> Result<Vec<u8>, String> {
+        let pk =
+            hex::decode(&version.public_key_hex).map_err(|e| format!("decode public key: {e}"))?;
+        match version.record_suite.unwrap_or_default() {
+            RecordSuite::X25519 => self.envelope.seal(
+                &PublicKey::from_bytes(&pk).map_err(|_| "invalid public key")?,
+                plaintext,
+                aad,
+                context,
+            ),
+            RecordSuite::P384 => citadel_envelope::CitadelP384::new().seal(
+                &citadel_envelope::P384MlKem1024PublicKey::from_bytes(&pk)
+                    .map_err(|_| "invalid public key")?,
+                plaintext,
+                aad,
+                context,
+            ),
+        }
+        .map_err(|e| format!("seal: {e}"))
+    }
+
+    fn open_for_version(
+        &self,
+        version: &KeyVersion,
+        sk_bytes: &[u8],
+        ciphertext: &[u8],
+        aad: &Aad,
+        context: &Context,
+    ) -> Option<Vec<u8>> {
+        match version.record_suite.unwrap_or_default() {
+            RecordSuite::X25519 => SecretKey::from_bytes(sk_bytes)
+                .ok()
+                .and_then(|sk| self.envelope.open(&sk, ciphertext, aad, context).ok()),
+            RecordSuite::P384 => citadel_envelope::P384MlKem1024SecretKey::from_bytes(sk_bytes)
+                .ok()
+                .and_then(|sk| {
+                    citadel_envelope::CitadelP384::new()
+                        .open(&sk, ciphertext, aad, context)
+                        .ok()
+                }),
+        }
+    }
+
     /// Wrap a child key using the parent's Citadel public key (V2 KEK hierarchy).
     ///
     /// The child's secret key bytes are sealed inside a Citadel envelope addressed
@@ -422,14 +471,9 @@ impl Keystore {
         child_key_id: &KeyId,
         child_version: u32,
         parent_id: &KeyId,
-        parent_version: u32,
-        parent_pk_hex: &str,
+        parent_version: &KeyVersion,
         sk_bytes: &[u8],
     ) -> Result<SecretKeyMaterial, String> {
-        let pk_bytes = hex::decode(parent_pk_hex)
-            .map_err(|e| format!("decode parent public key hex: {}", e))?;
-        let pk = PublicKey::from_bytes(&pk_bytes).map_err(|_| "parse parent public key failed")?;
-
         let aad = Aad::raw(HIERARCHY_WRAP_AAD);
         // Context binds to child key ID + version + parent key ID.
         // Format: "kek-wrap-v2:{child_id}:{child_version}" / "{parent_id}"
@@ -439,13 +483,12 @@ impl Keystore {
         );
 
         let ciphertext = self
-            .envelope
-            .seal(&pk, sk_bytes, &aad, &ctx)
+            .seal_for_version(parent_version, sk_bytes, &aad, &ctx)
             .map_err(|e| format!("Citadel seal for hierarchy wrap: {}", e))?;
 
         tracing::debug!(
             child = %child_key_id, child_ver = child_version,
-            parent = %parent_id, parent_ver = parent_version,
+            parent = %parent_id, parent_ver = parent_version.version,
             "wrapped child key with parent KEK Citadel public key"
         );
 
@@ -489,16 +532,9 @@ impl Keystore {
                         .current_key_version()
                         .ok_or_else(|| format!("parent {} has no current version", pid))?;
                     let parent_ver_num = parent_version.version;
-                    let pk_hex = parent_version.public_key_hex.clone();
 
-                    let material = self.wrap_with_citadel_key(
-                        key_id,
-                        version,
-                        pid,
-                        parent_ver_num,
-                        &pk_hex,
-                        sk_bytes,
-                    )?;
+                    let material =
+                        self.wrap_with_citadel_key(key_id, version, pid, parent_version, sk_bytes)?;
 
                     return Ok((
                         material,
@@ -724,11 +760,6 @@ impl Keystore {
                         )
                         .await?;
 
-                    // Parse parent secret key.
-                    let parent_sk = SecretKey::from_bytes(&parent_sk_bytes).map_err(|_| {
-                        format!("parse parent {} secret key failed", parent_key_id_str)
-                    })?;
-
                     // Decode the Citadel ciphertext.
                     let payload = ckw
                         .strip_prefix("ckw:")
@@ -743,10 +774,9 @@ impl Keystore {
                         parent_key_id_str,
                     );
 
-                    self.envelope
-                    .open(&parent_sk, &ciphertext, &aad, &ctx)
+                    self.open_for_version(&parent_kv, &parent_sk_bytes, &ciphertext, &aad, &ctx)
                     .map(Zeroizing::new)
-                    .map_err(|_| {
+                    .ok_or_else(|| {
                         format!(
                             "CitadelWrapped decryption failed for key {} v{} (wrong parent key or corruption)",
                             key_id, kv.version
@@ -874,9 +904,14 @@ impl Keystore {
         parent_id: Option<KeyId>,
         record_suite: Option<RecordSuite>,
     ) -> Result<KeyId, GenerateError> {
-        if record_suite.is_some() && key_type != KeyType::DataEncrypting {
+        if record_suite.is_some()
+            && !matches!(
+                key_type,
+                KeyType::DataEncrypting | KeyType::KeyEncrypting | KeyType::Domain
+            )
+        {
             return Err(GenerateError(KeystoreError::HierarchyViolation(
-                "record_suite requires a data-encrypting key".into(),
+                "explicit envelope suites require a DEK, KEK or Domain key".into(),
             )));
         }
         // P364 — ML-DSA-65 signing keys must use generate_signing_key() not generate().
@@ -1265,6 +1300,131 @@ impl Keystore {
             .await
             .map_err(DecryptError)?;
         self.decrypt_for(blob, aad, context, purpose).await
+    }
+
+    /// Offline single-writer operation. Commit all affected versions and the future
+    /// rotation parent in one metadata replacement per child. Re-running skips committed children.
+    pub async fn migrate_wrapping_parent(
+        &self,
+        source: &KeyId,
+        destination: &KeyId,
+        limit: usize,
+    ) -> Result<(usize, usize), String> {
+        for id in [source, destination] {
+            if id.as_str().len() != 32
+                || !id
+                    .as_str()
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err("expected a full canonical KEK ID".into());
+            }
+            let meta = self.get(id).await.map_err(|e| e.to_string())?;
+            if meta.key_type != KeyType::KeyEncrypting || meta.state != KeyState::Active {
+                return Err("both parents must be active KEKs".into());
+            }
+        }
+        let domain = self
+            .resolve_domain_for_key(source)
+            .await
+            .map_err(|e| e.to_string())?;
+        if source == destination
+            || domain
+                != self
+                    .resolve_domain_for_key(destination)
+                    .await
+                    .map_err(|e| e.to_string())?
+        {
+            return Err("parents must be distinct KEKs in the same domain".into());
+        }
+        let mut keys = self.list_keys().await.map_err(|e| e.to_string())?;
+        keys.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        let mut moved = 0;
+        let mut remaining = 0;
+        for snapshot in keys {
+            let _guard = self.lock_mutation(&snapshot.id).await;
+            let mut key = self.get(&snapshot.id).await.map_err(|e| e.to_string())?;
+            if matches!(key.state, KeyState::Destroyed | KeyState::Revoked) {
+                continue;
+            }
+            let logical = key.parent_id.as_ref() == Some(source);
+            if !logical
+                && !key
+                    .versions
+                    .iter()
+                    .any(|v| v.wrapping_key_id.as_deref() == Some(source.as_str()))
+            {
+                continue;
+            }
+            if moved >= limit {
+                remaining += 1;
+                continue;
+            }
+            if !matches!(
+                key.key_type,
+                KeyType::DataEncrypting | KeyType::Signing | KeyType::HybridIdentity
+            ) || self
+                .resolve_domain_for_key(&key.id)
+                .await
+                .map_err(|e| e.to_string())?
+                != domain
+            {
+                return Err(format!(
+                    "unsupported child or domain mismatch for {}",
+                    key.id
+                ));
+            }
+            let mut target_version = None;
+            for version in &mut key.versions {
+                let parent = version.wrapping_key_id.as_deref();
+                if parent != Some(source.as_str()) {
+                    if logical && parent == Some(destination.as_str()) {
+                        self.unwrap_key_version(&key.id, version, 0).await?;
+                        target_version = version.wrapping_key_version;
+                    } else if logical {
+                        return Err(format!(
+                            "unexpected wrapping parent for {} v{}",
+                            key.id, version.version
+                        ));
+                    }
+                    continue;
+                }
+                let secret = self.unwrap_key_version(&key.id, version, 0).await?;
+                let (material, parent_id, parent_version) = self
+                    .wrap_secret_key_for(&key.id, version.version, Some(destination), &secret)
+                    .await?;
+                version.wrap_nonce_hex = Self::extract_wrap_nonce(&material);
+                version.secret_key_material = material;
+                version.wrapping_key_id = parent_id;
+                version.wrapping_key_version = parent_version;
+                version.wrapping_mode = None;
+                let recovered = self.unwrap_key_version(&key.id, version, 0).await?;
+                if !bool::from(subtle::ConstantTimeEq::ct_eq(
+                    recovered.as_slice(),
+                    secret.as_slice(),
+                )) {
+                    return Err("destination unwrap verification failed".into());
+                }
+                target_version = parent_version;
+            }
+            if logical {
+                key.parent_id = Some(destination.clone());
+            }
+            key.updated_at = Timestamp::now();
+            self.storage.put(&key).map_err(|e| e.to_string())?;
+            self.audit.record(AuditEvent::key_event(
+                &key.id,
+                key.key_type,
+                key.state,
+                AuditAction::KeyRewrapped {
+                    old_parent_id: Some(source.to_string()),
+                    new_parent_id: Some(destination.to_string()),
+                    new_parent_version: target_version,
+                },
+            ));
+            moved += 1;
+        }
+        Ok((moved, remaining))
     }
 
     pub async fn rewrap(
@@ -1813,9 +1973,6 @@ impl Keystore {
             .current_key_version()
             .ok_or_else(|| EncryptError("no current version".into()))?;
 
-        let pk = hex::decode(&version.public_key_hex)
-            .map_err(|_| EncryptError("invalid public key".into()))?;
-
         // P225: Bind domain_id to AAD for cross-domain protection
         // Prepend domain_id to AAD so blob from Domain A cannot be interpreted under Domain B
         let domain_id = self
@@ -1825,23 +1982,9 @@ impl Keystore {
 
         let bound_aad = purpose.bound_aad(&domain_id, key_id, version.version, aad);
 
-        let ciphertext = match version.record_suite.unwrap_or_default() {
-            RecordSuite::X25519 => self.envelope.seal(
-                &PublicKey::from_bytes(&pk)
-                    .map_err(|_| EncryptError("invalid public key".into()))?,
-                plaintext,
-                &bound_aad,
-                context,
-            ),
-            RecordSuite::P384 => citadel_envelope::CitadelP384::new().seal(
-                &citadel_envelope::P384MlKem1024PublicKey::from_bytes(&pk)
-                    .map_err(|_| EncryptError("invalid public key".into()))?,
-                plaintext,
-                &bound_aad,
-                context,
-            ),
-        }
-        .map_err(|e| EncryptError(format!("seal: {}", e)))?;
+        let ciphertext = self
+            .seal_for_version(version, plaintext, &bound_aad, context)
+            .map_err(EncryptError)?;
 
         meta.usage_count += 1;
         meta.updated_at = Timestamp::now();
@@ -2175,40 +2318,28 @@ impl Keystore {
             })?;
 
         let bound_aad = purpose.bound_aad(&domain_id, &key_id, blob.key_version, aad);
-        let plaintext = match key_version.record_suite.unwrap_or_default() {
-            RecordSuite::X25519 => SecretKey::from_bytes(&sk_bytes).ok().and_then(|sk| {
-                self.envelope
-                    .open(&sk, &ciphertext, &bound_aad, context)
-                    .ok()
-            }),
-            RecordSuite::P384 => citadel_envelope::P384MlKem1024SecretKey::from_bytes(&sk_bytes)
-                .ok()
-                .and_then(|sk| {
-                    citadel_envelope::CitadelP384::new()
-                        .open(&sk, &ciphertext, &bound_aad, context)
-                        .ok()
-                }),
-        }
-        .ok_or_else(|| {
-            self.record_threat_event(
-                ThreatEvent::new(ThreatEventKind::DecryptionFailure, 3.0)
-                    .with_detail(format!("key={}, version={}", blob.key_id, blob.key_version)),
-            );
-            self.audit.record(AuditEvent::key_event(
-                &key_id,
-                meta.key_type,
-                meta.state,
-                AuditAction::DecryptionFailed {
-                    key_version: blob.key_version,
-                },
-            ));
-            // P319: Release the replay slot on decrypt failure — prevents
-            // ciphertext-poisoning attack. A corrupted blob must not block
-            // the legitimate ciphertext from being decrypted.
-            release_claim();
-            // P004: Uniform error message
-            DecryptError("operation failed".into())
-        })?;
+        let plaintext = self
+            .open_for_version(&key_version, &sk_bytes, &ciphertext, &bound_aad, context)
+            .ok_or_else(|| {
+                self.record_threat_event(
+                    ThreatEvent::new(ThreatEventKind::DecryptionFailure, 3.0)
+                        .with_detail(format!("key={}, version={}", blob.key_id, blob.key_version)),
+                );
+                self.audit.record(AuditEvent::key_event(
+                    &key_id,
+                    meta.key_type,
+                    meta.state,
+                    AuditAction::DecryptionFailed {
+                        key_version: blob.key_version,
+                    },
+                ));
+                // P319: Release the replay slot on decrypt failure — prevents
+                // ciphertext-poisoning attack. A corrupted blob must not block
+                // the legitimate ciphertext from being decrypted.
+                release_claim();
+                // P004: Uniform error message
+                DecryptError("operation failed".into())
+            })?;
 
         // P319: Slot was claimed before decrypt. Successful decryption keeps
         // the claim — no release needed. TTL expiry handles slot cleanup.
