@@ -21,6 +21,43 @@ import time
 from replica_revocation import request, server, server_process
 
 
+@contextlib.contextmanager
+def compose_redis(env, temp):
+    """Start only Redis in a unique Compose project; expose it only on loopback."""
+    override = Path(temp) / "redis-port.yml"
+    override.write_text('services:\n  redis:\n    ports:\n      - "127.0.0.1::6379"\n')
+    compose_file = Path(__file__).resolve().parents[2] / "deploy/docker/docker-compose.yml"
+    command = ["docker", "compose", "-p", "citadelbench" + secrets.token_hex(12),
+               "-f", str(compose_file), "-f", str(override)]
+
+    def invoke(*args):
+        return subprocess.check_output(command + list(args), env=env, text=True).strip()
+
+    def redis(*args):
+        return invoke("exec", "-T", "redis", "redis-cli", "--raw", *args)
+
+    try:
+        invoke("up", "-d", "--wait", "--wait-timeout", "90", "redis")
+        host, port = invoke("port", "redis", "6379").rsplit(":", 1)
+        if host != "127.0.0.1":
+            raise RuntimeError("benchmark Redis must be loopback only")
+        for setting, value in (("appendonly", "yes"), ("appendfsync", "always")):
+            if redis("CONFIG", "GET", setting).splitlines() != [setting, value]:
+                raise RuntimeError(f"unexpected Redis persistence setting: {setting}")
+        image = subprocess.check_output(["docker", "inspect", "--format", "{{.Image}}",
+                                         invoke("ps", "-q", "redis")], text=True).strip()
+        def recreate():
+            expected = int(redis("DBSIZE"))
+            invoke("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "90", "redis")
+            if expected < 1 or int(redis("DBSIZE")) != expected:
+                raise RuntimeError("Redis did not restore the expected number of replay claims")
+            return "redis://" + invoke("port", "redis", "6379")
+
+        yield f"redis://127.0.0.1:{int(port)}", image, redis, recreate
+    finally:
+        invoke("down", "--volumes")
+
+
 def fixtures(binary, data, env, token, count):
     records = []
     with server(binary, data, env) as port:
@@ -51,10 +88,34 @@ def cpu_seconds(pid):
     return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
 
-def measure(binary, source, env, token, records, concurrency):
+def verify_redis_recovery(binary, source, env, token, records, recreate):
+    env = dict(env, CITADEL_REDIS_PREFIX="recovery:" + secrets.token_hex(16) + ":")
+    if "CITADEL_REVOCATION_DIR" in env:
+        env["CITADEL_API_KEYS_PATH"] = str(source / "api-keys.json")
+
+    def verify_unread(port, record):
+        expected, payload = record
+        status, body = request(port, "POST", "/api/decrypt", token, payload)
+        if status != 200 or body.get("plaintext", "").encode() != expected:
+            raise RuntimeError(f"unread recovery control failed: {status}")
+
+    with server(binary, source, env) as port:
+        verify_unread(port, records[0])
+    env["CITADEL_REDIS_URL"] = recreate()
+    with server(binary, source, env) as port:
+        status, body = request(port, "POST", "/api/decrypt", token, records[0][1])
+        if status not in (400, 403, 409) or "plaintext" in body:
+            raise RuntimeError(f"previously read record accepted after restart: {status}")
+        verify_unread(port, records[1])
+
+
+def measure(binary, source, env, token, records, concurrency, redis=None):
     with tempfile.TemporaryDirectory(dir=source.parent) as temp:
         data = Path(temp) / "data"
         shutil.copytree(source, data)
+        if redis:
+            env = dict(env, CITADEL_REDIS_PREFIX="test:" + secrets.token_hex(16) + ":")
+            initial_size = int(redis("DBSIZE"))
         if "CITADEL_REVOCATION_DIR" in env:
             env = dict(env, CITADEL_API_KEYS_PATH=str(data / "api-keys.json"))
         with server_process(binary, data, env) as (port, proc):
@@ -74,6 +135,13 @@ def measure(binary, source, env, token, records, concurrency):
                 timings = list(pool.map(decrypt, records[16:]))
                 duration = time.perf_counter() - start
                 cpu_used = cpu_seconds(proc.pid) - cpu
+            if redis:
+                # Outside the timing interval, verify the chosen backend actually recorded the operations.
+                status, body = request(port, "POST", "/api/decrypt", token, records[-1][1])
+                if status not in (400, 403, 409) or "plaintext" in body:
+                    raise RuntimeError(f"duplicate decrypt returned unexpected response: {status}")
+                if int(redis("DBSIZE")) - initial_size != len(records):
+                    raise RuntimeError("durable replay claims differ from the number of unique decryptions")
     ordered = sorted(timings)
     return timings, (statistics.median(ordered), ordered[math.ceil(.95 * len(ordered)) - 1],
                      len(ordered) / duration, 1000 * cpu_used / len(ordered))
@@ -127,6 +195,8 @@ def main():
     parser.add_argument("--journal-parent", type=Path)
     parser.add_argument("--checkpoint-parent", type=Path)
     parser.add_argument("--seed", type=int, default=20261203)
+    parser.add_argument("--compose-redis", action="store_true",
+                        help="start the repository's Redis service in a disposable loopback Compose project")
     parser.add_argument("--check-budget", action="store_true",
                         help="require both frozen concurrency gates to qualify; otherwise exit 2")
     args = parser.parse_args()
@@ -151,7 +221,7 @@ def main():
                CITADEL_ENV="production", CITADEL_REPLAY_STORE="file",
                CITADEL_RATE_LIMIT_RPS="10000", CITADEL_RATE_LIMIT_BURST="20000")
     rng = random.Random(metadata["order_seed"])
-    with contextlib.ExitStack() as stack, tempfile.TemporaryDirectory(dir=args.data_parent) as temp, (args.out / "requests.csv").open("w", newline="") as raw, (args.out / "batches.csv").open("w", newline="") as batches:
+    with tempfile.TemporaryDirectory(dir=args.data_parent) as temp, contextlib.ExitStack() as stack, (args.out / "requests.csv").open("w", newline="") as raw, (args.out / "batches.csv").open("w", newline="") as batches:
         source = Path(temp) / "fixture"
         mounts = {"data": Path(temp)}
         if args.history_cli:
@@ -164,6 +234,11 @@ def main():
                            env=dict(env, CITADEL_DATA_DIR=str(source)), check=True)
         metadata["filesystems"] = {role: subprocess.check_output(
             ["stat", "-f", "-c", "%T", path], text=True).strip() for role, path in mounts.items()}
+        redis = None
+        if args.compose_redis:
+            url, image, redis, recreate = stack.enter_context(compose_redis(env, temp))
+            env.update(CITADEL_REPLAY_STORE="redis", CITADEL_REDIS_URL=url)
+            metadata.update(replay_store="redis", redis_image=image, appendonly="yes", appendfsync="always")
         (args.out / "environment.json").write_text(json.dumps(metadata, indent=2))
         records = fixtures(binaries["current"], source, env, token, args.requests + 16)
         r, b = csv.writer(raw), csv.writer(batches)
@@ -175,11 +250,13 @@ def main():
             for pair, order in enumerate(orders):
                 arms = ["current", "candidate"] if order % 2 == 0 else ["candidate", "current"]
                 for index, arm in enumerate(arms):
-                    times, metrics = measure(binaries[arm], source, env, token, records, concurrency)
+                    times, metrics = measure(binaries[arm], source, env, token, records, concurrency, redis)
                     r.writerows((concurrency, pair, index, arm, i, t) for i, t in enumerate(times))
                     b.writerow((concurrency, pair, index, arm, *metrics))
                     raw.flush()
                     batches.flush()
+        if redis:
+            verify_redis_recovery(binaries["candidate"], source, env, token, records, recreate)
     summary = summarize(args.out)
     print(f"Verified {len(args.concurrency) * args.pairs * 2 * args.requests} measured plaintext responses")
     if args.check_budget and any(row["budget"]["verdict"] != "meets budget" for row in summary.values()):
