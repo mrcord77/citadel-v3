@@ -30,7 +30,7 @@ def request(port, method, path, key, payload=None):
 
 
 @contextlib.contextmanager
-def server(binary, directory, env):
+def server_process(binary, directory, env):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -47,9 +47,15 @@ def server(binary, directory, env):
                 time.sleep(.05)
             else:
                 raise RuntimeError("replica did not become ready")
-            yield port
+            yield port, process
         finally:
             process.terminate()
+
+
+@contextlib.contextmanager
+def server(binary, directory, env):
+    with server_process(binary, directory, env) as (port, _):
+        yield port
 
 
 def run(binary, root):

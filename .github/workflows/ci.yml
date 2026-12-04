@@ -34,6 +34,11 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace
 
+      - name: Check API workload verifies plaintext with both binary slots
+        run: >-
+          python3 scripts/security/compare_api_decrypt.py target/debug/citadel-api target/debug/citadel-api
+          "$RUNNER_TEMP/api-workload" --pairs 2 --requests 8 --concurrency 1 4 --history-cli target/debug/citadel
+
       - name: Exercise independent revocation recovery
         run: python3 scripts/security/recovery_revocation.py target/debug/citadel-api target/debug/citadel
 

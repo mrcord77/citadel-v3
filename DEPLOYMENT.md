@@ -451,3 +451,23 @@ includes every acknowledged revocation. Reinitializing a journal or replacing
 the checkpoint with a hash of an unverified journal loses that guarantee.
 An unavailable or inconsistent pair prevents startup, readiness and protected
 requests. Local backup verification checks archive integrity only.
+
+
+### Disposable recovery drill on provisioned storage
+
+The following command uses newly generated test keys, stops its loopback service,
+deletes its own original key directory, and restores on the provisioned data
+filesystem. Pass existing parent directories reserved for test fixtures. The
+journal and checkpoint parents must represent the actual independent retention
+locations to verify that deployment assumption.
+
+```sh
+python3 scripts/security/recovery_revocation.py /path/to/citadel-api /path/to/citadel \
+  --data-parent /staging/data --backup-parent /staging/backups \
+  --journal-parent /staging/history --checkpoint-parent /staging/checkpoints
+```
+
+The test compares pre-loss plaintext bytes after restore and checks both terminal
+keys. It removes its temporary subdirectories. It exercises directory loss,
+history outage and stale history; physical volume loss, retention-policy rollback
+and site failover require a drill with infrastructure operators.

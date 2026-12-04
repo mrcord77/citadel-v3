@@ -1,0 +1,11 @@
+rustc 1.96.1 (31fca3adb 2026-06-26)
+binary: rustc
+commit-hash: 31fca3adb283cc9dfd56b49cdee9a96eb9c96ffd
+commit-date: 2026-06-26
+host: x86_64-unknown-linux-gnu
+release: 1.96.1
+LLVM version: 22.1.2
+Linux 6.6.114.1-microsoft-standard-WSL2 x86_64 GNU/Linux
+Model name:                              AMD Ryzen 7 9700X 8-Core Processor
+658f9515d22d6751f2e030c08025e140fbc54c4850b2151e23f72c1f70de8d22  current.lock
+1c920f405cc0121be191ab51bcdbb7e2cf2ab4a6e003da0acd08c734f574cbb5  candidate.lock

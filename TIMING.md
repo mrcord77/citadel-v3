@@ -203,6 +203,65 @@ a lower-noise run. These numbers describe aggregate workload speed; they cannot
 identify dependence on a specific secret byte. CI attaches the CSV, environment,
 binary hashes and summary to the workflow run.
 
+#### API decrypt release comparison
+
+Run on Linux with two release API binaries built from the same server revision.
+Use each provider's locked dependencies. The workload prepares unique unread
+1 KiB encrypted records, copies the same starting store for each batch, and
+checks the exact UTF-8 plaintext of every HTTP response. Client latency includes
+loopback HTTP, parsing, and the production response floor. Throughput counts
+verified responses. CPU time comes from the server process. Warmup and fixture
+creation are outside the timed interval.
+
+For `f2d0c98`, compare its release binary with a second build using the
+`citadel-envelope/Cargo.toml` from draft revision `002f37c` and
+`cargo update -p ml-kem --precise 0.3.4`. Confirm that only `ml-kem` and
+`module-lattice` change in the lockfile. Retain both binaries before measuring.
+
+The following engineering budget was chosen after exploratory measurements
+and before the confirmation run. It applies to this test configuration. At both
+8 and 32 simultaneous requests, require every plaintext to match, median paired
+p95 latency at most 1.10 times baseline and median paired throughput at least
+0.95 times baseline. For 12 pairs use the tenth ordered latency ratio as the
+one-sided upper bound and the third ordered throughput ratio as the one-sided
+lower bound (at least 95% coverage for independent blocks). Require both bounds
+to meet their limits. A bound crossing a limit with a passing point estimate is
+inconclusive. Report CPU separately. These budgets are provisional until a
+deployment supplies a traffic and capacity objective.
+
+```sh
+python3 scripts/security/compare_api_decrypt.py CURRENT_API CANDIDATE_API NEW_OUTPUT \
+  --check-budget --pairs 12 --requests 128 --concurrency 8 32 --seed 20261205 \
+  --history-cli CURRENT_CLI --data-parent DATA --journal-parent HISTORY \
+  --checkpoint-parent CHECKPOINT
+```
+
+The history-enabled comparison uses file replay protection and file-backed
+credential authorization. Relative results for this host do not establish an
+absolute SLA, cross-site availability, or private-byte timing independence.
+
+The [recorded confirmation run](gauntlet/receipts/api-decrypt/README.md)
+qualified at 8 concurrent requests and was inconclusive at 32. The runner writes
+`summary.json`; with `--check-budget` it exits 2 if either limit is unqualified.
+
+#### Evidence available for the private-byte finding
+
+The full default-branch history at `f2d0c98` traces the account in
+`THREAT_MODEL.md` to commit `d4ac79c`. It
+reports a signal with two providers, passing random-label controls and a second
+clock. The tracked files reviewed do not identify the exact executable for that
+specific comparison or include its raw observations, run order and per-run
+uncertainties. Consequently the magnitude and repeatability of that particular
+observation cannot be independently calculated from this checkout.
+
+The July whole-key tables above vary public and secret material together. The
+reported 0.3.3 polynomial comparison held the rejection secret fixed. The
+`gauntlet/receipts/tier8_ct.txt` receipt concerns memory addressing and control
+flow. The CSV from the public-workload comparison measures aggregate runtime.
+Each provides evidence for its own workload; none supplies the missing original
+observations. Record new independent review or recovered original artifacts
+against the specific claim before changing its status.
+
 The final-private-byte elapsed-time finding remains open. To close it, record a
 candidate explanation, the exact candidate and baseline revisions, and the
 acceptance criterion before collecting new results. Preserve controls, all runs
