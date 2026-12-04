@@ -39,6 +39,21 @@ use zeroize::Zeroizing;
 
 pub const BACKUP_MAGIC: &[u8; 7] = b"CTDLBAK";
 pub const BACKUP_VERSION: u8 = 0x01;
+const BOUND_VERSION: u8 = 2;
+
+fn key_domain(version: u8) -> &'static [u8] {
+    if version == BOUND_VERSION {
+        b"citadel-backup-v2:"
+    } else {
+        b"citadel-backup-v1:"
+    }
+}
+
+fn current_history() -> Result<Option<crate::revocations::History>, String> {
+    crate::revocations::Revocations::configured()
+        .and_then(|authority| authority.map(|a| a.snapshot()).transpose())
+        .map_err(|e| format!("revocation history: {e}"))
+}
 const HEADER_LEN: usize = 7 + 1 + 8 + 12; // magic + version + timestamp + nonce
 
 // ---------------------------------------------------------------------------
@@ -48,6 +63,8 @@ const HEADER_LEN: usize = 7 + 1 + 8 + 12; // magic + version + timestamp + nonce
 #[derive(Serialize, Deserialize)]
 struct BackupPayload {
     schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deployment: Option<String>,
     created_at: Timestamp,
     keys: Vec<KeyMetadata>,
     key_count: usize,
@@ -67,8 +84,15 @@ pub fn create_backup(keys: &[KeyMetadata], master_key: &[u8; 32]) -> Result<Vec<
         .unwrap_or_default()
         .as_secs();
 
+    let history = current_history()?;
+    let version = if history.is_some() {
+        BOUND_VERSION
+    } else {
+        BACKUP_VERSION
+    };
     let payload = BackupPayload {
-        schema_version: 1,
+        schema_version: u32::from(version),
+        deployment: history.map(|h| h.deployment().to_owned()),
         created_at: Timestamp::now(),
         keys: keys.to_vec(),
         key_count: keys.len(),
@@ -79,7 +103,7 @@ pub fn create_backup(keys: &[KeyMetadata], master_key: &[u8; 32]) -> Result<Vec<
     // Derive a backup-specific wrapping key.
     let hk = Hkdf::<Sha256>::new(None, master_key);
     let mut info = Vec::new();
-    info.extend_from_slice(b"citadel-backup-v1:");
+    info.extend_from_slice(key_domain(version));
     info.extend_from_slice(&now_unix.to_be_bytes());
     let mut wrap_key = Zeroizing::new([0u8; 32]);
     hk.expand(&info, wrap_key.as_mut())
@@ -106,7 +130,7 @@ pub fn create_backup(keys: &[KeyMetadata], master_key: &[u8; 32]) -> Result<Vec<
     // Assemble backup file.
     let mut out = Vec::with_capacity(HEADER_LEN + ciphertext.len());
     out.extend_from_slice(BACKUP_MAGIC);
-    out.push(BACKUP_VERSION);
+    out.push(version);
     out.extend_from_slice(&now_unix.to_be_bytes());
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&ciphertext);
@@ -132,8 +156,31 @@ pub fn verify_backup(data: &[u8], master_key: &[u8; 32]) -> Result<(usize, Times
 
 /// Decrypt and return all key metadata from a backup.
 pub fn restore_backup(data: &[u8], master_key: &[u8; 32]) -> Result<Vec<KeyMetadata>, String> {
+    restore_inventory(data, master_key).map(|(keys, _)| keys)
+}
+
+/// Return recoverable keys and the number excluded by independent revocations.
+pub fn restore_inventory(
+    data: &[u8],
+    master_key: &[u8; 32],
+) -> Result<(Vec<KeyMetadata>, usize), String> {
     let payload = decrypt_backup(data, master_key)?;
-    Ok(payload.keys)
+    let history = current_history()?;
+    if payload
+        .deployment
+        .as_deref()
+        .is_some_and(|id| history.as_ref().map(|h| h.deployment()) != Some(id))
+    {
+        return Err("backup requires its independently retained revocation authority".into());
+    }
+    let total = payload.keys.len();
+    let keys: Vec<_> = payload
+        .keys
+        .into_iter()
+        .filter(|key| !history.as_ref().is_some_and(|h| h.blocks(key)))
+        .collect();
+    let excluded = total - keys.len();
+    Ok((keys, excluded))
 }
 
 /// Create a backup using an explicit custody provider without exposing key
@@ -187,11 +234,9 @@ fn decrypt_backup(data: &[u8], master_key: &[u8; 32]) -> Result<BackupPayload, S
     }
 
     // Version.
-    if data[7] != BACKUP_VERSION {
-        return Err(format!(
-            "unsupported backup version {}; expected {}",
-            data[7], BACKUP_VERSION
-        ));
+    let version = data[7];
+    if !matches!(version, BACKUP_VERSION | BOUND_VERSION) {
+        return Err(format!("unsupported backup version {version}"));
     }
 
     // Timestamp (used in key derivation).
@@ -204,7 +249,7 @@ fn decrypt_backup(data: &[u8], master_key: &[u8; 32]) -> Result<BackupPayload, S
     // Re-derive the wrapping key.
     let hk = Hkdf::<Sha256>::new(None, master_key);
     let mut info = Vec::new();
-    info.extend_from_slice(b"citadel-backup-v1:");
+    info.extend_from_slice(key_domain(version));
     info.extend_from_slice(&timestamp.to_be_bytes());
     let mut wrap_key = Zeroizing::new([0u8; 32]);
     hk.expand(&info, wrap_key.as_mut())
@@ -223,7 +268,15 @@ fn decrypt_backup(data: &[u8], master_key: &[u8; 32]) -> Result<BackupPayload, S
         )
         .map_err(|_| "AES-256-GCM decryption failed — wrong master key or corrupted backup")?;
 
-    serde_json::from_slice(&plaintext).map_err(|e| format!("backup payload parse failed: {}", e))
+    let payload: BackupPayload = serde_json::from_slice(&plaintext)
+        .map_err(|e| format!("backup payload parse failed: {}", e))?;
+    if payload.schema_version != u32::from(version)
+        || payload.deployment.is_some() != (version == BOUND_VERSION)
+        || payload.key_count != payload.keys.len()
+    {
+        return Err("inconsistent backup schema or key count".into());
+    }
+    Ok(payload)
 }
 
 // ---------------------------------------------------------------------------

@@ -4,7 +4,8 @@
 
 use crate::CliContext;
 use citadel_keystore::{
-    backup::{create_backup, restore_backup, verify_backup},
+    backup::{create_backup, restore_inventory, verify_backup},
+    revocations::Revocations,
     storage::{FileBackend, StorageBackend},
     KeyState,
 };
@@ -14,6 +15,8 @@ use zeroize::Zeroizing;
 
 #[derive(Subcommand, Debug)]
 pub enum BackupAction {
+    /// Initialize independent revocation history from the current offline inventory.
+    InitRevocations,
     /// Create an encrypted backup of all key metadata.
     Create {
         /// Output file path (e.g. backup.ctdlbak).
@@ -44,6 +47,34 @@ pub enum BackupAction {
 
 pub async fn run(ctx: &CliContext, action: BackupAction) -> i32 {
     match action {
+        BackupAction::InitRevocations => {
+            let result = (|| -> Result<(), String> {
+                let journal = Revocations::configured()
+                    .map_err(|e| e.to_string())?
+                    .ok_or("configure both revocation directories")?;
+                let keys_dir = ctx.keys_dir();
+                std::fs::create_dir_all(&keys_dir).map_err(|e| e.to_string())?;
+                journal
+                    .check_location(&keys_dir)
+                    .map_err(|e| e.to_string())?;
+                if keys_dir
+                    .join(".revocation-authority")
+                    .try_exists()
+                    .map_err(|e| e.to_string())?
+                {
+                    return Err("already enrolled key directory".into());
+                }
+                let keys = FileBackend::inspect_keys(&ctx.keys_dir()).map_err(|e| e.to_string())?;
+                journal.initialize(&keys).map_err(|e| e.to_string())
+            })();
+            match result {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("Cannot initialize revocations: {e}");
+                    1
+                }
+            }
+        }
         BackupAction::Create { destination } => cmd_create(ctx, &destination).await,
         BackupAction::Verify { path } => cmd_verify(&path).await,
         BackupAction::Restore {
@@ -166,7 +197,7 @@ async fn cmd_restore(ctx: &CliContext, path: &PathBuf, dry_run: bool, overwrite:
         }
     };
 
-    let keys = match restore_backup(&data, &master_key) {
+    let (keys, excluded) = match restore_inventory(&data, &master_key) {
         Ok(k) => k,
         Err(e) => {
             eprintln!("Error decrypting backup: {}", e);
@@ -174,6 +205,9 @@ async fn cmd_restore(ctx: &CliContext, path: &PathBuf, dry_run: bool, overwrite:
         }
     };
 
+    if excluded != 0 {
+        println!("{excluded} archived key(s) excluded by independent revocation history.");
+    }
     // Restore is an offline operation. Check every record before writing the first.
     let keys_dir = ctx.keys_dir();
     let mut pending = Vec::new();
