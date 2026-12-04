@@ -14,6 +14,7 @@ name = "citadel_envelope"
 path = "src/lib.rs"
 
 [dependencies]
+citadel-mlkem-native = { path = "../citadel-mlkem-native", optional = true }
 # ML-KEM-768 (FIPS 203) — selected RustCrypto release provider.
 # Exact pin with zeroization and system randomness; deterministic access is
 # exposed only through the KAT feature for final-standard vectors.
@@ -95,6 +96,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [features]
+mlkem-native = ["dep:citadel-mlkem-native"]
 default = []
 # Deterministic mode for Known Answer Tests - NEVER use in production
 kat = ["ml-kem/hazmat"]

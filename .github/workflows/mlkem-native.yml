@@ -1,0 +1,25 @@
+name: ML-KEM provider interoperability
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+jobs:
+  provider-interop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build baseline
+        run: |
+          cargo build --locked -p citadel-api -p citadel-cli
+          mkdir baseline
+          cp target/debug/{citadel-api,citadel} baseline/
+      - name: Exercise candidate
+        run: |
+          cargo test --locked -p citadel-envelope --features mlkem-native --lib
+          cargo build --locked -p citadel-api -p citadel-cli --features citadel-api/mlkem-native,citadel-cli/mlkem-native
+          python3 scripts/security/provider_interop.py baseline/{citadel-api,citadel} target/debug/{citadel-api,citadel}

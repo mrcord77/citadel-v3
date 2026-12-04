@@ -18,6 +18,7 @@ name = "hash-apikey"
 path = "src/hash_apikey.rs"
 
 [features]
+mlkem-native = ["citadel-envelope/mlkem-native"]
 default = []
 # Enable Redis-backed distributed replay store.
 # Must match the feature enabled in citadel-keystore.

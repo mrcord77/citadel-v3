@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["citadel-mlkem-native"]
 members = [
     "citadel-core",
     "citadel-envelope",

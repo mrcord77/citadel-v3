@@ -12,6 +12,7 @@ name = "citadel"
 path = "src/main.rs"
 
 [features]
+mlkem-native = ["citadel-envelope/mlkem-native"]
 default = []
 # Enable Redis-backed distributed replay store (for citadel doctor diagnostics).
 redis-backend = ["citadel-keystore/redis-backend"]
