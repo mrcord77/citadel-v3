@@ -25,11 +25,7 @@ use alloc::vec::Vec;
 
 #[cfg(feature = "kat")]
 use ml_kem::Seed;
-#[cfg(any(
-    not(feature = "mlkem-native"),
-    feature = "kat",
-    feature = "timing-diagnostics"
-))]
+#[cfg(any(not(feature = "mlkem-native"), feature = "timing-diagnostics"))]
 use ml_kem::{kem::Decapsulate, ml_kem_768::Ciphertext as MlKemCiphertext};
 use ml_kem::{
     kem::KeyExport,
@@ -282,6 +278,7 @@ impl HybridX25519MlKem768Provider {
     /// Deterministic FIPS 203 key generation for checked-in vectors only.
     #[doc(hidden)]
     #[allow(deprecated)]
+    #[cfg(not(feature = "mlkem-native"))]
     pub fn kat_mlkem_keygen(d: [u8; 32], z: [u8; 32]) -> ([u8; 1184], [u8; 2400]) {
         let mut seed_bytes = [0u8; 64];
         seed_bytes[..32].copy_from_slice(&d);
@@ -297,6 +294,7 @@ impl HybridX25519MlKem768Provider {
 
     /// Deterministic FIPS 203 encapsulation for checked-in vectors only.
     #[doc(hidden)]
+    #[cfg(not(feature = "mlkem-native"))]
     pub fn kat_mlkem_encapsulate(
         ek: &[u8; 1184],
         m: [u8; 32],
@@ -313,6 +311,7 @@ impl HybridX25519MlKem768Provider {
     /// FIPS 203 decapsulation for checked-in vectors, including implicit rejection.
     #[doc(hidden)]
     #[allow(deprecated)]
+    #[cfg(not(feature = "mlkem-native"))]
     pub fn kat_mlkem_decapsulate(
         dk: &[u8; 2400],
         ct: &[u8; 1088],
@@ -323,6 +322,37 @@ impl HybridX25519MlKem768Provider {
         let mut out = [0u8; 32];
         out.copy_from_slice(ss.as_ref());
         Ok(out)
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "mlkem-native")]
+    pub fn kat_mlkem_keygen(d: [u8; 32], z: [u8; 32]) -> ([u8; 1184], [u8; 2400]) {
+        let mut seed = [0; 64];
+        seed[..32].copy_from_slice(&d);
+        seed[32..].copy_from_slice(&z);
+        let (pk, sk) =
+            citadel_mlkem_native::mlkem768::keypair(&seed).expect("vector key generation");
+        (pk, *sk)
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "mlkem-native")]
+    pub fn kat_mlkem_encapsulate(
+        ek: &[u8; 1184],
+        m: [u8; 32],
+    ) -> Result<([u8; 1088], [u8; 32]), EncodingError> {
+        citadel_mlkem_native::mlkem768::kat_encapsulate(ek, &m).map_err(|_| EncodingError)
+    }
+
+    #[doc(hidden)]
+    #[cfg(feature = "mlkem-native")]
+    pub fn kat_mlkem_decapsulate(
+        dk: &[u8; 2400],
+        ct: &[u8; 1088],
+    ) -> Result<[u8; 32], DecryptionError> {
+        citadel_mlkem_native::mlkem768::decapsulate(dk, ct)
+            .map(|ss| *ss)
+            .map_err(|_| DecryptionError)
     }
 
     /// Deterministic complete hybrid keypair for envelope-v2 vectors only.

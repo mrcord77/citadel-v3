@@ -6,7 +6,7 @@ Initialize the pinned source with `git submodule update --init citadel-mlkem-nat
 cargo build --release --locked -p citadel-api -p citadel-cli --features citadel-api/mlkem-native,citadel-cli/mlkem-native
 ```
 
-The API identifies this configuration as `rustcrypto+mlkem-native` in the health response. Both hybrid suites use upstream's portable C key generation, encapsulation and decapsulation. The build compiles the bundled FIPS 202 implementation twice, once for each parameter set. The C functions receive fixed-size buffers through the private Rust binding. Rust obtains the random seeds from the OS. RustCrypto still handles classical operations, AEAD and ML-KEM key encoding and validation. The deterministic vector helpers and diagnostic entry points have their own implementation paths.
+The API identifies this configuration as `rustcrypto+mlkem-native` in the health response. Both hybrid suites use upstream's portable C key generation, encapsulation and decapsulation. The build compiles the bundled FIPS 202 implementation twice, once for each parameter set. The C functions receive fixed-size buffers through the private Rust binding. Rust obtains the random seeds from the OS. RustCrypto still handles classical operations, AEAD and ML-KEM key encoding and validation. The ML-KEM-768 conformance tests call the selected provider for all 60 ACVP vectors. The deterministic hybrid fixture generators and diagnostic entry points have their own implementation paths.
 
 The interoperability workflow creates encrypted records and wrapped keys with each binary, rotates keys, restores the writer's backup with the reader's CLI, checks the recovered plaintext and rejects corrupted records. It checks the suite byte in both record and key material.
 

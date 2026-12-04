@@ -56,6 +56,29 @@ macro_rules! parameter_set {
                 Ok((ct, ss))
             }
 
+            /// Deterministic encapsulation for public conformance vectors.
+            #[cfg(feature = "kat")]
+            pub fn kat_encapsulate(
+                pk: &[u8; $pk],
+                coins: &[u8; 32],
+            ) -> Result<([u8; $ct], [u8; 32]), ProviderError> {
+                let mut ct = [0; $ct];
+                let mut ss = [0; 32];
+                // SAFETY: the vector inputs and outputs have the same fixed sizes as encapsulate.
+                let rc = unsafe {
+                    enc_derand(
+                        ct.as_mut_ptr(),
+                        ss.as_mut_ptr(),
+                        pk.as_ptr(),
+                        coins.as_ptr(),
+                    )
+                };
+                if rc != 0 {
+                    return Err(ProviderError);
+                }
+                Ok((ct, ss))
+            }
+
             pub fn decapsulate(
                 sk: &[u8; $sk],
                 ct: &[u8; $ct],
