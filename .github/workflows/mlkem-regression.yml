@@ -1,0 +1,42 @@
+name: ML-KEM release regression
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/mlkem-regression.yml'
+      - 'scripts/security/check_mlkem_memcheck.sh'
+      - 'scripts/security/compare_decap_workload.py'
+      - 'gauntlet/tier8_ct/ctgrind_harness/**'
+      - 'citadel-envelope/**'
+      - 'Cargo.lock'
+      - 'TIMING.md'
+
+permissions:
+  contents: read
+
+jobs:
+  memcheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Memcheck
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+      - name: Check optimized ML-KEM path
+        shell: bash
+        run: bash scripts/security/check_mlkem_memcheck.sh
+
+      - name: Compare public decapsulation workload
+        if: github.event_name == 'pull_request'
+        env:
+          BASELINE: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/security/compare_decap_workload.py "$BASELINE" "$CANDIDATE" workload-results
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'pull_request'
+        with:
+          name: decapsulation-workload
+          path: workload-results/
