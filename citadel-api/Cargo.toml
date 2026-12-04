@@ -2,7 +2,7 @@
 name = "citadel-api"
 version = "0.2.0"
 edition = "2021"
-rust-version = "1.74"
+rust-version = "1.89"
 description = "REST API layer for the Citadel post-quantum encryption ecosystem"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/mrcord77/citadel-v3"

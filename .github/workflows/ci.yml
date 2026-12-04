@@ -124,6 +124,9 @@ jobs:
           echo "CITADEL_URL=http://localhost:8443" >> $GITHUB_ENV
 
       # Persistence test manages its own server
+      - name: Verify credential revocation across API processes
+        run: python3 scripts/security/replica_revocation.py target/release/citadel-api
+
       - name: Persistence / restart test
         run: |
           export CITADEL_WORKSPACE_DIR="$(pwd)"
