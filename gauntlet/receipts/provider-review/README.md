@@ -4,6 +4,15 @@ The primary frozen API comparison is in PR #18. These follow-ups are diagnostic
 runs from the same WSL2 host. They do not supersede the primary trial. The
 draft provider is held and the separate private-byte observation is open.
 
+The [repeat Redis trial](redis-confirmation/summary.json) used the corrected
+harness at `32a4030`, the same servers as PR #19 and a new order seed.
+All 6,144 measured decryptions returned the original bytes. After replacement
+of Redis and restart of the API, the previously read record remained blocked
+and the unread control decrypted correctly. At concurrency 8 both bounds met
+the budget (1.012 upper p95 ratio and 0.985 lower throughput ratio). At 32,
+the bounds were 1.355 and 0.591. The repeat therefore also missed the two-load
+qualification gate. Both Redis trials are retained.
+
 - **A/A at concurrency 32.** Both executable hashes are identical. The median
   throughput ratio was 1.002, but its lower bound was 0.871. The p95 upper
   bound was 1.181. This setup can fail to qualify identical software.
