@@ -1,0 +1,18 @@
+Backup created: "/tmp/tmpn8dr9l0x/keys.backup" (68806 bytes, 6 keys)
+  Restored: DataEncrypting (02046908d554ccd0114bfd3acb0f2186)
+  Restored: KeyEncrypting (e558389431183b842a7de6c2a43e0e26)
+  Restored: DataEncrypting (e2d26f0c2f6eba092f5429e2d39ca8bc)
+  Restored: KeyEncrypting (34278bd01879a102b4cb82aaf7c865de)
+  Restored: Domain (f7a6a3b1d6b58dc960f307b0f3f71cf9)
+  Restored: Root (2aff37e8f6f70ba45ca4bf971daeacf4)
+Restore complete: 6/6 restored, 0 skipped (conflict), 0 error(s).
+Backup created: "/tmp/tmpps8wzh3q/keys.backup" (68802 bytes, 6 keys)
+  Restored: DataEncrypting (07cd08fc75786cdcd512d7cf57525963)
+  Restored: KeyEncrypting (e1badb1b992c20e5012c3f9dd7001845)
+  Restored: DataEncrypting (a9afbbb9fdc9702a837c3dcdc99b723e)
+  Restored: KeyEncrypting (3a79b3ef6e927f756b536ed16b70a5e0)
+  Restored: Domain (ffe4c9ffcc3c9688d29c54caf44ea5dd)
+  Restored: Root (2f53b4593e67ab24528059055b781322)
+Restore complete: 6/6 restored, 0 skipped (conflict), 0 error(s).
+PASS rustcrypto -> rustcrypto+mlkem-native: both suites, rotation, restore and tamper rejection
+PASS rustcrypto+mlkem-native -> rustcrypto: both suites, rotation, restore and tamper rejection

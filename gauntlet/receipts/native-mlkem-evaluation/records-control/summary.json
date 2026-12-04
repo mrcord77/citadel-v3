@@ -1,0 +1,44 @@
+{
+  "8": {
+    "current": {
+      "p50_ms": 12.905805,
+      "p95_ms": 16.965244,
+      "verified_decrypts_s": 571.41836243384,
+      "server_cpu_ms_per_decrypt": 1.4062500000000002
+    },
+    "candidate": {
+      "p50_ms": 13.348792750000001,
+      "p95_ms": 16.957708,
+      "verified_decrypts_s": 564.7705818543021,
+      "server_cpu_ms_per_decrypt": 1.484375
+    },
+    "budget": {
+      "p95_ratio_median": 1.0118690186190884,
+      "p95_ratio_upper": 1.04946646764545,
+      "throughput_ratio_median": 0.9845375905516776,
+      "throughput_ratio_lower": 0.9516169205975306,
+      "verdict": "meets budget"
+    }
+  },
+  "32": {
+    "current": {
+      "p50_ms": 27.172372,
+      "p95_ms": 36.822666,
+      "verified_decrypts_s": 988.3570550548167,
+      "server_cpu_ms_per_decrypt": 1.5625
+    },
+    "candidate": {
+      "p50_ms": 27.06195375,
+      "p95_ms": 37.1628265,
+      "verified_decrypts_s": 984.474749456439,
+      "server_cpu_ms_per_decrypt": 1.6015625
+    },
+    "budget": {
+      "p95_ratio_median": 0.9875922891718729,
+      "p95_ratio_upper": 1.0613946719172276,
+      "throughput_ratio_median": 0.9899559203807491,
+      "throughput_ratio_lower": 0.9805315496851067,
+      "verdict": "meets budget"
+    }
+  }
+}
