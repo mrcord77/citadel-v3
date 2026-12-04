@@ -58,7 +58,7 @@ def compose_redis(env, temp):
         invoke("down", "--volumes")
 
 
-def fixtures(binary, data, env, token, count):
+def fixtures(binary, data, env, token, count, stored=False):
     records = []
     with server(binary, data, env) as port:
         parent = None
@@ -75,11 +75,13 @@ def fixtures(binary, data, env, token, count):
         for i in range(count):
             plain = f"{i:08x}" + "x" * 1014 + "\u03bb"
             assert len(plain.encode()) == 1024
-            status, blob = request(port, "POST", f"/api/keys/{parent}/encrypt", token,
+            route = f"/api/v1/keys/{parent}/records/{i}/encrypt" if stored else f"/api/keys/{parent}/encrypt"
+            status, blob = request(port, "POST", route, token,
                                    {"plaintext": plain, "context": "comparison", "aad": "api"})
             if status != 200 or not blob["ciphertext_hex"]:
                 raise RuntimeError(f"fixture encryption failed: {status}")
-            records.append((plain.encode(), {"blob": blob, "context": "comparison", "aad": "api"}))
+            read_route = f"/api/v1/records/{i}/decrypt" if stored else "/api/decrypt"
+            records.append((read_route, plain.encode(), {"blob": blob, "context": "comparison", "aad": "api"}))
     return records
 
 
@@ -94,8 +96,8 @@ def verify_redis_recovery(binary, source, env, token, records, recreate):
         env["CITADEL_API_KEYS_PATH"] = str(source / "api-keys.json")
 
     def verify_unread(port, record):
-        expected, payload = record
-        status, body = request(port, "POST", "/api/decrypt", token, payload)
+        route, expected, payload = record
+        status, body = request(port, "POST", route, token, payload)
         if status != 200 or body.get("plaintext", "").encode() != expected:
             raise RuntimeError(f"unread recovery control failed: {status}")
 
@@ -103,7 +105,7 @@ def verify_redis_recovery(binary, source, env, token, records, recreate):
         verify_unread(port, records[0])
     env["CITADEL_REDIS_URL"] = recreate()
     with server(binary, source, env) as port:
-        status, body = request(port, "POST", "/api/decrypt", token, records[0][1])
+        status, body = request(port, "POST", records[0][0], token, records[0][2])
         if status not in (400, 403, 409) or "plaintext" in body:
             raise RuntimeError(f"previously read record accepted after restart: {status}")
         verify_unread(port, records[1])
@@ -120,9 +122,9 @@ def measure(binary, source, env, token, records, concurrency, redis=None):
             env = dict(env, CITADEL_API_KEYS_PATH=str(data / "api-keys.json"))
         with server_process(binary, data, env) as (port, proc):
             def decrypt(record):
-                expected, payload = record
+                route, expected, payload = record
                 start = time.perf_counter_ns()
-                status, body = request(port, "POST", "/api/decrypt", token, payload)
+                status, body = request(port, "POST", route, token, payload)
                 elapsed = time.perf_counter_ns() - start
                 if status != 200 or body.get("plaintext", "").encode() != expected:
                     raise RuntimeError(f"decrypt failed status or plaintext verification: {status}")
@@ -135,9 +137,15 @@ def measure(binary, source, env, token, records, concurrency, redis=None):
                 timings = list(pool.map(decrypt, records[16:]))
                 duration = time.perf_counter() - start
                 cpu_used = cpu_seconds(proc.pid) - cpu
-            if redis:
+            if records[-1][0] != "/api/decrypt":
+                decrypt(records[-1])
+                _, _, payload = records[-1]
+                status, body = request(port, "POST", "/api/v1/records/other/decrypt", token, payload)
+                if status == 200 or "plaintext" in body:
+                    raise RuntimeError("record identity binding failed")
+            elif redis:
                 # Outside the timing interval, verify the chosen backend actually recorded the operations.
-                status, body = request(port, "POST", "/api/decrypt", token, records[-1][1])
+                status, body = request(port, "POST", records[-1][0], token, records[-1][2])
                 if status not in (400, 403, 409) or "plaintext" in body:
                     raise RuntimeError(f"duplicate decrypt returned unexpected response: {status}")
                 if int(redis("DBSIZE")) - initial_size != len(records):
@@ -199,7 +207,10 @@ def main():
                         help="start the repository's Redis service in a disposable loopback Compose project")
     parser.add_argument("--check-budget", action="store_true",
                         help="require both frozen concurrency gates to qualify; otherwise exit 2")
+    parser.add_argument("--stored-records", action="store_true", help="measure repeatable application record reads")
     args = parser.parse_args()
+    if args.stored_records and args.compose_redis:
+        parser.error("the Redis replay recovery workload exercises single-use messages")
     if len(set(args.concurrency)) != len(args.concurrency):
         parser.error("concurrency levels must be unique")
     if args.check_budget and (args.pairs != 12 or args.requests != 128 or set(args.concurrency) != {8, 32}
@@ -212,7 +223,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     binaries = {arm: getattr(args, arm).resolve() for arm in ("current", "candidate")}
     metadata = {"binary_sha256": {a: hashlib.sha256(p.read_bytes()).hexdigest() for a, p in binaries.items()},
-                "host": platform.platform(), "cpu_affinity": sorted(os.sched_getaffinity(0)),
+                "workload": "stored-record" if args.stored_records else "single-use-message", "host": platform.platform(), "cpu_affinity": sorted(os.sched_getaffinity(0)),
                 "pairs": args.pairs, "requests_per_batch": args.requests, "concurrency": args.concurrency,
                 "independent_history": bool(args.history_cli), "payload_bytes": 1024, "warmup_requests": 16, "replay_store": "file", "order_seed": args.seed}
     token, master = secrets.token_hex(20), secrets.token_bytes(32)
@@ -240,7 +251,7 @@ def main():
             env.update(CITADEL_REPLAY_STORE="redis", CITADEL_REDIS_URL=url)
             metadata.update(replay_store="redis", redis_image=image, appendonly="yes", appendfsync="always")
         (args.out / "environment.json").write_text(json.dumps(metadata, indent=2))
-        records = fixtures(binaries["current"], source, env, token, args.requests + 16)
+        records = fixtures(binaries["current"], source, env, token, args.requests + 16, args.stored_records)
         r, b = csv.writer(raw), csv.writer(batches)
         r.writerow(["concurrency", "pair", "order", "arm", "request", "latency_ms"])
         b.writerow(["concurrency", "pair", "order", "arm", "p50_ms", "p95_ms", "verified_decrypts_s", "server_cpu_ms_per_decrypt"])

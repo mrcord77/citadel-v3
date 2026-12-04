@@ -362,3 +362,11 @@ A global administrator can send `PUT /api/v1/revocations/keys/{id}` for a lowerc
 For a bearer credential use `PUT /api/v1/revocations/credentials/{id}`. This requires an explicitly configured credential store via `CITADEL_API_KEYS_PATH`. A completed response means the credential store records the credential as inactive. Protect that file separately from data backups. Keep both the revocation journal and its checkpoint outside the restored data tree and retain the latest checkpoint independently. Restoring every authority to an older point in time can undo a denial.
 
 Stop all API and CLI writers before upgrading an existing authority. The first API startup verifies the legacy checkpoint against the journal and upgrades its format. Older binaries cannot read the upgraded checkpoint. Start the new API with both authorities online. During a subsequent journal outage ordinary data operations fail closed.
+
+### Migrating stored records
+
+Create and activate a destination `DataEncrypting` key in the source domain. Set `record_suite` to `p384-mlkem1024` or `x25519-mlkem768` on key creation. Existing keys default to the latter. The destination retains its suite across rotation.
+
+Send the current envelope, its original AAD and context, and the `destination_key_id` to `POST /api/v1/records/{record_id}/migrate` using a credential with both record scopes in that domain. The API returns a replacement envelope. Commit it only if the application row still has the revision that supplied the source envelope. The SQLite example in `examples/migrate_records_sqlite.py` implements this conditional update and can resume after interruption. Switch new writes to the destination, rerun conflicts, verify destination reads, and account for backups that still contain source envelopes before retiring the source.
+
+Both managed suites use ML-KEM. This migration changes the record encryption key and suite. Parent wrapping still uses A3. Migration to an independent post-quantum algorithm family requires a separately implemented and reviewed suite and a plan for the wrapping hierarchy.

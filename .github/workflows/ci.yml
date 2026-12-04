@@ -39,6 +39,9 @@ jobs:
           python3 scripts/security/compare_api_decrypt.py target/debug/citadel-api target/debug/citadel-api
           "$RUNNER_TEMP/api-workload" --pairs 2 --requests 8 --concurrency 1 4 --history-cli target/debug/citadel
 
+      - name: Migrate records across suites and recover an amended record
+        run: python3 scripts/security/record_migration.py target/debug/citadel-api target/debug/citadel
+
       - name: Verify durable acceptance during journal outage
         run: python3 scripts/security/retained_requests.py target/debug/citadel-api target/debug/citadel
       - name: Exercise independent revocation recovery
