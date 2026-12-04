@@ -1,0 +1,145 @@
+"""Linux loopback comparison of two release API binaries on identical unread records."""
+import argparse
+import concurrent.futures
+import csv
+import contextlib
+import hashlib
+import hmac
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import random
+import secrets
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+
+from replica_revocation import request, server, server_process
+
+
+def fixtures(binary, data, env, token, count):
+    records = []
+    with server(binary, data, env) as port:
+        parent = None
+        for kind in ("Root", "Domain", "KeyEncrypting", "DataEncrypting"):
+            spec = {"name": kind, "key_type": kind}
+            if parent:
+                spec["parent_id"] = parent
+            status, body = request(port, "POST", "/api/keys", token, spec)
+            if status != 201:
+                raise RuntimeError(f"create {kind}: {status}")
+            parent = body["key_id"]
+            if request(port, "POST", f"/api/keys/{parent}/activate", token, {})[0] != 200:
+                raise RuntimeError(f"activate {kind} failed")
+        for i in range(count):
+            plain = f"{i:08x}" + "x" * 1014 + "\u03bb"
+            assert len(plain.encode()) == 1024
+            status, blob = request(port, "POST", f"/api/keys/{parent}/encrypt", token,
+                                   {"plaintext": plain, "context": "comparison", "aad": "api"})
+            if status != 200 or not blob["ciphertext_hex"]:
+                raise RuntimeError(f"fixture encryption failed: {status}")
+            records.append((plain.encode(), {"blob": blob, "context": "comparison", "aad": "api"}))
+    return records
+
+
+def cpu_seconds(pid):
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def measure(binary, source, env, token, records, concurrency):
+    with tempfile.TemporaryDirectory(dir=source.parent) as temp:
+        data = Path(temp) / "data"
+        shutil.copytree(source, data)
+        if "CITADEL_REVOCATION_DIR" in env:
+            env = dict(env, CITADEL_API_KEYS_PATH=str(data / "api-keys.json"))
+        with server_process(binary, data, env) as (port, proc):
+            def decrypt(record):
+                expected, payload = record
+                start = time.perf_counter_ns()
+                status, body = request(port, "POST", "/api/decrypt", token, payload)
+                elapsed = time.perf_counter_ns() - start
+                if status != 200 or body.get("plaintext", "").encode() != expected:
+                    raise RuntimeError(f"decrypt failed status or plaintext verification: {status}")
+                return elapsed / 1e6
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+                list(pool.map(decrypt, records[:16]))
+                cpu = cpu_seconds(proc.pid)
+                start = time.perf_counter()
+                timings = list(pool.map(decrypt, records[16:]))
+                duration = time.perf_counter() - start
+                cpu_used = cpu_seconds(proc.pid) - cpu
+    ordered = sorted(timings)
+    return timings, (statistics.median(ordered), ordered[math.ceil(.95 * len(ordered)) - 1],
+                     len(ordered) / duration, 1000 * cpu_used / len(ordered))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("current", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--concurrency", type=int, nargs="+", default=[1, 8])
+    parser.add_argument("--pairs", type=int, default=6)
+    parser.add_argument("--requests", type=int, default=128)
+    parser.add_argument("--history-cli", type=Path, help="initialize retained history and use file-backed shared credentials")
+    parser.add_argument("--data-parent", type=Path, help="existing temporary data and file-replay storage parent")
+    parser.add_argument("--journal-parent", type=Path)
+    parser.add_argument("--checkpoint-parent", type=Path)
+    parser.add_argument("--seed", type=int, default=20261203)
+    args = parser.parse_args()
+    if (args.journal_parent or args.checkpoint_parent) and not args.history_cli:
+        parser.error("history parents require --history-cli")
+    if min(args.concurrency) < 1 or args.pairs < 2 or args.requests < max(args.concurrency):
+        parser.error("require positive concurrency, at least two pairs and enough requests")
+    args.out.mkdir(parents=True, exist_ok=False)
+    binaries = {arm: getattr(args, arm).resolve() for arm in ("current", "candidate")}
+    metadata = {"binary_sha256": {a: hashlib.sha256(p.read_bytes()).hexdigest() for a, p in binaries.items()},
+                "host": platform.platform(), "cpu_affinity": sorted(os.sched_getaffinity(0)),
+                "pairs": args.pairs, "requests_per_batch": args.requests, "concurrency": args.concurrency,
+                "independent_history": bool(args.history_cli), "payload_bytes": 1024, "warmup_requests": 16, "replay_store": "file", "order_seed": args.seed}
+    token, master = secrets.token_hex(20), secrets.token_bytes(32)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
+    env.update(CITADEL_MASTER_KEY=master.hex(), CITADEL_API_KEY_HASH=hmac.new(master, token.encode(), hashlib.sha256).hexdigest(),
+               CITADEL_ENV="production", CITADEL_REPLAY_STORE="file",
+               CITADEL_RATE_LIMIT_RPS="10000", CITADEL_RATE_LIMIT_BURST="20000")
+    rng = random.Random(metadata["order_seed"])
+    with contextlib.ExitStack() as stack, tempfile.TemporaryDirectory(dir=args.data_parent) as temp, (args.out / "requests.csv").open("w", newline="") as raw, (args.out / "batches.csv").open("w", newline="") as batches:
+        source = Path(temp) / "fixture"
+        mounts = {"data": Path(temp)}
+        if args.history_cli:
+            for role, variable, parent in (("journal", "CITADEL_REVOCATION_DIR", args.journal_parent),
+                                           ("checkpoint", "CITADEL_CHECKPOINT_DIR", args.checkpoint_parent)):
+                directory = stack.enter_context(tempfile.TemporaryDirectory(dir=parent))
+                env[variable] = directory
+                mounts[role] = Path(directory)
+            subprocess.run([args.history_cli.resolve(), "backup", "init-revocations"],
+                           env=dict(env, CITADEL_DATA_DIR=str(source)), check=True)
+        metadata["filesystems"] = {role: subprocess.check_output(
+            ["stat", "-f", "-c", "%T", path], text=True).strip() for role, path in mounts.items()}
+        (args.out / "environment.json").write_text(json.dumps(metadata, indent=2))
+        records = fixtures(binaries["current"], source, env, token, args.requests + 16)
+        r, b = csv.writer(raw), csv.writer(batches)
+        r.writerow(["concurrency", "pair", "order", "arm", "request", "latency_ms"])
+        b.writerow(["concurrency", "pair", "order", "arm", "p50_ms", "p95_ms", "verified_decrypts_s", "server_cpu_ms_per_decrypt"])
+        for concurrency in args.concurrency:
+            orders = list(range(args.pairs))
+            rng.shuffle(orders)
+            for pair, order in enumerate(orders):
+                arms = ["current", "candidate"] if order % 2 == 0 else ["candidate", "current"]
+                for index, arm in enumerate(arms):
+                    times, metrics = measure(binaries[arm], source, env, token, records, concurrency)
+                    r.writerows((concurrency, pair, index, arm, i, t) for i, t in enumerate(times))
+                    b.writerow((concurrency, pair, index, arm, *metrics))
+                    raw.flush()
+                    batches.flush()
+    print(f"Verified {len(args.concurrency) * args.pairs * 2 * args.requests} measured plaintext responses")
+
+
+if __name__ == "__main__":
+    main()
