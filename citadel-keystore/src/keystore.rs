@@ -83,6 +83,37 @@ const HIERARCHY_WRAP_AAD: &[u8] = b"citadel-kek-hierarchy-v2";
 // Encrypted blob (output of convenience encrypt)
 // ---------------------------------------------------------------------------
 
+/// Selects the authenticated use of an application ciphertext.
+#[derive(Clone, Copy)]
+pub enum CiphertextPurpose<'a> {
+    ReplayProtected,
+    StoredRecordV1(&'a str),
+}
+
+impl CiphertextPurpose<'_> {
+    fn bound_aad(self, domain: &KeyId, key: &KeyId, version: u32, aad: &Aad) -> Aad {
+        let mut bytes = Vec::new();
+        match self {
+            Self::ReplayProtected => {
+                bytes.extend_from_slice(domain.as_str().as_bytes());
+                bytes.push(b':');
+            }
+            Self::StoredRecordV1(record) => {
+                // Legacy AAD starts with a UTF-8 domain. No legacy caller can
+                // construct this prefix, even with arbitrary application AAD.
+                bytes.extend_from_slice(b"\xffcitadel-stored-record-v1");
+                for field in [domain.as_str(), key.as_str(), record] {
+                    bytes.extend_from_slice(&(field.len() as u64).to_be_bytes());
+                    bytes.extend_from_slice(field.as_bytes());
+                }
+                bytes.extend_from_slice(&version.to_be_bytes());
+            }
+        }
+        bytes.extend_from_slice(aad.as_bytes());
+        Aad::raw(&bytes)
+    }
+}
+
 /// A ciphertext with metadata about which key encrypted it.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct EncryptedBlob {
@@ -101,6 +132,8 @@ pub struct EncryptedBlob {
 // ---------------------------------------------------------------------------
 
 pub struct Keystore {
+    // Bound memory while serializing read-modify-write operations for the same key.
+    mutation_locks: [tokio::sync::Mutex<()>; 64],
     storage: Arc<dyn StorageBackend>,
     audit: Arc<dyn AuditSinkSync>,
     policies: HashMap<String, KeyPolicy>,
@@ -135,10 +168,19 @@ pub struct Keystore {
 pub const AUTHORITY_SCOPE: &str = "crypto-role-key-state-replay-execution";
 
 impl Keystore {
+    async fn lock_mutation(&self, key: &KeyId) -> tokio::sync::MutexGuard<'_, ()> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        key.hash(&mut hash);
+        let index = hash.finish() as usize % self.mutation_locks.len();
+        self.mutation_locks[index].lock().await
+    }
+
     /// Create a new keystore with in-memory replay store (default).
     pub fn new(storage: Arc<dyn StorageBackend>, audit: Arc<dyn AuditSinkSync>) -> Self {
         let master_key = Self::load_master_key_from_env();
         let ks = Self {
+            mutation_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             storage,
             audit: audit.clone(),
             policies: HashMap::new(),
@@ -167,6 +209,7 @@ impl Keystore {
         let mut mk = Zeroizing::new([0u8; 32]);
         mk.copy_from_slice(&master_key);
         let ks = Self {
+            mutation_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             storage,
             audit: audit.clone(),
             policies: HashMap::new(),
@@ -213,6 +256,7 @@ impl Keystore {
     ) -> Self {
         let master_key = Self::load_master_key_from_env();
         Self {
+            mutation_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             storage,
             audit: audit.clone(),
             policies: HashMap::new(),
@@ -1036,6 +1080,7 @@ impl Keystore {
     // -----------------------------------------------------------------------
 
     pub async fn activate(&self, id: &KeyId) -> Result<(), LifecycleError> {
+        let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(LifecycleError)?;
         self.transition(&mut meta, KeyState::Active)?;
         meta.activated_at = Some(Timestamp::now());
@@ -1050,6 +1095,7 @@ impl Keystore {
     }
 
     pub async fn rotate(&self, id: &KeyId) -> Result<KeyId, RotateError> {
+        let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(RotateError)?;
 
         if meta.state != KeyState::Active {
@@ -1140,6 +1186,24 @@ impl Keystore {
         aad: &Aad,
         context: &Context,
     ) -> Result<Vec<u8>, DecryptError> {
+        self.decrypt_authorized_for(
+            authz,
+            blob,
+            aad,
+            context,
+            CiphertextPurpose::ReplayProtected,
+        )
+        .await
+    }
+
+    pub async fn decrypt_authorized_for(
+        &self,
+        authz: &citadel_core::AuthorizedContext,
+        blob: &EncryptedBlob,
+        aad: &Aad,
+        context: &Context,
+        purpose: CiphertextPurpose<'_>,
+    ) -> Result<Vec<u8>, DecryptError> {
         // P378: Validate capability issuance at keystore boundary.
         self.validate_authz(authz).await.map_err(DecryptError)?;
         // Cross-check: the context must authorize THIS specific key for decrypt.
@@ -1150,7 +1214,7 @@ impl Keystore {
         self.enforce_authorized_domain(authz.domain(), &KeyId::new(&blob.key_id))
             .await
             .map_err(DecryptError)?;
-        self.decrypt(blob, aad, context).await
+        self.decrypt_for(blob, aad, context, purpose).await
     }
 
     pub async fn rewrap(
@@ -1158,6 +1222,7 @@ impl Keystore {
         id: &KeyId,
         new_parent_id: Option<&KeyId>,
     ) -> Result<(), RewrapError> {
+        let _guard = self.lock_mutation(id).await;
         let mut meta = self
             .get(id)
             .await
@@ -1231,6 +1296,7 @@ impl Keystore {
         id: &KeyId,
         reason: impl Into<String>,
     ) -> Result<(), LifecycleError> {
+        let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(LifecycleError)?;
         let reason = reason.into();
 
@@ -1292,7 +1358,16 @@ impl Keystore {
                 .list_by_parent(&parent_id)
                 .map_err(CascadeError)?;
 
-            for mut child in children {
+            for entry in children {
+                let _guard = self.lock_mutation(&entry.id).await;
+                let mut child = match self.get(&entry.id).await {
+                    Ok(child) if child.parent_id.as_ref() == Some(&parent_id) => child,
+                    Ok(_) => continue,
+                    Err(error) => {
+                        errors.push((entry.id, error.to_string()));
+                        continue;
+                    }
+                };
                 // Skip already-terminal states.
                 if matches!(
                     child.state,
@@ -1336,6 +1411,7 @@ impl Keystore {
     }
 
     pub async fn expire(&self, id: &KeyId) -> Result<ExpirationSource, ExpireError> {
+        let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(ExpireError)?;
         let decision = self.check_expiration(&meta);
 
@@ -1361,6 +1437,7 @@ impl Keystore {
     }
 
     pub async fn destroy(&self, id: &KeyId) -> Result<(), LifecycleError> {
+        let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(LifecycleError)?;
 
         if !meta.state.can_transition_to(KeyState::Destroyed) {
@@ -1569,6 +1646,7 @@ impl Keystore {
     // Convenience encrypt/decrypt (uses envelope)
     // -----------------------------------------------------------------------
 
+    #[cfg(test)]
     pub(crate) async fn encrypt(
         &self,
         key_id: &KeyId,
@@ -1576,6 +1654,25 @@ impl Keystore {
         aad: &Aad,
         context: &Context,
     ) -> Result<EncryptedBlob, EncryptError> {
+        self.encrypt_for(
+            key_id,
+            plaintext,
+            aad,
+            context,
+            CiphertextPurpose::ReplayProtected,
+        )
+        .await
+    }
+
+    async fn encrypt_for(
+        &self,
+        key_id: &KeyId,
+        plaintext: &[u8],
+        aad: &Aad,
+        context: &Context,
+        purpose: CiphertextPurpose<'_>,
+    ) -> Result<EncryptedBlob, EncryptError> {
+        let _guard = self.lock_mutation(key_id).await;
         let mut meta = self
             .get(key_id)
             .await
@@ -1679,11 +1776,7 @@ impl Keystore {
             .await
             .map_err(|e| EncryptError(format!("domain resolution failed: {}", e)))?;
 
-        let mut domain_bound_aad = Vec::new();
-        domain_bound_aad.extend_from_slice(domain_id.to_string().as_bytes());
-        domain_bound_aad.push(b':'); // Separator
-        domain_bound_aad.extend_from_slice(aad.as_bytes());
-        let bound_aad = Aad::raw(&domain_bound_aad);
+        let bound_aad = purpose.bound_aad(&domain_id, key_id, version.version, aad);
 
         let ciphertext = self
             .envelope
@@ -1783,6 +1876,24 @@ impl Keystore {
         aad: &Aad,
         context: &Context,
     ) -> Result<EncryptedBlob, EncryptError> {
+        self.encrypt_authorized_for(
+            authz,
+            plaintext,
+            aad,
+            context,
+            CiphertextPurpose::ReplayProtected,
+        )
+        .await
+    }
+
+    pub async fn encrypt_authorized_for(
+        &self,
+        authz: &citadel_core::AuthorizedContext,
+        plaintext: &[u8],
+        aad: &Aad,
+        context: &Context,
+        purpose: CiphertextPurpose<'_>,
+    ) -> Result<EncryptedBlob, EncryptError> {
         // P378: Validate capability issuance at keystore boundary.
         self.validate_authz(authz).await.map_err(EncryptError)?;
         let key_id = KeyId::new(authz.key_id());
@@ -1794,14 +1905,27 @@ impl Keystore {
         self.enforce_authorized_domain(authz.domain(), &key_id)
             .await
             .map_err(EncryptError)?;
-        self.encrypt(&key_id, plaintext, aad, context).await
+        self.encrypt_for(&key_id, plaintext, aad, context, purpose)
+            .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn decrypt(
         &self,
         blob: &EncryptedBlob,
         aad: &Aad,
         context: &Context,
+    ) -> Result<Vec<u8>, DecryptError> {
+        self.decrypt_for(blob, aad, context, CiphertextPurpose::ReplayProtected)
+            .await
+    }
+
+    async fn decrypt_for(
+        &self,
+        blob: &EncryptedBlob,
+        aad: &Aad,
+        context: &Context,
+        purpose: CiphertextPurpose<'_>,
     ) -> Result<Vec<u8>, DecryptError> {
         let key_id = KeyId::new(&blob.key_id);
 
@@ -1872,6 +1996,12 @@ impl Keystore {
             DecryptError("operation failed".into())
         })?;
 
+        if matches!(purpose, CiphertextPurpose::StoredRecordV1(_))
+            && !ciphertext.starts_with(citadel_envelope::ENVELOPE_V2_MAGIC)
+        {
+            return Err(DecryptError("operation failed".into()));
+        }
+
         // Replay protection — atomic claim before decrypt, release only on failure.
         // P319: ReplayStore::claim() is atomic (check-and-insert in one lock).
         //   claim() returns Ok(true)=slot claimed, Ok(false)=replay detected, Err=fail-closed.
@@ -1918,7 +2048,8 @@ impl Keystore {
         // P319: Atomic claim — check-and-insert in one locked operation.
         // claim() returns Ok(false) if slot already taken (replay), Ok(true) if claimed.
         // We hold the replay key as a local to pass to release() on decrypt failure.
-        {
+        let replay_protected = matches!(purpose, CiphertextPurpose::ReplayProtected);
+        if replay_protected {
             let cache = self.replay_cache.lock().unwrap();
             match cache.claim(&cache_key, Duration::from_secs(86400)) {
                 Ok(true) => {
@@ -1962,56 +2093,44 @@ impl Keystore {
             }
         }
 
+        let release_claim = || {
+            if replay_protected {
+                if let Ok(cache) = self.replay_cache.lock() {
+                    if let Err(e) = cache.release(&cache_key) {
+                        tracing::warn!(err = %e, key_id = %key_id, "failed to release replay claim");
+                    }
+                }
+            }
+        };
+
         // Unwrap the secret key (recursive through KEK hierarchy if needed).
         let sk_bytes = self
             .unwrap_key_version(&key_id, &key_version, 0)
             .await
             .map_err(|e| {
                 // P016: Release replay claim on unwrap failure (after claim succeeded)
-                if let Ok(cache) = self.replay_cache.lock() {
-                    if let Err(release_err) = cache.release(&cache_key) {
-                        tracing::warn!(
-                            err = %release_err,
-                            key_id = %key_id,
-                            "replay store release() failed after key unwrap error"
-                        );
-                    }
-                }
+                release_claim();
                 tracing::warn!(key_id = %key_id, error = %e, "decrypt: key unwrap failed");
                 DecryptError("operation failed".into())
             })?;
 
         let sk = SecretKey::from_bytes(&sk_bytes).map_err(|e| {
             // P016: Release replay claim on secret key parse failure (after claim succeeded)
-            if let Ok(cache) = self.replay_cache.lock() {
-                if let Err(release_err) = cache.release(&cache_key) {
-                    tracing::warn!(
-                        err = %release_err,
-                        key_id = %key_id,
-                        "replay store release() failed after secret key parse error"
-                    );
-                }
-            }
+            release_claim();
             tracing::warn!(key_id = %key_id, error = ?e, "decrypt: secret key parse failed");
             DecryptError("operation failed".into())
         })?;
 
         // P225: Reconstruct domain-bound AAD (must match encrypt)
-        let mut domain_bound_aad = Vec::new();
-        domain_bound_aad.extend_from_slice(domain_id.to_string().as_bytes());
-        domain_bound_aad.push(b':'); // Separator
-        domain_bound_aad.extend_from_slice(aad.as_bytes());
-        let bound_aad = Aad::raw(&domain_bound_aad);
+        let bound_aad = purpose.bound_aad(&domain_id, &key_id, blob.key_version, aad);
 
         let plaintext = self
             .envelope
             .open(&sk, &ciphertext, &bound_aad, context)
             .map_err(|_| {
                 self.record_threat_event(
-                    ThreatEvent::new(ThreatEventKind::DecryptionFailure, 3.0).with_detail(format!(
-                        "key={}, version={}",
-                        blob.key_id, blob.key_version
-                    )),
+                    ThreatEvent::new(ThreatEventKind::DecryptionFailure, 3.0)
+                        .with_detail(format!("key={}, version={}", blob.key_id, blob.key_version)),
                 );
                 self.audit.record(AuditEvent::key_event(
                     &key_id,
@@ -2024,11 +2143,7 @@ impl Keystore {
                 // P319: Release the replay slot on decrypt failure — prevents
                 // ciphertext-poisoning attack. A corrupted blob must not block
                 // the legitimate ciphertext from being decrypted.
-                if let Ok(cache) = self.replay_cache.lock() {
-                    if let Err(e) = cache.release(&cache_key) {
-                        tracing::warn!(err = %e, key_id = %key_id, "replay store release() failed on decrypt error");
-                    }
-                }
+                release_claim();
                 // P004: Uniform error message
                 DecryptError("operation failed".into())
             })?;
@@ -2623,5 +2738,31 @@ pub struct VerifyError(pub String);
 impl std::fmt::Display for VerifyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "VerifyError: {}", self.0)
+    }
+}
+
+#[cfg(test)]
+mod record_format_tests {
+    use super::*;
+
+    #[test]
+    fn version_one_record_aad_and_legacy_message_aad_are_stable() {
+        let domain = KeyId::new("d");
+        let key = KeyId::new("k");
+        let aad = Aad::raw(b"ab");
+        let record = CiphertextPurpose::StoredRecordV1("r").bound_aad(&domain, &key, 258, &aad);
+        assert_eq!(
+            hex::encode(record.as_bytes()),
+            concat!(
+                "ff6369746164656c2d73746f7265642d7265636f72642d7631",
+                "000000000000000164",
+                "00000000000000016b",
+                "000000000000000172",
+                "00000102",
+                "6162"
+            )
+        );
+        let message = CiphertextPurpose::ReplayProtected.bound_aad(&domain, &key, 258, &aad);
+        assert_eq!(message.as_bytes(), b"d:ab");
     }
 }

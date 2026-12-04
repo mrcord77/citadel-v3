@@ -118,6 +118,7 @@ mod kdf;
 mod kem;
 mod kem_p384;
 mod wire_v2;
+pub use wire_v2::MAGIC as ENVELOPE_V2_MAGIC;
 
 #[doc(hidden)]
 pub mod wire;

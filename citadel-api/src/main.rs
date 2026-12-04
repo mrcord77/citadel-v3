@@ -35,6 +35,7 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
+use citadel_keystore::keystore::CiphertextPurpose;
 use citadel_keystore::*;
 use citadel_signer::assertion::CitadelAssertion;
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,10 @@ use zeroize::Zeroize;
 enum Scope {
     Read,
     Encrypt,
+    #[serde(rename = "record-read")]
+    RecordRead,
+    #[serde(rename = "record-write")]
+    RecordWrite,
     Manage,
     Admin,
 }
@@ -64,6 +69,8 @@ impl Scope {
     fn from_str(s: &str) -> Option<Self> {
         match s {
             "read" => Some(Scope::Read),
+            "record-read" => Some(Scope::RecordRead),
+            "record-write" => Some(Scope::RecordWrite),
             "encrypt" => Some(Scope::Encrypt),
             "manage" => Some(Scope::Manage),
             "admin" => Some(Scope::Admin),
@@ -74,6 +81,8 @@ impl Scope {
     fn as_str(&self) -> &'static str {
         match self {
             Scope::Read => "read",
+            Scope::RecordRead => "record-read",
+            Scope::RecordWrite => "record-write",
             Scope::Encrypt => "encrypt",
             Scope::Manage => "manage",
             Scope::Admin => "admin",
@@ -97,6 +106,12 @@ fn required_scope(path: &str, method: &str) -> Option<Scope> {
     }
     if path.starts_with("/api/auth/") {
         return Some(Scope::Admin);
+    }
+    if path.starts_with("/api/v1/keys/") && path.ends_with("/encrypt") {
+        return Some(Scope::RecordWrite);
+    }
+    if path.starts_with("/api/v1/records/") && path.ends_with("/decrypt") {
+        return Some(Scope::RecordRead);
     }
     if path.ends_with("/encrypt") || path == "/api/decrypt" {
         return Some(Scope::Encrypt);
@@ -2044,6 +2059,32 @@ async fn encrypt_data(
     Path(id): Path<String>,
     Json(req): Json<EncryptReq>,
 ) -> impl IntoResponse {
+    encrypt_for(state, auth, id, req, CiphertextPurpose::ReplayProtected).await
+}
+
+async fn encrypt_record(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path((id, record_id)): Path<(String, String)>,
+    Json(req): Json<EncryptReq>,
+) -> impl IntoResponse {
+    encrypt_for(
+        state,
+        auth,
+        id,
+        req,
+        CiphertextPurpose::StoredRecordV1(&record_id),
+    )
+    .await
+}
+
+async fn encrypt_for(
+    state: Shared,
+    auth: AuthContext,
+    id: String,
+    req: EncryptReq,
+    purpose: CiphertextPurpose<'_>,
+) -> axum::response::Response {
     let key_id = KeyId::new(&id);
 
     let resolved_domain =
@@ -2080,7 +2121,7 @@ async fn encrypt_data(
     let ctx = citadel_envelope::Context::raw(req.context.as_bytes());
     match state
         .keystore
-        .encrypt_authorized(&authz_ctx, req.plaintext.as_bytes(), &aad, &ctx)
+        .encrypt_authorized_for(&authz_ctx, req.plaintext.as_bytes(), &aad, &ctx, purpose)
         .await
     {
         Ok(blob) => (StatusCode::OK, Json(blob)).into_response(),
@@ -2107,6 +2148,30 @@ async fn decrypt_data(
     Extension(auth): Extension<AuthContext>,
     body: Bytes,
 ) -> impl IntoResponse {
+    decrypt_for(state, auth, body, CiphertextPurpose::ReplayProtected).await
+}
+
+async fn decrypt_record(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path(record_id): Path<String>,
+    body: Bytes,
+) -> impl IntoResponse {
+    decrypt_for(
+        state,
+        auth,
+        body,
+        CiphertextPurpose::StoredRecordV1(&record_id),
+    )
+    .await
+}
+
+async fn decrypt_for(
+    state: Shared,
+    auth: AuthContext,
+    body: Bytes,
+    purpose: CiphertextPurpose<'_>,
+) -> axum::response::Response {
     // Timing-oracle mitigation: every decrypt response — success or failure, any
     // failure reason — takes at least DECRYPT_FLOOR_MS wall-clock time. The dummy
     // burn provides real CPU work on error paths (prevents compiler elision), and
@@ -2121,7 +2186,7 @@ async fn decrypt_data(
     let response_deadline = tokio::time::Instant::now() + DECRYPT_FLOOR;
 
     let response = match serde_json::from_slice::<serde_json::Value>(&body) {
-        Ok(body) => decrypt_data_inner(&state, &auth, body).await,
+        Ok(body) => decrypt_data_inner(&state, &auth, body, purpose).await,
         Err(_) => {
             state.timing_dummy.burn();
             (
@@ -2153,6 +2218,7 @@ async fn decrypt_data_inner(
     state: &Shared,
     auth: &AuthContext,
     body: serde_json::Value,
+    purpose: CiphertextPurpose<'_>,
 ) -> axum::response::Response {
     let req: DecryptReq = match serde_json::from_value(body) {
         Ok(r) => r,
@@ -2206,7 +2272,7 @@ async fn decrypt_data_inner(
     let ctx = citadel_envelope::Context::raw(req.context.as_bytes());
     match state
         .keystore
-        .decrypt_authorized(&dec_authz_ctx, &req.blob, &aad, &ctx)
+        .decrypt_authorized_for(&dec_authz_ctx, &req.blob, &aad, &ctx, purpose)
         .await
     {
         Ok(pt) => {
@@ -2846,7 +2912,7 @@ async fn create_api_key(
             }
             None => {
                 return err(format!(
-                    "invalid scope '{}' - valid: read, encrypt, manage, admin",
+                    "invalid scope '{}' - valid: read, encrypt, record-read, record-write, manage, admin",
                     s
                 ))
                 .into_response()
@@ -3525,6 +3591,11 @@ pub async fn build_app() -> Router {
         .route("/api/keys/:id/destroy", post(destroy_key))
         .route("/api/keys/:id/encrypt", post(encrypt_data))
         .route("/api/decrypt", post(decrypt_data))
+        .route(
+            "/api/v1/keys/:id/records/:record_id/encrypt",
+            post(encrypt_record),
+        )
+        .route("/api/v1/records/:record_id/decrypt", post(decrypt_record))
         .route("/api/keys/:id/sign", post(sign_data))
         .route("/api/verify", post(verify_signature_handler))
         .route("/api/assertions/issue", post(issue_assertion))
