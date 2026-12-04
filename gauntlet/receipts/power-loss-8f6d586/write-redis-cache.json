@@ -1,0 +1,66 @@
+[
+  {
+    "device": "redis",
+    "writes": 5,
+    "flushes": 4,
+    "fua": 0,
+    "durability_errors": 1,
+    "dropped_4k_pages": 0
+  },
+  {
+    "device": "state",
+    "writes": 38,
+    "flushes": 22,
+    "fua": 0,
+    "durability_errors": 0,
+    "dropped_4k_pages": 0
+  },
+  {
+    "device": "keys",
+    "writes": 20,
+    "flushes": 16,
+    "fua": 0,
+    "durability_errors": 0,
+    "dropped_4k_pages": 0
+  },
+  {
+    "device": "journal",
+    "writes": 7,
+    "flushes": 4,
+    "fua": 0,
+    "durability_errors": 0,
+    "dropped_4k_pages": 0
+  },
+  {
+    "device": "redis",
+    "writes": 5,
+    "flushes": 4,
+    "fua": 0,
+    "durability_errors": 0,
+    "dropped_4k_pages": 0
+  },
+  {
+    "device": "journal",
+    "writes": 1,
+    "flushes": 1,
+    "fua": 0,
+    "durability_errors": 0,
+    "dropped_4k_pages": 0
+  },
+  {
+    "device": "keys",
+    "writes": 8,
+    "flushes": 4,
+    "fua": 0,
+    "durability_errors": 0,
+    "dropped_4k_pages": 0
+  },
+  {
+    "device": "state",
+    "writes": 27,
+    "flushes": 16,
+    "fua": 0,
+    "durability_errors": 0,
+    "dropped_4k_pages": 0
+  }
+]

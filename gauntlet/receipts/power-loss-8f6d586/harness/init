@@ -1,0 +1,52 @@
+#!/bin/sh
+/bin/busybox --install -s /bin
+export PATH=/bin:/sbin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs dev /dev
+exec </dev/ttyS0 >/dev/ttyS0 2>&1
+stty -echo
+set -e
+insmod /bin/virtio_blk.ko
+for n in $(seq 1 100); do [ -b /dev/vdd ] && break; sleep 0.1; done
+export DM_DISABLE_UDEV=1
+mkdir -p /dev/mapper
+mapdisk(){
+ size=$(cat /sys/block/$2/size)
+ dmsetup create "$1" --noudevsync --table "0 $size linear /dev/$2 0"
+}
+mapdisk keys vdb 0
+mapdisk journal vdc 1
+mapdisk redis vdd 2
+mount -t ext4 /dev/vda /state
+mkdir -p /state/data/keys /state/checkpoint /r/data
+mount -t ext4 /dev/dm-0 /state/data/keys
+mount -t ext4 /dev/dm-1 /journal
+mount -t ext4 /dev/dm-2 /r/data
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+chroot /r /usr/local/bin/redis-server --bind 127.0.0.1 --port 6379 --dir /data --appendonly yes --appendfsync always --save "" >/tmp/redis.log 2>&1 &
+for n in $(seq 1 100); do chroot /r /usr/local/bin/redis-cli ping 2>/dev/null | grep -q PONG && break; sleep .1; done
+. /config
+export CITADEL_DATA_DIR=/state/data CITADEL_REVOCATION_DIR=/journal CITADEL_CHECKPOINT_DIR=/state/checkpoint CITADEL_ENV=production CITADEL_REPLAY_STORE=redis CITADEL_REDIS_URL=redis://127.0.0.1:6379 CITADEL_RATE_LIMIT_BURST=1000 CITADEL_PORT=8443
+[ -f /state/initialized ] || { cli backup init-revocations && touch /state/initialized; }
+current >/tmp/api.log 2>&1 &
+echo CITADEL_GUEST_READY
+while read -r command; do
+ case "$command" in
+ fault-keys|fault-journal|fault-redis)
+ name=${command#fault-}
+ case "$name" in keys) disk=vdb;; journal) disk=vdc;; redis) disk=vdd;; esac
+ sync
+ dmsetup suspend --noudevsync --nolockfs "$name"
+ dmsetup load "$name" --noudevsync --table "0 $(cat /sys/block/$disk/size) error"
+ dmsetup resume --noudevsync "$name"
+ echo 3 > /proc/sys/vm/drop_caches
+ echo "FAULT_ACTIVE_$name"
+ ;;
+ halt) sync; poweroff -f;;
+ status) tail -c 1200 /tmp/api.log; tail -c 500 /tmp/redis.log;;
+ esac
+done

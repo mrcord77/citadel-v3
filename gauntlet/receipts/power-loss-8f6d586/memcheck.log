@@ -1,0 +1,61 @@
+e779c2e13ea5a08a8f0f8a6e6808003968b25900
+Linux 6.6.114.1-microsoft-standard-WSL2 x86_64 GNU/Linux
+Model name:                              AMD Ryzen 7 9700X 8-Core Processor
+rustc 1.96.1 (31fca3adb 2026-06-26)
+binary: rustc
+commit-hash: 31fca3adb283cc9dfd56b49cdee9a96eb9c96ffd
+commit-date: 2026-06-26
+host: x86_64-unknown-linux-gnu
+release: 1.96.1
+LLVM version: 22.1.2
+valgrind-3.26.0
+514aa51fcca344ec3e0c592d352b4dc603e11aacd04536ee42b906b09f278328  gauntlet/tier8_ct/ctgrind_harness/Cargo.toml
+c1d75b4b27feae10afc6320d1f5c49d2ff44866d8fcbca0ce8a4b45844c71102  gauntlet/tier8_ct/ctgrind_harness/Cargo.lock
+   Compiling ctgrind_harness v0.0.0 (/mnt/f/factory/citadel-v3-review/gauntlet/tier8_ct/ctgrind_harness)
+   Compiling citadel-envelope v0.2.0 (/mnt/f/factory/citadel-v3-review/citadel-envelope)
+    Finished `release` profile [optimized + debuginfo] target(s) in 6.59s
+1e397d8a605716373507d5b115105bca72bcbc28209cea28094f299caa2598cf  /home/andre/.cache/citadel-ct-pr-target/release/ctgrind_harness
+Running control
+==3057== Memcheck, a memory error detector
+==3057== Copyright (C) 2002-2024, and GNU GPL'd, by Julian Seward et al.
+==3057== Using Valgrind-3.26.0 and LibVEX; rerun with -h for copyright info
+==3057== Command: /home/andre/.cache/citadel-ct-pr-target/release/ctgrind_harness --control
+==3057== 
+ctgrind: ML-KEM decapsulation completed (defined-data control)
+==3057== 
+==3057== HEAP SUMMARY:
+==3057==     in use at exit: 544 bytes in 1 blocks
+==3057==   total heap usage: 14 allocs, 13 frees, 3,924 bytes allocated
+==3057== 
+==3057== LEAK SUMMARY:
+==3057==    definitely lost: 0 bytes in 0 blocks
+==3057==    indirectly lost: 0 bytes in 0 blocks
+==3057==      possibly lost: 0 bytes in 0 blocks
+==3057==    still reachable: 544 bytes in 1 blocks
+==3057==         suppressed: 0 bytes in 0 blocks
+==3057== Rerun with --leak-check=full to see details of leaked memory
+==3057== 
+==3057== For lists of detected and suppressed errors, rerun with: -s
+==3057== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)
+Running marked
+==3072== Memcheck, a memory error detector
+==3072== Copyright (C) 2002-2024, and GNU GPL'd, by Julian Seward et al.
+==3072== Using Valgrind-3.26.0 and LibVEX; rerun with -h for copyright info
+==3072== Command: /home/andre/.cache/citadel-ct-pr-target/release/ctgrind_harness
+==3072== 
+ctgrind: ML-KEM decapsulation completed (secret taint enabled)
+==3072== 
+==3072== HEAP SUMMARY:
+==3072==     in use at exit: 544 bytes in 1 blocks
+==3072==   total heap usage: 13 allocs, 12 frees, 3,891 bytes allocated
+==3072== 
+==3072== LEAK SUMMARY:
+==3072==    definitely lost: 0 bytes in 0 blocks
+==3072==    indirectly lost: 0 bytes in 0 blocks
+==3072==      possibly lost: 0 bytes in 0 blocks
+==3072==    still reachable: 544 bytes in 1 blocks
+==3072==         suppressed: 0 bytes in 0 blocks
+==3072== Rerun with --leak-check=full to see details of leaked memory
+==3072== 
+==3072== For lists of detected and suppressed errors, rerun with: -s
+==3072== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)

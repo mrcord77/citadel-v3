@@ -1,0 +1,19 @@
+{
+  "trial": "flush-keys",
+  "cache": "volatile RAM overlay; FLUSH or FUA commits pending writes",
+  "aio": "NBD",
+  "flushes_ignored": false,
+  "filesystem": "ext4",
+  "api_sha256": "cd1876cfe814a19dbfda439d80d36eaf5ec17a8923096e6a7acdd9ab3407426e",
+  "fault_response": 400,
+  "disclosed_plaintext_during_fault": false,
+  "after_recovery_version": 1,
+  "result": "pass",
+  "first_cut_discarded_pages": {
+    "redis": 0,
+    "journal": 0,
+    "keys": 15,
+    "state": 0
+  },
+  "observed_durability_errors": 3
+}

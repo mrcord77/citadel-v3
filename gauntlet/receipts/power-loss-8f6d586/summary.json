@@ -1,0 +1,18 @@
+{
+  "commit": "8f6d586f2ea67e3a76151f67873706ee1049b0cb",
+  "whole_guest_cuts": 6,
+  "verified_record_observations": 75,
+  "direct_io_cuts": 3,
+  "volatile_cache_cuts": 3,
+  "fault_trials": 9,
+  "fault_targets": [
+    "key metadata",
+    "revocation journal",
+    "Redis AOF"
+  ],
+  "memcheck": {
+    "control": 0,
+    "marked": 0,
+    "unit": "reported errors on exercised optimized diagnostic path"
+  }
+}

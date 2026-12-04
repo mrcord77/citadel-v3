@@ -1,0 +1,23 @@
+{
+  "trial": "cut11",
+  "cache": "volatile RAM overlay; FLUSH or FUA commits pending writes",
+  "aio": "NBD",
+  "flushes_ignored": false,
+  "filesystem": "ext4",
+  "api_sha256": "cd1876cfe814a19dbfda439d80d36eaf5ec17a8923096e6a7acdd9ab3407426e",
+  "verified_records": 15,
+  "acknowledged_rotations": 2,
+  "observed_key_version": 3,
+  "active_workload_acks_before_cut": 11,
+  "no_response_requests": 8,
+  "revoked_reader_http": 401,
+  "revoked_key_http": 400,
+  "duplicate_http": 400,
+  "result": "pass",
+  "first_cut_discarded_pages": {
+    "redis": 4,
+    "journal": 6,
+    "state": 0,
+    "keys": 0
+  }
+}
