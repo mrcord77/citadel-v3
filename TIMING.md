@@ -50,46 +50,7 @@ open. The earlier whole-key measurements also mixed public and private material.
 An elapsed-time signal alone does not identify its cause, and a clean ctgrind
 trace cannot establish hardware timing independence.
 
-#### Release evidence and independent review
-
-Run `bash scripts/security/check_mlkem_memcheck.sh` from the repository root on
-x86-64 Linux with Valgrind installed. The ML-KEM release regression workflow
-retains the build revision, lockfile and executable hashes, host and compiler
-information, tool version, and both raw Memcheck summaries in its job log.
-Either run reporting an error fails the check. This gate covers the optimized
-control-flow and memory-address check described above.
-
-To measure aggregate elapsed time directly, run the following from a Linux
-checkout. Supply full baseline and candidate commit IDs and a new output directory.
-
-```sh
-python3 scripts/security/compare_decap_workload.py BASELINE CANDIDATE workload-results
-```
-
-The runner builds both release binaries using the same probe and their own
-locked dependencies. Every batch decapsulates 512 valid hybrid ciphertexts from
-eight public deterministic fixtures. Setup, correctness checks and warmup are
-outside the clock. Each of 40 blocks contains both builds and two additional
-runs of the baseline binary in shuffled order. The CSV retains all observations.
-The summary gives paired percentage differences in median batch time and a
-95% order-statistic interval, which assumes independent blocks. Host contention
-and thermal drift can violate that assumption. A baseline-versus-itself shift
-is a reason to repeat the comparison. Use CPU affinity on an idle machine for
-a lower-noise run. These numbers describe aggregate workload speed; they cannot
-identify dependence on a specific secret byte. CI attaches the CSV, environment,
-binary hashes and summary to the workflow run.
-
-The final-private-byte elapsed-time finding remains open. To close it, record a
-candidate explanation, the exact candidate and baseline revisions, and the
-acceptance criterion before collecting new results. Preserve controls, all runs
-including failures, the effect estimate and uncertainty, and the hardware and
-toolchain details. Have a reviewer independent of the implementation assess the
-comparison on separate physical hardware. Record the reviewer's conclusion and
-the supported target/operation in this section. An inconclusive result keeps the
-finding open. Deployments requiring evidence of timing independence against a
-co-resident observer should continue treating this property as unverified.
-
-## Observed results
+### Observed results
 
 Tested on DigitalOcean Premium Intel vCPU (x86-64), Ubuntu 24.04,
 Rust 1.96/1.97, release profile, 2026-07-09.
