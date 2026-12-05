@@ -1,0 +1,23 @@
+{
+  "32": {
+    "current": {
+      "p50_ms": 162.15288700000002,
+      "p95_ms": 485.19971599999997,
+      "verified_decrypts_s": 126.82644121925065,
+      "server_cpu_ms_per_decrypt": 3.359375
+    },
+    "candidate": {
+      "p50_ms": 166.93867875,
+      "p95_ms": 455.23297049999996,
+      "verified_decrypts_s": 129.11049401755614,
+      "server_cpu_ms_per_decrypt": 3.4375
+    },
+    "budget": {
+      "p95_ratio_median": 0.9678940530432242,
+      "p95_ratio_upper": 1.1809899232571455,
+      "throughput_ratio_median": 1.0024029582231138,
+      "throughput_ratio_lower": 0.8709517670982505,
+      "verdict": "inconclusive"
+    }
+  }
+}
