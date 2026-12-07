@@ -22,7 +22,7 @@ Your Application              Citadel                         Database
        |-- store blob ------------------------------------------>|
 ```
 
-Your application never touches raw key material. The encrypted blob is self-contained — it includes the wrapped key, algorithm identifiers, and ciphertext. Store it in any database. Decrypt by sending it back to Citadel with the same AAD and context.
+The record API keeps the envelope keys inside Citadel. The encrypted blob is self-contained — it includes the wrapped key, algorithm identifiers, and ciphertext. Store it in any database. Decrypt by sending it back to Citadel with the same AAD and context.
 
 ## Architecture
 
@@ -34,6 +34,8 @@ citadel-envelope    Hybrid encryption core (X25519 + ML-KEM-768 + AES-256-GCM)
 citadel-keystore    Key lifecycle management, 4-level hierarchy, threat-adaptive policies
 citadel-api         HTTP server, scoped API key auth, rate limiting, real-time dashboard
 ```
+
+For applications that need a shared secret, the optional `citadel-kem` Linux service exposes a public key and decapsulation over a Unix socket. Its authorized client receives the 32-byte secret. The A3/A4 record API runs independently. [Versioned KEM operating guide](citadel-kem/README.md)
 
 ## Quick Start
 
@@ -239,7 +241,7 @@ Citadel ships two envelope suites, chosen by a self-describing wire suite byte (
 
 ### FIPS backend (optional `fips` feature)
 
-By default all cryptography runs in pure-Rust crates. Building with `--features fips` routes every envelope operation through the **AWS-LC** cryptographic library, executing inside the exact build that CMVP validated as **AWS-LC-FIPS 3.1.0** (certificates #5298 / #5314), with AES-GCM using the approved random-IV construction (GCM IV Scenario 2).
+The default Rust envelope backend uses pure-Rust crates. Building with `--features fips` routes every envelope operation through the **AWS-LC** cryptographic library, executing inside the exact build that CMVP validated as **AWS-LC-FIPS 3.1.0** (certificates #5298 / #5314), with AES-GCM using the approved random-IV construction (GCM IV Scenario 2).
 
 **This does not make Citadel a FIPS-validated or FIPS-compliant product.** The operating environment is not tested under CMVP; key generation and ML-KEM seed expansion remain pure-Rust; and no regulatory compliance claim is made. The status and its bounds are stated in [`SECURITY_MATURITY.md`](SECURITY_MATURITY.md).
 
@@ -293,6 +295,7 @@ citadel-v3/
 ├── citadel-core/          # Shared types and primitives
 ├── citadel-envelope/      # Hybrid encryption core (suites 0xA3/0xA4; optional AWS-LC `fips` backend)
 ├── citadel-keystore/      # Key lifecycle, 4-level hierarchy, adaptive threat policies
+├── citadel-kem/           # Optional Go service for versioned KEM keys on Linux
 ├── citadel-api/           # HTTP server, scoped auth, rate limiting, dashboard
 ├── citadel-cli/           # Command-line interface
 ├── citadel-signer/        # ML-DSA-65 signing service

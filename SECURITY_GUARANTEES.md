@@ -5,6 +5,8 @@ See [SECURITY.md](SECURITY.md) for vulnerability reporting.
 
 ---
 
+The envelope claims below cover the Rust record path. The separate Linux KEM service authorizes use of a private seed by workload UID and returns a shared secret to that workload. Its disable and recovery boundaries are documented in the [KEM threat model](THREAT_MODEL.md#local-kem-service-trust-boundary).
+
 ## What Citadel Protects
 
 ### Confidentiality of encrypted data

@@ -18,6 +18,10 @@ would need to account for that).
   ideally with a minimal reproduction.
 - **Questions** — see [SUPPORT.md](SUPPORT.md).
 
+## Maintaining release documentation
+
+When a change affects a caller, operator, dependency, or security claim, update the corresponding guide and the unreleased changelog in the same pull request. For a new assurance claim, add the tested revision, environment, evidence link, and remaining limitations to [the validation matrix](VALIDATION_MATRIX.md). Identify branch-only work explicitly until it merges.
+
 ## Code of Conduct
 
 Participation in issues and discussions is governed by

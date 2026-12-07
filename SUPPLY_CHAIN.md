@@ -1,7 +1,13 @@
 # Supply-Chain Advisory Status
 
-Last reviewed: 2026-12-03. Authoritative tools: `cargo audit` (advisories) and
+Rust workspace review: 2026-12-03, with the lockfile update below on 2026-12-07. Workspace tools: `cargo audit` (advisories) and
 `cargo deny check` (advisories + bans + licenses + sources). Re-run any time.
+
+## December 7 dependency changes
+
+PR #27 updated `serde_json` from 1.0.150 to 1.0.157 in the workspace lockfile after CI flagged two parsing advisories. The repository audit passed under its existing FIPS exceptions. [Repository audit](https://github.com/mrcord77/citadel-v3/actions/runs/47944166197/job/147065129130)
+
+The optional Linux KEM service declares Go 1.26.11 and CIRCL 1.6.5. Its independent Rust client has a separate Cargo.lock. The dedicated workflow runs `govulncheck` for the service and `cargo audit` for that client. [Go module](citadel-kem/go.mod) · [Client lockfile](citadel-kem/interop/Cargo.lock) · [Workflow](.github/workflows/kem-interop.yml)
 
 ## Timestamp compatibility
 
@@ -92,10 +98,4 @@ copyright holder (RepoSignal LLC / Andre Cordero) on his own code. The `fips`
 feature is opt-in and off by default; the default pure-Rust build links no
 OpenSSL-licensed code.
 
-**C-build note:** `aws-lc-fips-sys` compiles the AWS-LC FIPS module from C source and
-requires CMake, a C compiler, **Go**, and Perl at build time. This box (WSL2 Ubuntu)
-currently has cmake/gcc/perl but **no Go toolchain**, so `--features fips` does not
-build here yet — installing Go is a prerequisite for packet 039. CI note: the GitHub
-Actions build matrix `{default, fips}` (PRD §6.4) additionally needs those packages
-in the runner image; Actions is billing-blocked until ~2026-08-04, so the matrix
-lands with packet 043 validation running locally until then.
+**FIPS build prerequisites.** Building the optional AWS-LC FIPS module requires CMake, a C compiler, Go, and Perl. An earlier packet recorded a missing Go toolchain on that test host. The December KEM job exercised a separate Go executable. Consult the [current workflows](.github/workflows) for the scope of each build.

@@ -34,6 +34,8 @@ Two deployment tracks: **Development** (no key wrapping, for local testing) and 
 
 ---
 
+For a Linux application that needs to establish a shared secret, follow the separate [KEM build, provisioning and client test](citadel-kem/README.md). The Cargo and Compose commands below start the record API.
+
 ## Development Mode (local testing only)
 
 Development mode skips at-rest key wrapping and uses in-memory replay protection.

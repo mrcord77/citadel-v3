@@ -5,6 +5,14 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- Added an opt-in Linux KEM service for X-Wing, ML-KEM-768 and ML-KEM-1024. A local workload can fetch a versioned public key and request decapsulation. An operator can disable that version. [Implementation and tests in PR #27](https://github.com/mrcord77/citadel-v3/pull/27)
+
+### Security
+
+- Updated the Rust workspace lockfile from `serde_json` 1.0.150 to 1.0.157 to address two parsing advisories. [Dependency review](SUPPLY_CHAIN.md)
+
 ### Changed
 - Documentation and metadata accuracy pass: corrected repository links, the
   Docker/source quick-start instructions, the AWS-LC FIPS module version

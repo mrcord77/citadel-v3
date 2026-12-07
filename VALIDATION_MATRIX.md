@@ -27,6 +27,12 @@ assertions actually check.
 
 ---
 
+## Versioned KEM service
+
+At the PR #27 candidate `7cfa4dc`, a RustCrypto client encapsulated to public keys served by Cloudflare CIRCL. For each of X-Wing, ML-KEM-768 and ML-KEM-1024, four exchanges per environment produced matching 32-byte secrets and recovered the exact binary message. The local Linux run, a network-isolated QEMU guest on the same physical host, and a GitHub-hosted Linux runner exercised the same test. [Test driver](citadel-kem/interop/check.py) · [Hosted job and results](https://github.com/mrcord77/citadel-v3/actions/runs/47944166271/job/147065130091)
+
+The test also checked denial for a different UID, refusal of unauthorized disable, and denial of a fresh ciphertext after operator disable and service restart. The client used published libraries independently of the service. Hosted Google API interoperability, stale-authority restore protection, production qualification and the earlier private-byte timing question remain unverified by this test. [Replay instructions](citadel-kem/README.md#reproduce-the-qualification)
+
 ## Core Cryptographic Guarantees
 
 | Guarantee | Test Name | Crate | Status | Last Run | Limitation |
