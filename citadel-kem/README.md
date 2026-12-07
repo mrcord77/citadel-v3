@@ -1,0 +1,47 @@
+# Versioned KEM service for Linux
+
+This opt-in component lets a local workload retrieve a public key and decapsulate with the matching private key. It supports X-Wing, ML-KEM-768 and ML-KEM-1024 through Cloudflare CIRCL. Each process serves one immutable version for one authorized Linux UID. The service checks kernel peer credentials on its inherited Unix listener. Use distinct workload UIDs for different trust domains. Existing A3/A4 records continue to use the record API. The component has no automatic connection to its tenant accounts, Vault, backup or revocation journal.
+
+## Provision and use one version
+
+Build with `go build -o citadel-kem .` in this directory. The operator owns the version authority on a durable local Linux filesystem supporting flock, fsync and renameat2. Give the runtime traverse/read access to that authority, and reserve write access to the operator. Restrict traversal of its parent to operators and the runtime. Keep the socket under a supervisor-controlled directory. A trusted administrator provisions the version and delivers its algorithm-bound seed to the runtime through a private credential file. Only the operator and isolated service identity should be able to access that seed. Each new version requires a freshly generated seed.
+
+For a disposable operator-owned setup with an existing PRIVATE directory:
+
+```sh
+umask 077
+mkdir "$PRIVATE/versions"
+( set -C; ./citadel-kem generate xwing > "$PRIVATE/key.cred" )
+version=$(./citadel-kem enroll xwing "$PRIVATE/key.cred" "$PRIVATE/versions")
+```
+
+The generated credential contains the private key seed. For deployment, use protected credential storage and deliver the seed at runtime, for example with systemd encrypted credentials. Provision access to the authority separately. On a systemd socket unit use ListenStream for the Unix socket, Accept=no, and a socket owner/group and mode permitting the authorized client. The corresponding service runs under a dedicated account with one listener on fd 3. Its command is:
+
+```text
+citadel-kem serve ALGORITHM PRIVATE_CREDENTIAL AUTHORITY_DIRECTORY AUTHORIZED_NUMERIC_UID
+```
+
+The version ID is the algorithm name, a hyphen and the lowercase SHA-256 digest of the raw public key. Distribute the expected ID through a trusted channel. An authorized client retrieves the raw public key, checks that digest, and passes it to an independent implementation of the named algorithm. It sends the raw KEM ciphertext to the second endpoint to retrieve the 32-byte shared secret. Treat that response as key material.
+
+```sh
+curl --fail --unix-socket "$SOCKET" "http://localhost/v1/kem/$version/public-key" -o public.bin
+curl --fail --unix-socket "$SOCKET" --data-binary @ciphertext.bin \
+  "http://localhost/v1/kem/$version/decapsulate" -o shared-secret.bin
+```
+
+An operator disables a version with `citadel-kem disable AUTHORITY_DIRECTORY VERSION_ID`. Disable removes its active marker and synchronizes the directory. Repeating the operation is safe. Retain the version directory as a tombstone. Restoring a stale authority can restore access, so independent retention of current lifecycle state is essential before backup/restore deployment. Give trusted consumers the new version ID when rotating. A previous version continues working until disabled. Access events log the operation, numeric UID, version and result on stderr. Independent log retention and remote user authentication require integration at deployment.
+
+## Reproduce the qualification
+
+The Rust client has a separate locked dependency tree. RustCrypto performs the public-key parsing, encapsulation and authenticated message encryption. The test compares independently obtained secrets, verifies the original binary plaintext, exercises denied calls under a distinct UID and repeats a denial after restarting the service. Test artifacts containing secrets live only in the temporary fixture directory.
+
+```sh
+CGO_ENABLED=0 go build -o /tmp/citadel-kem-service .
+go test -race -count=3 ./...
+cargo build --manifest-path interop/Cargo.toml --locked
+sudo python3 interop/check.py /tmp/citadel-kem-service interop/target/debug/citadel-kem-independent-client
+```
+
+The executable path for the service must be traversable by the test service UID. Run the test on disposable Linux with curl and util-linux setpriv. To repeat in the Citadel QEMU lab, set BASE_INITRD to its clean BusyBox initrd, BUSYBOX to its matching static executable, and KERNEL to its guest kernel. Run `bash interop/vm.sh SERVICE CLIENT` with any required QEMU BIOS arguments. The VM uses no network.
+
+This service provides local software custody. Production qualification still requires protected provisioning, lifecycle recovery, auditing and verification on the intended hosts. No Google Cloud project is contacted in these tests.

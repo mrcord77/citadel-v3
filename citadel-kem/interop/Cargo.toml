@@ -1,0 +1,12 @@
+[package]
+name = "citadel-kem-independent-client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+x-wing = { version = "=0.1.1", features = ["getrandom", "zeroize"] }
+ml-kem = { version = "0.3", features = ["getrandom"] }
+aes-gcm = "0.10"
