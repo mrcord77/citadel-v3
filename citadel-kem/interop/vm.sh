@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Boot the same identity/interop test under a separate guest kernel with no network.
+set -euo pipefail
+: "${BASE_INITRD:?supply the Citadel clean busybox initrd}"
+: "${KERNEL:?supply a Linux bzImage}"
+: "${BUSYBOX:?supply the matching static busybox}"
+server=$(realpath "$1")
+client=$(realpath "$2")
+testfile=$(realpath "$(dirname "$0")/check.py")
+t=$(mktemp -d)
+trap 'rm -rf -- "$t"' EXIT
+g=$t/guest
+mkdir -p "$g"/{bin,dev,sys,proc,tmp,etc,usr/bin,usr/lib}
+py=$(realpath /usr/bin/python3)
+pyver=$("$py" -c 'import sys;print("python%d.%d"%sys.version_info[:2])')
+cp "$py" "$g/usr/bin/python3"
+cp -r "/usr/lib/$pyver" "$g/usr/lib/"
+cp /usr/bin/{setpriv,curl} "$g/usr/bin/"
+cp "$server" "$g/bin/service"
+cp "$client" "$g/bin/client"
+cp "$testfile" "$g/check.py"
+ldd "$py" /usr/bin/{setpriv,curl} "$client" /usr/lib/"$pyver"/lib-dynload/*.so |
+ awk '/=> \//{print $3}' | sort -u | while read -r lib; do
+ mkdir -p "$g$(dirname "$lib")"
+ cp -L "$lib" "$g$lib"
+done
+cat > "$g/init" <<'INIT'
+#!/bin/sh
+export PATH=/usr/bin:/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs dev /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+chmod 1777 /tmp
+echo GUEST_BOOT=$(cat /proc/sys/kernel/random/boot_id)
+PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 /check.py /bin/service /bin/client
+echo KEM_GUEST_EXIT=$?
+poweroff -f
+INIT
+chmod 755 "$g/init"
+(cd "$g"; find . | "$BUSYBOX" cpio -o -H newc 2>/dev/null | gzip -1) > "$t/overlay"
+cat "$BASE_INITRD" "$t/overlay" > "$t/initrd"
+timeout 240 "${QEMU:-qemu-system-x86_64}" -machine pc,accel=tcg -cpu max -smp 2 -m 768M \
+ "${@:3}" -nodefaults -nic none -display none -serial stdio -monitor none -no-reboot \
+ -kernel "$KERNEL" -initrd "$t/initrd" -append 'console=ttyS0 rdinit=/init panic=1 quiet' | tee "$t/serial"
+grep -q '^KEM_GUEST_EXIT=0' "$t/serial"

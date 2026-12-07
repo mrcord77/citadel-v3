@@ -1,0 +1,280 @@
+//go:build linux
+
+// citadel-kem serves one immutable key version on a supervisor-owned Unix socket.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"golang.org/x/sys/unix"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/cloudflare/circl/kem"
+	"github.com/cloudflare/circl/kem/mlkem/mlkem1024"
+	"github.com/cloudflare/circl/kem/mlkem/mlkem768"
+	"github.com/cloudflare/circl/kem/xwing"
+)
+
+var algorithms = map[string]kem.Scheme{"xwing": xwing.Scheme(), "ml-kem-768": mlkem768.Scheme(), "ml-kem-1024": mlkem1024.Scheme()}
+
+type version struct {
+	scheme kem.Scheme
+	sk     kem.PrivateKey
+	pk     []byte
+	id     string
+}
+
+func load(name, filename string) (*version, error) {
+	scheme, ok := algorithms[name]
+	if !ok {
+		return nil, errors.New("unknown KEM")
+	}
+	f, err := os.Open(filename)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("expected owner-private seed credential")
+	}
+	prefix := []byte(name + "\n")
+	encoded, err := io.ReadAll(io.LimitReader(f, int64(len(prefix)+scheme.SeedSize()+1)))
+	defer clear(encoded)
+	if err != nil || len(encoded) != len(prefix)+scheme.SeedSize() || !bytes.HasPrefix(encoded, prefix) {
+		return nil, errors.New("invalid algorithm-bound seed credential")
+	}
+	pk, sk := scheme.DeriveKeyPair(encoded[len(prefix):])
+	raw, err := pk.MarshalBinary()
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(raw)
+	return &version{scheme, sk, raw, name + "-" + hex.EncodeToString(digest[:])}, nil
+}
+
+// Lock the directory itself so removing the active marker does not replace the lock.
+func withLock(dir string, mode int, action func(*os.File) error) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err = syscall.Flock(int(f.Fd()), mode); err != nil {
+		return err
+	}
+	return action(f)
+}
+
+func enroll(root, id string) error {
+	dir := filepath.Join(root, id)
+	stage, err := os.MkdirTemp(root, ".enrolling-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	f, err := os.OpenFile(filepath.Join(stage, "active"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0444)
+	if err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = os.Chmod(stage, 0755); err != nil {
+		return err
+	}
+	for _, p := range []string{stage, root} {
+		if p == root {
+			if err = unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, dir, unix.RENAME_NOREPLACE); err != nil {
+				return err
+			}
+		}
+		d, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		err = d.Sync()
+		d.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func disable(root, id string) error {
+	if !validID(id) {
+		return errors.New("invalid version ID")
+	}
+	dir := filepath.Join(root, id)
+	return withLock(dir, syscall.LOCK_EX, func(f *os.File) error {
+		err := os.Remove(filepath.Join(dir, "active"))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return f.Sync()
+	})
+}
+
+func validID(id string) bool {
+	for name := range algorithms {
+		if len(id) == len(name)+65 && id[:len(name)+1] == name+"-" {
+			_, err := hex.DecodeString(id[len(name)+1:])
+			return err == nil
+		}
+	}
+	return false
+}
+
+type peerKey struct{}
+
+func peerContext(ctx context.Context, c net.Conn) context.Context {
+	u, ok := c.(*net.UnixConn)
+	if !ok {
+		return ctx
+	}
+	sc, err := u.SyscallConn()
+	if err != nil {
+		return ctx
+	}
+	var cred *syscall.Ucred
+	var peerErr error
+	if err = sc.Control(func(fd uintptr) {
+		cred, peerErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+	}); err != nil || peerErr != nil || cred == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, peerKey{}, cred.Uid)
+}
+
+func (v *version) handler(root string, allowed uint32) http.Handler {
+	mux := http.NewServeMux()
+	for _, op := range []string{"public-key", "decapsulate"} {
+		method := "GET"
+		if op == "decapsulate" {
+			method = "POST"
+		}
+		mux.HandleFunc(method+" /v1/kem/"+v.id+"/"+op, func(w http.ResponseWriter, r *http.Request) {
+			uid, ok := r.Context().Value(peerKey{}).(uint32)
+			w.Header().Set("Cache-Control", "no-store")
+			status := http.StatusForbidden
+			defer func() {
+				log.Printf("version=%s operation=%s uid=%d identified=%t status=%d", v.id, op, uid, ok, status)
+			}()
+			if !ok || uid != allowed {
+				http.Error(w, "denied", status)
+				return
+			}
+			var ct []byte
+			if op == "decapsulate" {
+				var err error
+				ct, err = io.ReadAll(io.LimitReader(r.Body, int64(v.scheme.CiphertextSize()+1)))
+				if err != nil || len(ct) != v.scheme.CiphertextSize() {
+					status = 400
+					http.Error(w, "invalid ciphertext size", status)
+					return
+				}
+			}
+			err := withLock(filepath.Join(root, v.id), syscall.LOCK_SH, func(_ *os.File) error {
+				info, err := os.Lstat(filepath.Join(root, v.id, "active"))
+				if err != nil {
+					return err
+				}
+				if !info.Mode().IsRegular() {
+					return errors.New("invalid authority")
+				}
+				result := v.pk
+				if op == "decapsulate" {
+					result, err = v.scheme.Decapsulate(v.sk, ct)
+					if err != nil {
+						return err
+					}
+					defer clear(result)
+				}
+				status = 200
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, err = w.Write(result)
+				return err
+			})
+			if err != nil && status != 200 {
+				http.Error(w, "denied", status)
+			}
+		})
+	}
+	return mux
+}
+
+func run(args []string) error {
+	if len(args) == 2 && args[0] == "generate" {
+		scheme, ok := algorithms[args[1]]
+		if !ok {
+			return errors.New("unknown KEM")
+		}
+		fi, err := os.Stdout.Stat()
+		if err != nil || (fi.Mode()&os.ModeNamedPipe == 0 && (!fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0)) {
+			return errors.New("redirect seed to credential provisioner")
+		}
+		seed := make([]byte, scheme.SeedSize())
+		defer clear(seed)
+		rand.Read(seed)
+		if _, err = fmt.Fprintln(os.Stdout, args[1]); err != nil {
+			return err
+		}
+		_, err = os.Stdout.Write(seed)
+		return err
+	}
+	if len(args) == 3 && args[0] == "disable" {
+		return disable(args[1], args[2])
+	}
+	if len(args) < 4 {
+		return errors.New("usage: generate ALGORITHM | enroll ALGORITHM SEED AUTHORITY | disable AUTHORITY VERSION | serve ALGORITHM SEED AUTHORITY CLIENT_UID (Unix socket fd 3)")
+	}
+	v, err := load(args[1], args[2])
+	if err != nil {
+		return err
+	}
+	switch {
+	case args[0] == "enroll" && len(args) == 4:
+		if err = enroll(args[3], v.id); err == nil {
+			fmt.Println(v.id)
+		}
+		return err
+	case args[0] == "serve" && len(args) == 5:
+		uid, err := strconv.ParseUint(args[4], 10, 32)
+		if err != nil {
+			return err
+		}
+		file := os.NewFile(3, "inherited socket")
+		listener, err := net.FileListener(file)
+		file.Close()
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		if _, ok := listener.(*net.UnixListener); !ok {
+			return errors.New("Unix socket required")
+		}
+		srv := http.Server{Handler: v.handler(args[3], uint32(uid)), ConnContext: peerContext, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
+		return srv.Serve(listener)
+	default:
+		return errors.New("invalid command or arguments")
+	}
+}
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		log.Fatal(err)
+	}
+}

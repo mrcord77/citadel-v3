@@ -1,0 +1,39 @@
+name: Versioned KEM interoperability
+on:
+  pull_request:
+    paths: ["citadel-kem/**", ".github/workflows/kem-interop.yml"]
+  push:
+    paths: ["citadel-kem/**", ".github/workflows/kem-interop.yml"]
+permissions:
+  contents: read
+jobs:
+  interoperable:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: citadel-kem
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: citadel-kem/go.mod
+          cache-dependency-path: citadel-kem/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check and build the Linux service
+        run: |
+          test -z "$(gofmt -l *.go)"
+          go vet ./...
+          go test -race -count=3 ./...
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/citadel-versioned-kem" .
+      - name: Build the independent client and exercise real process identities
+        run: |
+          cargo build --manifest-path interop/Cargo.toml --locked
+          service=$(mktemp /tmp/citadel-kem.XXXXXXXX)
+          trap 'rm -f "$service"' EXIT
+          install -m 755 "$RUNNER_TEMP/citadel-versioned-kem" "$service"
+          sudo python3 interop/check.py "$service" interop/target/debug/citadel-kem-independent-client
+      - name: Audit service and independent client dependencies
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+          cargo install cargo-audit --version 0.22.2 --locked
+          cargo audit --file interop/Cargo.lock
