@@ -32,3 +32,8 @@ jobs:
           trap 'rm -f "$service"' EXIT
           install -m 755 "$RUNNER_TEMP/citadel-versioned-kem" "$service"
           sudo python3 interop/check.py "$service" interop/target/debug/citadel-kem-independent-client
+      - name: Audit service and independent client dependencies
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+          cargo install cargo-audit --version 0.22.2 --locked
+          cargo audit --file interop/Cargo.lock
