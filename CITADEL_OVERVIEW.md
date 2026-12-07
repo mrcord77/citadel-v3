@@ -10,7 +10,7 @@ NIST mandates post-quantum cryptography migration by 2035. Most organizations en
 
 Citadel is a self-hosted key management server that handles post-quantum encryption for your applications. Your application calls Citadel's API to encrypt and decrypt data. Citadel manages everything else: key generation, rotation schedules, access control, threat response, and audit logging.
 
-**Your application never touches raw key material.**
+Applications using the record API receive ciphertext or plaintext and leave envelope-key handling to Citadel. Applications using the separate Linux KEM service receive a 32-byte shared secret and must protect it. [Versioned KEM guide](citadel-kem/README.md)
 
 ## How It Works
 

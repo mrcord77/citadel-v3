@@ -22,6 +22,10 @@ Two wire suites are supported, selected by the suite byte and additively staged
 
 ---
 
+## Local KEM service trust boundary
+
+The operator and the KEM process can access the private seed. The authorized workload receives the shared secret. Processes sharing its UID share its authority, so use separate UIDs for workloads that must be isolated. The service checks the active marker on each key operation. Disable persisted across a process restart in testing. Restoring an older active marker can reverse that decision. Tenant policy, rollback-resistant recovery, and independent audit-log retention require separate integration for this service. [Service design](citadel-kem/README.md) · [Test evidence](VALIDATION_MATRIX.md#versioned-kem-service)
+
 ## What Citadel V3 protects against
 
 ### Evidence by threat and operating condition

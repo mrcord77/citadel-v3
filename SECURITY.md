@@ -103,7 +103,11 @@ Citadel depends on:
 | `zeroize` | Secure memory clearing | 1.7 | RustCrypto |
 | `subtle` | Constant-time operations | 2.5 | Dalek |
 
-All cryptographic dependencies are exact-pinned; any upgrade is an explicit, reviewed decision.
+The Rust workspace lockfile records the resolved versions. The separate KEM service and its interoperability client track their dependencies in their own manifests and locks. [Supply-chain policy](SUPPLY_CHAIN.md)
+
+### Versioned KEM service on Linux
+
+The separate Go service uses Cloudflare CIRCL for X-Wing and both ML-KEM parameter sets. Its authorization boundary is a Linux UID. Report key disclosure, unauthorized decapsulation, or lifecycle enforcement issues through the disclosure process above. The Rust envelope backend's FIPS and timing evidence applies only to its documented build and operations. [Service threat model](THREAT_MODEL.md#local-kem-service-trust-boundary)
 
 ### ML-KEM provider: RustCrypto `ml-kem 0.3.3`
 
