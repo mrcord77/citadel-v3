@@ -12,14 +12,15 @@
 #
 # Prerequisites:
 #   - citadel-api binary built (release or debug)
-#   - No other Citadel instance on port 8443
+#   - The selected test port is available (CITADEL_TEST_PORT, default 8443)
+# Optional CITADEL_TEST_BINARY selects the built executable.
 
 set -euo pipefail
 
 CITADEL_DIR="${CITADEL_WORKSPACE_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
-BINARY="$CITADEL_DIR/target/release/citadel-api"
+BINARY="${CITADEL_TEST_BINARY:-$CITADEL_DIR/target/release/citadel-api}"
 DATA_DIR=$(mktemp -d /tmp/citadel-persist-XXXXXX)
-PORT=8443
+PORT="${CITADEL_TEST_PORT:-8443}"
 BASE_URL="http://localhost:$PORT"
 
 MASTER_KEY=$(openssl rand -hex 32)
@@ -55,7 +56,7 @@ start_server() {
     CITADEL_PORT=$PORT \
     CITADEL_RATE_LIMIT_RPS=1000 \
     CITADEL_RATE_LIMIT_BURST=2000 \
-    $BINARY > /tmp/citadel-persist-server.log 2>&1 &
+    $BINARY > "${CITADEL_TEST_SERVER_LOG:-/tmp/citadel-persist-server.log}" 2>&1 &
 
     SERVER_PID=$!
     echo "  Server PID: $SERVER_PID"
@@ -69,7 +70,7 @@ start_server() {
         sleep 1
     done
     echo "  [FATAL] Server failed to start"
-    cat /tmp/citadel-persist-server.log | tail -20
+    cat "${CITADEL_TEST_SERVER_LOG:-/tmp/citadel-persist-server.log}" | tail -20
     exit 1
 }
 
