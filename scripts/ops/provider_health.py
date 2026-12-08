@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -15,10 +16,15 @@ def trusted_file(path):
     path = path.absolute()
     if path.resolve(strict=True) != path:
         raise ValueError("binding path must contain no symlinks")
-    for item in (path, *path.parents):
+    meta = path.stat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_uid or meta.st_mode & 0o022:
+        raise ValueError("binding manifest must be a root-controlled regular file")
+    for item in path.parents:
         meta = item.stat()
-        if meta.st_uid or (meta.st_mode & 0o022 and not meta.st_mode & 0o1000):
-            raise ValueError("binding path must be controlled by root")
+        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid or (
+            meta.st_mode & 0o022 and not meta.st_mode & stat.S_ISVTX
+        ):
+            raise ValueError("binding ancestors must be controlled by root")
     return path
 
 

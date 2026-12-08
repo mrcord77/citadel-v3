@@ -5,6 +5,7 @@ import base64
 import io
 import tarfile
 import json
+import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -68,6 +69,8 @@ def main():
                             archive.add(folder, arcname=str(folder).lstrip("/"),
                                         filter=lambda entry: None if entry.name.endswith("/socket") else entry)
                     result = base64.b64encode(buffer.getvalue()).decode()
+                elif op == "service-sha256":
+                    result = hashlib.sha256(Path("/bin/service").read_bytes()).hexdigest()
                 elif op == "version":
                     result = version
                 elif op == "clock":

@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack, contextmanager
 import json
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -68,6 +69,11 @@ def main():
         def events(event, **fields):
             print(json.dumps(dict(event=event, monotonic=time.monotonic(), **fields)), file=out, flush=True)
         guests = ProviderFleet(stack, args.image, events)
+        expected = hashlib.sha256(args.service.read_bytes()).hexdigest()
+        measured = {role: guests.call("service-sha256", role) for role in guests.guests}
+        if any(value != expected for value in measured.values()):
+            raise RuntimeError("provider guest image does not contain the selected service")
+        events("provider executable verified in both guests", expected_sha256=expected, actual_sha256=measured)
         stack.callback(lambda: [g.__exit__() for g in guests.guests.values()])
         if args.boot_check:
             for role in guests.guests:

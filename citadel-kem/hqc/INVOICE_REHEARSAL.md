@@ -15,7 +15,24 @@ Ubuntu in WSL2 runs the API, application, current credential authority and two s
 
 ## Local replay
 
-Apply rehearsal.patch to a clean checkout of the recorded base revision, or use the existing local rehearsal branch. From a root shell in Ubuntu, create an empty results directory, then run `bash citadel-kem/hqc/replay_invoice_local.sh /absolute/path/to/results my-session` from the checkout. The script names the local paths to the base initrd, QEMU, kernel, BIOS, Debian libraries and release binaries. Set CITADEL_VM_TOOLS and CITADEL_VM_BINARIES for alternative local tool and executable directories. Adjust the kernel and base initrd paths for a different host. A fresh image is built when the directory is empty. The image overlay must be built as root for the guest witness ownership check. JSONL events contain the individual read times in milliseconds. Process exit zero and a final completed event are required.
+Run the selected checkout as root in disposable Linux. Supply the selected executable directory and matching VM tools through these environment variables.
+
+```bash
+export CITADEL_VM_BINARIES=/absolute/path/to/binaries
+# That directory contains provider and release-bins/citadel-api,
+# release-bins/citadel-custodian.
+export QEMU=/absolute/path/to/qemu-system-x86_64
+export QEMU_BIOS_DIR=/absolute/path/to/bios
+export KERNEL=/absolute/path/to/bzImage
+export BASE_INITRD=/absolute/path/to/clean-initrd.gz
+export BUSYBOX=/absolute/path/to/static-busybox
+mkdir /absolute/path/to/results
+bash citadel-kem/hqc/replay_invoice_local.sh /absolute/path/to/results session1 --cold-restore
+```
+
+Set LD_LIBRARY_PATH if QEMU needs private shared libraries. Every session creates a fresh, separately named guest image from the current checkout and selected provider. An existing session name is refused so earlier evidence survives. The runner records hashes for its inputs and generated image. Before the scenario begins, both guests report their actual provider executable hash, which must match the selected host executable. Reusing an older image directly with invoice_vm.py fails that check when the provider differs.
+
+JSONL events retain individual read times and the actual provider hashes. Require process exit zero and the final completed event. The guest overlay must be built as root to preserve trusted witness ownership.
 
 Live deployment would give a real application access to Citadel and make its continuing access to real business data depend on those keys and recovery procedures. This rehearsal uses synthetic data. Providers retain their witnesses in guest memory during VM suspension. It exercises application backup recovery while that external state is current. A cold recovery of the whole host requires separately durable provider and credential state, deployment-specific backups and operators able to restore them.
 
