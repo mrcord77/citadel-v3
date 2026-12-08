@@ -37,6 +37,7 @@ pub mod hierarchy;
 pub mod keystore;
 pub mod migration;
 pub mod policy;
+pub mod record_inspection;
 /// V2 replay types — deprecated in 0.3.0, removed in 0.4.0.
 /// Use `MemoryReplayStore`, `FileReplayStore`, `ReplayStore::claim()/release()` instead.
 #[deprecated(

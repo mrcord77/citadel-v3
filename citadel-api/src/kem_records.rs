@@ -6,13 +6,13 @@ use hyper_util::rt::TokioIo;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::PathBuf,
 };
 use x_wing::kem::Encapsulate;
 use zeroize::Zeroizing;
 
 const FORMAT: &str = "citadel-record-xwing-v2";
+const DUAL_FORMAT: &str = "citadel-record-xwing-hqc1-v51-exp01";
 const CT: usize = 1120;
 const NONCE: usize = 12;
 const KEY: usize = 32;
@@ -24,6 +24,14 @@ const MAX_TEXT: usize = 512 * 1024;
 struct Binding {
     domain: String,
     key_id: String,
+    version: String,
+    socket: PathBuf,
+    hqc: Option<Endpoint>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Endpoint {
     version: String,
     socket: PathBuf,
 }
@@ -39,38 +47,12 @@ fn canonical_hex(value: &str, len: usize) -> bool {
 }
 
 impl Bindings {
-    pub(super) fn configured() -> Result<Self, &'static str> {
-        let Some(path) = std::env::var_os("CITADEL_KEM_BINDINGS") else {
+    pub(super) fn parse(raw: Option<&[u8]>) -> Result<Self, &'static str> {
+        let Some(bytes) = raw else {
             return Ok(Self::default());
         };
-        // Check from the filesystem root down before opening the manifest. This
-        // prevents a workload from redirecting an operator's mapping on restart.
-        let path = PathBuf::from(path);
-        let mut current = PathBuf::from("/");
-        if !path.is_absolute() || path.file_name().is_none() {
-            return Err("expected absolute manifest path");
-        }
-        for part in path.components().skip(1) {
-            let std::path::Component::Normal(name) = part else {
-                return Err("invalid manifest path");
-            };
-            current.push(name);
-            let meta =
-                std::fs::symlink_metadata(&current).map_err(|_| "unreadable manifest path")?;
-            let mode = meta.permissions().mode();
-            if meta.uid() != 0
-                || if current == path {
-                    !meta.is_file() || mode & 0o022 != 0
-                } else {
-                    !meta.is_dir() || (mode & 0o022 != 0 && mode & 0o1000 == 0)
-                }
-            {
-                return Err("manifest path must be operator-controlled");
-            }
-        }
-        let file = std::fs::File::open(path).map_err(|_| "unreadable bindings")?;
         let rows: Vec<Binding> =
-            serde_json::from_reader(file).map_err(|_| "invalid binding JSON")?;
+            serde_json::from_slice(bytes).map_err(|_| "invalid binding JSON")?;
         if rows.is_empty() {
             return Err("empty bindings");
         }
@@ -85,6 +67,16 @@ impl Bindings {
                     .is_some_and(|h| canonical_hex(h, 64))
                 || !row.socket.is_absolute()
                 || !versions.insert(row.version.clone())
+                || row.hqc.as_ref().is_some_and(|h| {
+                    !cfg!(feature = "hqc-records")
+                        || !h.socket.is_absolute()
+                        || h.socket == row.socket
+                        || !h
+                            .version
+                            .strip_prefix("hqc-1-v5.1-")
+                            .is_some_and(|v| canonical_hex(v, 64))
+                        || !versions.insert(h.version.clone())
+                })
                 || bindings.insert(row.key_id.clone(), row).is_some()
             {
                 return Err("invalid or duplicate KEM binding");
@@ -97,9 +89,118 @@ impl Bindings {
     }
 }
 
+pub(super) const MANIFESTS: [&str; 3] = [
+    "CITADEL_KEM_BINDINGS",
+    "CITADEL_KEK_BINDINGS",
+    "CITADEL_KEK_PREVIOUS_BINDINGS",
+];
+pub(super) struct Proposal {
+    raw: [Option<Vec<u8>>; 3],
+    #[cfg_attr(
+        not(all(feature = "hqc-records", not(feature = "fips"))),
+        allow(dead_code)
+    )]
+    pub digest: String,
+}
+
+impl Proposal {
+    pub fn load(store: &std::path::Path, migrate: bool) -> Result<Self, String> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut raw = [None, None, None];
+        let mut hash = Sha256::new();
+        hash.update(b"citadel-custody-approval-v1");
+        hash.update([migrate as u8]);
+        let canonical = store.canonicalize().map_err(|e| e.to_string())?;
+        let path = canonical.as_os_str().as_bytes();
+        hash.update((path.len() as u64).to_be_bytes());
+        hash.update(path);
+        for (i, name) in MANIFESTS.iter().enumerate() {
+            let file = std::env::var_os(name);
+            if let Some(file) = file {
+                if i == 2 && !migrate {
+                    return Err("previous binding is for offline migration only".into());
+                }
+                let path = PathBuf::from(file);
+                super::custody_approval::trusted_path(&path, false)
+                    .map_err(|e| format!("invalid {}: {e}", MANIFESTS[i]))?;
+                let bytes = std::fs::read(path).map_err(|e| format!("read manifest: {e}"))?;
+                hash.update([1]);
+                hash.update((bytes.len() as u64).to_be_bytes());
+                hash.update(&bytes);
+                raw[i] = Some(bytes);
+            } else {
+                hash.update([0]);
+            }
+        }
+        Ok(Self {
+            raw,
+            digest: format!("{:x}", hash.finalize()),
+        })
+    }
+    pub fn bindings(&self, index: usize) -> Result<Bindings, &'static str> {
+        Bindings::parse(self.raw[index].as_deref())
+    }
+    #[cfg(all(feature = "hqc-records", not(feature = "fips")))]
+    pub fn display(&self) -> Result<serde_json::Value, String> {
+        let mut view = serde_json::Map::new();
+        for (i, name) in MANIFESTS.iter().enumerate() {
+            self.bindings(i)?;
+            view.insert(
+                name.to_string(),
+                match &self.raw[i] {
+                    Some(bytes) => serde_json::from_slice(bytes).map_err(|e| e.to_string())?,
+                    None => serde_json::Value::Null,
+                },
+            );
+        }
+        Ok(serde_json::json!({"manifests":view,"sha256":self.digest}))
+    }
+}
+
 type Fail = StatusCode;
 const INVALID: Fail = StatusCode::BAD_REQUEST;
 const OFFLINE: Fail = StatusCode::SERVICE_UNAVAILABLE;
+
+async fn provider_request(
+    socket: &std::path::Path,
+    version: &str,
+    op: &str,
+    body: Vec<u8>,
+    size: usize,
+) -> Result<Zeroizing<Vec<u8>>, Fail> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let sock = tokio::net::UnixStream::connect(socket)
+            .await
+            .map_err(|_| OFFLINE)?;
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(sock))
+            .await
+            .map_err(|_| OFFLINE)?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let req = hyper::Request::builder()
+            .method(if body.is_empty() { "GET" } else { "POST" })
+            .uri(format!("/v1/kem/{version}/{op}"))
+            .header("host", "localhost")
+            .body(Full::new(Bytes::from(body)))
+            .map_err(|_| OFFLINE)?;
+        let response = sender.send_request(req).await.map_err(|_| OFFLINE)?;
+        if response.status() != StatusCode::OK {
+            return Err(OFFLINE);
+        }
+        let raw = Limited::new(response.into_body(), size)
+            .collect()
+            .await
+            .map_err(|_| OFFLINE)?
+            .to_bytes();
+        if raw.len() != size {
+            return Err(OFFLINE);
+        }
+        Ok(Zeroizing::new(raw.to_vec()))
+    })
+    .await
+    .map_err(|_| OFFLINE)?
+}
 
 impl Binding {
     async fn request(
@@ -108,44 +209,48 @@ impl Binding {
         body: Vec<u8>,
         size: usize,
     ) -> Result<Zeroizing<Vec<u8>>, Fail> {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            let sock = tokio::net::UnixStream::connect(&self.socket)
-                .await
-                .map_err(|_| OFFLINE)?;
-            let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(sock))
-                .await
-                .map_err(|_| OFFLINE)?;
-            tokio::spawn(async move {
-                let _ = conn.await;
-            });
-            let req = hyper::Request::builder()
-                .method(if body.is_empty() { "GET" } else { "POST" })
-                .uri(format!("/v1/kem/{}/{op}", self.version))
-                .header("host", "localhost")
-                .body(Full::new(Bytes::from(body)))
-                .map_err(|_| OFFLINE)?;
-            let response = sender.send_request(req).await.map_err(|_| OFFLINE)?;
-            if response.status() != StatusCode::OK {
-                return Err(OFFLINE);
-            }
-            let raw = Limited::new(response.into_body(), size)
-                .collect()
-                .await
-                .map_err(|_| OFFLINE)?
-                .to_bytes();
-            if raw.len() != size {
-                return Err(OFFLINE);
-            }
-            Ok(Zeroizing::new(raw.to_vec()))
-        })
-        .await
-        .map_err(|_| OFFLINE)?
+        provider_request(&self.socket, &self.version, op, body, size).await
     }
-
+    #[cfg(feature = "hqc-records")]
+    fn live_aad(&self, version: u32, parent: &KeyId, parent_version: u32) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"citadel-live-parent-xwing-hqc1-v51-exp01");
+        hash.update(self.aad(
+            parent.as_str(),
+            &version.to_string(),
+            &parent_version.to_string(),
+        ));
+        hash.finalize().into()
+    }
+    fn format(&self) -> &'static str {
+        if self.hqc.is_some() {
+            DUAL_FORMAT
+        } else {
+            FORMAT
+        }
+    }
+    fn purpose<'a>(&self, record: &'a str) -> CiphertextPurpose<'a> {
+        if self.hqc.is_some() {
+            CiphertextPurpose::DualProviderRecord(record)
+        } else {
+            CiphertextPurpose::ProviderRecordV2(record)
+        }
+    }
     fn aad(&self, record: &str, aad: &str, context: &str) -> [u8; 32] {
+        if let Some(h) = &self.hqc {
+            return citadel_envelope::provider_context::record_aad(
+                &self.domain,
+                &self.key_id,
+                &self.version,
+                &h.version,
+                record,
+                aad,
+                context,
+            );
+        }
         let mut hash = Sha256::new();
         for field in [
-            FORMAT,
+            self.format(),
             &self.domain,
             &self.key_id,
             &self.version,
@@ -163,10 +268,34 @@ impl Binding {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
+    #[serde(skip)]
+    release_hashes: Option<(String, Option<String>)>,
     format: String,
     provider_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hqc_version: Option<String>,
     protected_key: EncryptedBlob,
     payload_hex: String,
+}
+
+impl Record {
+    fn write_response(self) -> Response {
+        let hashes = self.release_hashes.clone();
+        let mut response = Json(self).into_response();
+        if let Some((x, h)) = hashes {
+            response.headers_mut().insert(
+                "citadel-xwing-ciphertext-sha256",
+                x.parse().expect("hex header"),
+            );
+            if let Some(h) = h {
+                response.headers_mut().insert(
+                    "citadel-hqc-ciphertext-sha256",
+                    h.parse().expect("hex header"),
+                );
+            }
+        }
+        response
+    }
 }
 
 #[derive(Deserialize)]
@@ -212,7 +341,7 @@ fn audit(state: &Shared, auth: &AuthContext, operation: &str, key: &str, status:
     let binding = state.kem_bindings.0.get(key);
     tracing::info!(target:"citadel_api::record_audit",credential_id=%auth.key_id,operation,
         logical_key=binding.map(|b|b.key_id.as_str()),domain=binding.map(|b|b.domain.as_str()),
-        provider_version=binding.map(|b|b.version.as_str()),status=status.as_u16(),"tenant record operation");
+        hqc_version=binding.and_then(|b|b.hqc.as_ref()).map(|h|h.version.as_str()),provider_version=binding.map(|b|b.version.as_str()),status=status.as_u16(),"tenant record operation");
 }
 
 fn failure(status: Fail) -> Response {
@@ -241,9 +370,42 @@ pub(super) async fn encrypt(
         result.as_ref().err().copied().unwrap_or(StatusCode::OK),
     );
     match result {
-        Ok(blob) => Json(blob).into_response(),
+        Ok(blob) => blob.write_response(),
         Err(e) => failure(e),
     }
+}
+
+async fn seal_payload(
+    b: &Binding,
+    plaintext: &[u8],
+    associated: &[u8],
+) -> Result<(Vec<u8>, Vec<u8>), Fail> {
+    let pk = b.request("public-key", Vec::new(), 1216).await?;
+    if format!("xwing-{:x}", Sha256::digest(&*pk)) != b.version {
+        return Err(OFFLINE);
+    }
+    let public = x_wing::EncapsulationKey::try_from(pk.as_slice()).map_err(|_| OFFLINE)?;
+    let mut dek = Zeroizing::new([0; KEY]);
+    getrandom::getrandom(&mut *dek).map_err(|_| OFFLINE)?;
+    let (ct, mut secret) = public.encapsulate();
+    let mut packet = ct.to_vec();
+    let wrapped = if let Some(h) = &b.hqc {
+        #[cfg(feature = "hqc-records")]
+        {
+            dual::wrap(h, &pk, &mut packet, secret.as_ref(), &dek, associated).await
+        }
+        #[cfg(not(feature = "hqc-records"))]
+        {
+            let _ = h;
+            Err(OFFLINE)
+        }
+    } else {
+        record_aead::seal(secret.as_ref(), &dek[..], associated).map_err(|_| OFFLINE)
+    };
+    secret.zeroize();
+    packet.extend_from_slice(&wrapped?);
+    let payload = record_aead::seal(&dek, plaintext, associated).map_err(|_| OFFLINE)?;
+    Ok((packet, payload))
 }
 
 async fn write(
@@ -264,20 +426,7 @@ async fn write(
         .authorize_encrypt(id, Some(&b.domain), None)
         .map_err(|_| StatusCode::FORBIDDEN)?;
     let associated = b.aad(record, &req.aad, &req.context);
-    let pk = b.request("public-key", Vec::new(), 1216).await?;
-    if format!("xwing-{:x}", Sha256::digest(&*pk)) != b.version {
-        return Err(OFFLINE);
-    }
-    let public = x_wing::EncapsulationKey::try_from(pk.as_slice()).map_err(|_| OFFLINE)?;
-    let (ct, mut secret) = public.encapsulate();
-    let mut dek = Zeroizing::new([0; KEY]);
-    getrandom::getrandom(&mut *dek).map_err(|_| OFFLINE)?;
-    let wrapped = record_aead::seal(secret.as_ref(), &dek[..], &associated).map_err(|_| OFFLINE);
-    secret.zeroize();
-    let mut packet = ct.to_vec();
-    packet.extend_from_slice(&wrapped?);
-    let payload =
-        record_aead::seal(&dek, req.plaintext.as_bytes(), &associated).map_err(|_| OFFLINE)?;
+    let (packet, payload) = seal_payload(b, req.plaintext.as_bytes(), &associated).await?;
     let protected_key = state
         .keystore
         .encrypt_authorized_for(
@@ -285,12 +434,19 @@ async fn write(
             &packet,
             &Aad::raw(&associated),
             &Context::raw(req.context.as_bytes()),
-            CiphertextPurpose::ProviderRecordV2(record),
+            b.purpose(record),
         )
         .await
         .map_err(|_| INVALID)?;
+    let xwing = hex::encode(Sha256::digest(&packet[..CT]));
+    let hqc = b
+        .hqc
+        .as_ref()
+        .map(|_| hex::encode(Sha256::digest(&packet[CT..CT + 4433])));
     Ok(Record {
-        format: FORMAT.into(),
+        release_hashes: Some((xwing, hqc)),
+        format: b.format().into(),
+        hqc_version: b.hqc.as_ref().map(|h| h.version.clone()),
         provider_version: b.version.clone(),
         protected_key,
         payload_hex: hex::encode(payload),
@@ -331,7 +487,8 @@ pub(super) async fn decrypt(
 async fn read(state: &Shared, auth: &AuthContext, record: &str, req: Read) -> Result<String, Fail> {
     let blob = req.blob;
     let b = binding(state, auth, &blob.protected_key.key_id, Operation::Decrypt).await?;
-    if blob.format != FORMAT
+    if blob.format != b.format()
+        || blob.hqc_version.as_deref() != b.hqc.as_ref().map(|h| h.version.as_str())
         || blob.provider_version != b.version
         || blob.payload_hex.len() > 2 * (MAX_TEXT + NONCE + TAG)
     {
@@ -351,22 +508,34 @@ async fn read(state: &Shared, auth: &AuthContext, record: &str, req: Read) -> Re
             &blob.protected_key,
             &Aad::raw(&associated),
             &Context::raw(req.context.as_bytes()),
-            CiphertextPurpose::ProviderRecordV2(record),
+            b.purpose(record),
         )
         .await
         .map_err(|_| INVALID)?;
-    if packet.len() != CT + NONCE + KEY + TAG {
-        return Err(INVALID);
-    }
-    let secret = b.request("decapsulate", packet[..CT].to_vec(), KEY).await?;
-    let dek = Zeroizing::new(
-        record_aead::open(
-            secret.as_slice().try_into().map_err(|_| INVALID)?,
-            &packet[CT..],
-            &associated,
+    let dek = if let Some(h) = &b.hqc {
+        #[cfg(feature = "hqc-records")]
+        {
+            dual::unwrap(b, h, &packet, &associated).await?
+        }
+        #[cfg(not(feature = "hqc-records"))]
+        {
+            let _ = h;
+            return Err(INVALID);
+        }
+    } else {
+        if packet.len() != CT + NONCE + KEY + TAG {
+            return Err(INVALID);
+        }
+        let secret = b.request("decapsulate", packet[..CT].to_vec(), KEY).await?;
+        Zeroizing::new(
+            record_aead::open(
+                secret.as_slice().try_into().map_err(|_| INVALID)?,
+                &packet[CT..],
+                &associated,
+            )
+            .map_err(|_| INVALID)?,
         )
-        .map_err(|_| INVALID)?,
-    );
+    };
     let body = hex::decode(blob.payload_hex).map_err(|_| INVALID)?;
     let plain = record_aead::open(
         dek.as_slice().try_into().map_err(|_| INVALID)?,
@@ -397,6 +566,8 @@ impl TryFrom<serde_json::Value> for SourceRecord {
 #[serde(deny_unknown_fields)]
 pub(super) struct Migration {
     blob: SourceRecord,
+    #[serde(default)]
+    candidate: Option<Record>,
     aad: String,
     context: String,
     destination_key_id: String,
@@ -408,6 +579,25 @@ pub(super) async fn migrate(
     Path(record): Path<String>,
     body: Bytes,
 ) -> Response {
+    migration_response(state, auth, record, body, false).await
+}
+
+pub(super) async fn prepare_migration(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path(record): Path<String>,
+    body: Bytes,
+) -> Response {
+    migration_response(state, auth, record, body, true).await
+}
+
+async fn migration_response(
+    state: Shared,
+    auth: AuthContext,
+    record: String,
+    body: Bytes,
+    prepare: bool,
+) -> Response {
     let deadline = tokio::time::Instant::now() + DECRYPT_FLOOR;
     let result = match serde_json::from_slice(&body) {
         Ok(req) => {
@@ -417,10 +607,34 @@ pub(super) async fn migrate(
                 SourceRecord::Legacy(b) => b.key_id.clone(),
             };
             let destination = req.destination_key_id.clone();
-            let result = convert(&state, &auth, &record, req).await;
-            let status = result.as_ref().err().copied().unwrap_or(StatusCode::OK);
-            audit(&state, &auth, "migrate-source", &source, status);
-            audit(&state, &auth, "migrate-destination", &destination, status);
+            let result = convert(&state, &auth, &record, req, prepare).await;
+            let status = result.as_ref().err().copied().unwrap_or(if prepare {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            });
+            audit(
+                &state,
+                &auth,
+                if prepare {
+                    "prepare-source"
+                } else {
+                    "migrate-source"
+                },
+                &source,
+                status,
+            );
+            audit(
+                &state,
+                &auth,
+                if prepare {
+                    "prepare-destination"
+                } else {
+                    "migrate-destination"
+                },
+                &destination,
+                status,
+            );
             result
         }
         Err(_) => Err(INVALID),
@@ -428,7 +642,13 @@ pub(super) async fn migrate(
     state.timing_dummy.burn();
     tokio::time::sleep_until(deadline).await;
     match result {
-        Ok(blob) => Json(blob).into_response(),
+        Ok(blob) => {
+            let mut response = blob.write_response();
+            if prepare {
+                *response.status_mut() = StatusCode::ACCEPTED;
+            }
+            response
+        }
         Err(status) => failure(status),
     }
 }
@@ -438,6 +658,7 @@ async fn convert(
     auth: &AuthContext,
     record: &str,
     req: Migration,
+    prepare: bool,
 ) -> Result<Record, Fail> {
     if !has_scope(&auth.scopes, &Scope::RecordRead) || !has_scope(&auth.scopes, &Scope::RecordWrite)
     {
@@ -448,6 +669,15 @@ async fn convert(
         SourceRecord::Provider(b) => &b.protected_key.key_id,
         SourceRecord::Legacy(b) => &b.key_id,
     };
+    if dest.hqc.is_none()
+        && state
+            .kem_bindings
+            .0
+            .get(source)
+            .is_some_and(|b| b.hqc.is_some())
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
     if !canonical_hex(source, 32) {
         return Err(INVALID);
     }
@@ -498,18 +728,34 @@ async fn convert(
             String::from_utf8(bytes).map_err(|_| INVALID)?
         }
     });
-    let replacement = write(
-        state,
-        auth,
-        &req.destination_key_id,
-        record,
-        EncryptReq {
-            plaintext: plain.to_string(),
-            aad: req.aad.clone(),
-            context: req.context.clone(),
-        },
-    )
-    .await?;
+    let replacement = if let Some(candidate) = req.candidate {
+        if prepare || candidate.protected_key.key_id != req.destination_key_id {
+            return Err(INVALID);
+        }
+        state
+            .enforcer
+            .read()
+            .await
+            .authorize_encrypt(&dest.key_id, Some(&dest.domain), None)
+            .map_err(|_| StatusCode::FORBIDDEN)?;
+        candidate
+    } else {
+        write(
+            state,
+            auth,
+            &req.destination_key_id,
+            record,
+            EncryptReq {
+                plaintext: plain.to_string(),
+                aad: req.aad.clone(),
+                context: req.context.clone(),
+            },
+        )
+        .await?
+    };
+    if prepare {
+        return Ok(replacement);
+    }
     let check = Zeroizing::new(
         read(
             state,
@@ -527,4 +773,122 @@ async fn convert(
         return Err(INVALID);
     }
     Ok(replacement)
+}
+
+#[cfg(feature = "hqc-records")]
+mod dual;
+
+#[cfg(feature = "hqc-records")]
+impl Bindings {
+    pub(super) fn live_keys(&self) -> Result<Vec<KeyId>, &'static str> {
+        if self.0.values().any(|b| b.hqc.is_none()) {
+            return Err("live KEK binding requires both providers");
+        }
+        let mut ids: Vec<_> = self.0.keys().cloned().collect();
+        ids.sort();
+        Ok(ids.into_iter().map(KeyId::new).collect())
+    }
+}
+
+#[cfg(feature = "hqc-records")]
+impl citadel_keystore::keystore::LiveKekCustody for Bindings {
+    fn domain(&self, key: &KeyId) -> Option<&str> {
+        self.0.get(key.as_str()).map(|b| b.domain.as_str())
+    }
+    fn matches_pins(&self, key: &KeyId, sealed: &citadel_keystore::types::LiveKekEnvelope) -> bool {
+        self.0.get(key.as_str()).is_some_and(|b| {
+            b.version == sealed.xwing_version
+                && b.hqc
+                    .as_ref()
+                    .is_some_and(|h| h.version == sealed.hqc_version)
+        })
+    }
+    fn protect<'a>(
+        &'a self,
+        key: &'a KeyId,
+        v: u32,
+        parent: &'a KeyId,
+        pv: u32,
+        inner: &'a str,
+    ) -> citadel_keystore::keystore::CustodyResult<'a, citadel_keystore::types::LiveKekEnvelope>
+    {
+        Box::pin(async move {
+            let b = self.0.get(key.as_str()).ok_or("missing live KEK binding")?;
+            let h = b.hqc.as_ref().ok_or("missing HQC")?;
+            let aad = b.live_aad(v, parent, pv);
+            let (packet, payload) = seal_payload(b, inner.as_bytes(), &aad)
+                .await
+                .map_err(|_| "live KEK protection failed")?;
+            Ok(citadel_keystore::types::LiveKekEnvelope {
+                xwing_version: b.version.clone(),
+                hqc_version: h.version.clone(),
+                packet_hex: hex::encode(packet),
+                payload_hex: hex::encode(payload),
+            })
+        })
+    }
+    fn recover<'a>(
+        &'a self,
+        key: &'a KeyId,
+        v: u32,
+        parent: &'a KeyId,
+        pv: u32,
+        sealed: &'a citadel_keystore::types::LiveKekEnvelope,
+    ) -> citadel_keystore::keystore::CustodyResult<'a, Zeroizing<String>> {
+        Box::pin(async move {
+            let b = self.0.get(key.as_str()).ok_or("missing live KEK binding")?;
+            let h = b.hqc.as_ref().ok_or("missing HQC")?;
+            if b.version != sealed.xwing_version || h.version != sealed.hqc_version {
+                return Err("wrong live KEK pins".into());
+            }
+            let aad = b.live_aad(v, parent, pv);
+            let packet = hex::decode(&sealed.packet_hex).map_err(|_| "invalid live KEK packet")?;
+            let dek = dual::unwrap(b, h, &packet, &aad)
+                .await
+                .map_err(|_| "live KEK custody refused")?;
+            let dek_ref: &[u8; 32] = dek
+                .as_slice()
+                .try_into()
+                .map_err(|_| "invalid live KEK data key")?;
+            let payload =
+                hex::decode(&sealed.payload_hex).map_err(|_| "invalid live KEK payload")?;
+            let bytes = record_aead::open(dek_ref, &payload, &aad)
+                .map_err(|_| "live KEK authentication failed")?;
+            Ok(Zeroizing::new(
+                String::from_utf8(bytes).map_err(|_| "invalid inner envelope")?,
+            ))
+        })
+    }
+}
+
+/// Public approval identifiers from the same packet layout consumed by dual::unwrap.
+#[cfg(feature = "hqc-records")]
+pub(super) fn live_kek_targets(
+    candidate: &citadel_keystore::keystore::LiveKekCandidate,
+) -> Result<serde_json::Value, &'static str> {
+    let mut targets = Vec::new();
+    for version in &candidate.replacement.versions {
+        if version.secret_key_material.is_destroyed() {
+            continue;
+        }
+        let citadel_keystore::types::SecretKeyMaterial::LiveKek(sealed) =
+            &version.secret_key_material
+        else {
+            return Err("candidate is not protected");
+        };
+        let packet = hex::decode(&sealed.packet_hex).map_err(|_| "invalid packet")?;
+        if packet.len() != CT + 4433 + NONCE + KEY + TAG {
+            return Err("invalid packet size");
+        }
+        targets.push(serde_json::json!({
+            "key_version": version.version,
+            "targets": [
+                {"version": sealed.xwing_version, "sha256": hex::encode(Sha256::digest(&packet[..CT]))},
+                {"version": sealed.hqc_version, "sha256": hex::encode(Sha256::digest(&packet[CT..CT+4433]))}
+            ]
+        }));
+    }
+    Ok(serde_json::json!({"key_id": candidate.replacement.id,
+        "domain": candidate.replacement.parent_id,
+        "source_sha256": candidate.source_sha256, "versions": targets}))
 }

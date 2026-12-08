@@ -116,7 +116,9 @@ fn required_scope(path: &str, method: &str) -> Option<Scope> {
         return Some(Scope::RecordWrite);
     }
     if (path.starts_with("/api/v1/records/") || path.starts_with("/api/v2/records/"))
-        && (path.ends_with("/decrypt") || path.ends_with("/migrate"))
+        && (path.ends_with("/decrypt")
+            || path.ends_with("/migrate")
+            || path.ends_with("/migrate/prepare"))
     {
         return Some(Scope::RecordRead);
     }
@@ -389,8 +391,12 @@ impl ApiKeyStore {
 // App state
 // ---------------------------------------------------------------------------
 
+#[cfg(target_os = "linux")]
+mod custody_approval;
 #[cfg(all(target_os = "linux", feature = "kem-records"))]
 mod kem_records;
+#[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
+mod record_inspector;
 
 struct AppState {
     #[cfg(all(target_os = "linux", feature = "kem-records"))]
@@ -1854,39 +1860,44 @@ async fn generate_key(
     // P364: KeyType::Signing must use generate_signing_key() — requires a parent (KEK).
     let parent = req.parent_id.map(|p| KeyId::new(&p));
 
-    let id_result: Result<KeyId, String> =
-        if req.record_suite.is_some() && kt != KeyType::DataEncrypting {
-            Err("record_suite requires a data-encrypting key".into())
-        } else if req.wrapping_suite.is_some()
-            && !matches!(kt, KeyType::KeyEncrypting | KeyType::Domain)
-        {
-            Err("wrapping_suite requires a KEK or Domain key".into())
-        } else if kt == KeyType::Signing {
-            // Signing keys require an explicit parent KEK.
-            // generate_signing_key() uses ML-DSA-65; generate() uses X25519+ML-KEM-768.
-            match parent.clone() {
-                None => Err(
-                    "KeyType::Signing requires a parent_id (must be a KeyEncrypting key)".into(),
-                ),
-                Some(parent_kek) => state
-                    .keystore
-                    .generate_signing_key(&req.name, policy, parent_kek)
-                    .await
-                    .map_err(|e| e.to_string()),
+    let id_result: Result<KeyId, String> = if matches!(
+        req.record_suite,
+        Some(citadel_keystore::types::RecordSuite::DualProvider)
+    ) && !cfg!(feature = "hqc-records")
+    {
+        Err("this build does not support dual-provider records".into())
+    } else if req.record_suite.is_some() && kt != KeyType::DataEncrypting {
+        Err("record_suite requires a data-encrypting key".into())
+    } else if req.wrapping_suite.is_some()
+        && !matches!(kt, KeyType::KeyEncrypting | KeyType::Domain)
+    {
+        Err("wrapping_suite requires a KEK or Domain key".into())
+    } else if kt == KeyType::Signing {
+        // Signing keys require an explicit parent KEK.
+        // generate_signing_key() uses ML-DSA-65; generate() uses X25519+ML-KEM-768.
+        match parent.clone() {
+            None => {
+                Err("KeyType::Signing requires a parent_id (must be a KeyEncrypting key)".into())
             }
-        } else {
-            state
+            Some(parent_kek) => state
                 .keystore
-                .generate_for_suite(
-                    &req.name,
-                    kt,
-                    policy,
-                    parent,
-                    req.record_suite.or(req.wrapping_suite),
-                )
+                .generate_signing_key(&req.name, policy, parent_kek)
                 .await
-                .map_err(|e| e.to_string())
-        };
+                .map_err(|e| e.to_string()),
+        }
+    } else {
+        state
+            .keystore
+            .generate_for_suite(
+                &req.name,
+                kt,
+                policy,
+                parent,
+                req.record_suite.or(req.wrapping_suite),
+            )
+            .await
+            .map_err(|e| e.to_string())
+    };
 
     match id_result {
         Ok(id) => {
@@ -3697,7 +3708,31 @@ fn bootstrap_api_keys(data_dir: &str) -> (ApiKeyStore, String) {
 /// Returns the configured Router ready for serving or in-process testing.
 #[allow(dead_code)]
 pub async fn build_app() -> Router {
+    #[cfg(not(target_os = "linux"))]
+    assert!(
+        std::env::var_os("CITADEL_REQUIRE_CUSTODY_APPROVAL").is_none(),
+        "custody approval requires Linux"
+    );
     let data_dir = std::env::var("CITADEL_DATA_DIR").unwrap_or_else(|_| "./citadel-data".into());
+    std::fs::create_dir_all(&data_dir).expect("cannot create data directory");
+    #[cfg(target_os = "linux")]
+    let anchor = custody_approval::anchor(std::path::Path::new(&data_dir))
+        .expect("invalid custody enrollment");
+    #[cfg(all(target_os = "linux", feature = "kem-records"))]
+    let proposal = kem_records::Proposal::load(std::path::Path::new(&data_dir), false)
+        .expect("invalid custody configuration");
+    #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
+    if let Some(path) = &anchor {
+        custody_approval::check(path, &proposal.digest).expect("custody activation denied");
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(all(feature = "hqc-records", not(feature = "fips")))
+    ))]
+    assert!(
+        anchor.is_none(),
+        "enrolled store requires the Linux HQC custody profile"
+    );
     let seed_demo = std::env::var("CITADEL_SEED_DEMO")
         .map(|v| v == "true")
         .unwrap_or(false);
@@ -3711,9 +3746,6 @@ pub async fn build_app() -> Router {
         .unwrap_or(50);
 
     let api_keys_path = {
-        // P144: create data_dir before bootstrap_api_keys() tries to write api-keys.json
-        std::fs::create_dir_all(&data_dir)
-            .unwrap_or_else(|e| tracing::warn!("could not pre-create data dir: {}", e));
         match std::env::var("CITADEL_API_KEYS_PATH") {
             Ok(path) => {
                 // An externally provisioned authority must never bootstrap from a replica's environment.
@@ -3737,6 +3769,29 @@ pub async fn build_app() -> Router {
             .map(|mut d| d.next().is_none())
             .unwrap_or(true);
     let ks = create_keystore(&data_dir);
+    #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
+    let ks = {
+        let bindings = proposal.bindings(1).expect("invalid KEK binding manifest");
+        for id in bindings.live_keys().expect("invalid live KEK policy") {
+            let key = ks.get(&id).await.expect("live KEK missing from store");
+            if key.key_type != KeyType::KeyEncrypting
+                || key.parent_id.as_ref().map(KeyId::as_str)
+                    != citadel_keystore::keystore::LiveKekCustody::domain(&bindings, &id)
+            {
+                panic!("live KEK binding does not match stored KEK and domain");
+            }
+        }
+        ks.with_live_custody(Arc::new(bindings))
+    };
+    #[cfg(not(all(target_os = "linux", feature = "hqc-records", not(feature = "fips"))))]
+    if std::env::var_os("CITADEL_KEK_BINDINGS").is_some()
+        || matches!(
+            std::env::args().nth(1).as_deref(),
+            Some("--migrate-live-keks" | "--prepare-live-kek" | "--commit-live-kek")
+        )
+    {
+        panic!("live KEK custody requires Linux hqc-records without fips");
+    }
 
     if seed_demo && is_fresh {
         tracing::info!("Fresh data directory - seeding demo keys");
@@ -3782,7 +3837,7 @@ pub async fn build_app() -> Router {
     }
     let state: Shared = Arc::new(AppState {
         #[cfg(all(target_os = "linux", feature = "kem-records"))]
-        kem_bindings: kem_records::Bindings::configured().expect("invalid CITADEL_KEM_BINDINGS"),
+        kem_bindings: proposal.bindings(0).expect("invalid CITADEL_KEM_BINDINGS"),
         authority_deployment,
         external_credentials: std::env::var_os("CITADEL_API_KEYS_PATH").is_some(),
         revocations,
@@ -3874,6 +3929,10 @@ pub async fn build_app() -> Router {
             post(kem_records::decrypt),
         )
         .route(
+            "/api/v2/records/:record_id/migrate/prepare",
+            post(kem_records::prepare_migration),
+        )
+        .route(
             "/api/v2/records/:record_id/migrate",
             post(kem_records::migrate),
         )
@@ -3954,15 +4013,210 @@ async fn main() {
     let log_format = std::env::var("CITADEL_LOG_FORMAT").unwrap_or_else(|_| "pretty".into());
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "citadel_api=info,tower_http=info".into());
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let machine_output = matches!(
+        args.first().map(String::as_str),
+        Some("--inspect-record" | "--prepare-live-kek" | "--commit-live-kek")
+    );
+    use tracing_subscriber::fmt::writer::BoxMakeWriter;
+    let writer = if machine_output {
+        BoxMakeWriter::new(std::io::stderr)
+    } else {
+        BoxMakeWriter::new(std::io::stdout)
+    };
+    let logging = tracing_subscriber::fmt()
+        .with_env_filter(env_filter)
+        .with_writer(writer);
     if log_format == "json" {
-        tracing_subscriber::fmt()
+        logging
             .json()
-            .with_env_filter(env_filter)
             .with_target(true)
             .with_thread_ids(true)
             .init();
     } else {
-        tracing_subscriber::fmt().with_env_filter(env_filter).init();
+        logging.init();
+    }
+
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--custody-proposal" | "--approve-custody")
+    ) {
+        #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
+        {
+            assert_eq!(args.len(), 2, "provide one action or digest");
+            let dir = std::env::var("CITADEL_DATA_DIR").expect("set the enrolled store");
+            let store = std::path::Path::new(&dir);
+            let anchor = custody_approval::anchor(store)
+                .expect("invalid enrollment")
+                .expect("store is not enrolled");
+            if args[0] == "--approve-custody" {
+                custody_approval::approve(&anchor, &args[1]).expect("approval denied");
+            } else {
+                let migrate = match args[1].as_str() {
+                    "serve" => false,
+                    "migrate" => true,
+                    _ => panic!("expected serve or migrate"),
+                };
+                let proposal =
+                    kem_records::Proposal::load(store, migrate).expect("invalid proposal");
+                let mut view = proposal.display().expect("invalid manifests");
+                view["store"] = serde_json::json!(store.canonicalize().expect("resolve store"));
+                view["action"] = serde_json::json!(args[1]);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&view).expect("serialize proposal")
+                );
+            }
+            return;
+        }
+        #[cfg(not(all(target_os = "linux", feature = "hqc-records", not(feature = "fips"))))]
+        panic!("custody approval requires the Linux HQC custody profile");
+    }
+
+    if args.first().map(String::as_str) == Some("--inspect-record") {
+        assert!(
+            args.len() == 1 || args.len() == 2,
+            "provide an optional trusted input JSON file"
+        );
+        #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
+        return record_inspector::run(args.get(1).map(std::path::Path::new))
+            .await
+            .expect("authenticated packet inspection denied");
+        #[cfg(not(all(target_os = "linux", feature = "hqc-records", not(feature = "fips"))))]
+        panic!("live-custody packet inspection requires Linux hqc-records without fips");
+    }
+
+    // Keep the descriptor alive through service shutdown or offline completion.
+    // Participating servers share this lock, and offline conversions exclude them.
+    #[cfg(target_os = "linux")]
+    let _store_migration_guard = {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = std::env::var("CITADEL_DATA_DIR").unwrap_or_else(|_| "./citadel-data".into());
+        std::fs::create_dir_all(&dir).expect("create data directory");
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(std::path::Path::new(&dir).join("live-kek-migration.lock"))
+            .expect("open migration lock");
+        let operation = if matches!(
+            args.first().map(String::as_str),
+            Some("--migrate-live-keks" | "--prepare-live-kek" | "--commit-live-kek")
+        ) {
+            libc::LOCK_EX
+        } else {
+            libc::LOCK_SH
+        };
+        // SAFETY: flock receives a live owned file descriptor and retains no pointer.
+        assert_eq!(
+            unsafe { libc::flock(lock.as_raw_fd(), operation | libc::LOCK_NB) },
+            0,
+            "source store is in use by an API or live KEK migration"
+        );
+        lock
+    };
+
+    #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("--migrate-live-keks" | "--prepare-live-kek" | "--commit-live-kek")
+    ) {
+        let dir = std::env::var("CITADEL_DATA_DIR").expect("set the fenced source directory");
+        let path = std::path::Path::new(&dir);
+        let proposal = kem_records::Proposal::load(path, true).expect("invalid migration proposal");
+        if let Some(anchor) = custody_approval::anchor(path).expect("invalid custody enrollment") {
+            custody_approval::check(&anchor, &proposal.digest).expect("custody migration denied");
+        }
+        let bindings = proposal.bindings(1).expect("invalid live KEK manifest");
+        let ids = bindings.live_keys().expect("invalid live KEK policy");
+        assert!(!ids.is_empty(), "missing live KEK manifest");
+        let previous = proposal
+            .bindings(2)
+            .expect("invalid previous live KEK manifest");
+        let previous_ids = previous.live_keys().expect("invalid previous pins");
+        if std::env::var_os("CITADEL_KEK_PREVIOUS_BINDINGS").is_some() {
+            assert!(
+                ids == previous_ids,
+                "previous and destination manifests must cover the same KEKs"
+            );
+        }
+        let old = (!previous_ids.is_empty())
+            .then_some(&previous as &dyn citadel_keystore::keystore::LiveKekCustody);
+        let store = create_keystore(&dir).with_live_custody(Arc::new(bindings));
+        let args: Vec<_> = std::env::args().skip(1).collect();
+        if args[0] != "--migrate-live-keks" {
+            assert_eq!(args.len(), 3, "provide KEK ID and candidate file");
+            let id = KeyId::new(&args[1]);
+            assert!(ids.contains(&id), "KEK is outside destination manifest");
+            let candidate_path = std::path::Path::new(&args[2]);
+            let candidate: citadel_keystore::keystore::LiveKekCandidate =
+                if args[0] == "--prepare-live-kek" && !candidate_path.exists() {
+                    let candidate = store
+                        .prepare_live_kek(&id, old)
+                        .await
+                        .expect("live KEK preparation failed");
+                    use std::io::Write;
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let parent = candidate_path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| std::path::Path::new("."));
+                    let staged = parent.join(format!(".live-kek-{}.tmp", KeyId::generate()));
+                    let mut file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&staged)
+                        .expect("create temporary candidate");
+                    file.write_all(
+                        &serde_json::to_vec_pretty(&candidate).expect("serialize candidate"),
+                    )
+                    .expect("write candidate");
+                    file.sync_all().expect("sync candidate");
+                    std::fs::hard_link(&staged, candidate_path)
+                        .expect("publish candidate without replacing existing file");
+                    std::fs::remove_file(&staged).expect("remove temporary candidate");
+                    std::fs::File::open(parent)
+                        .expect("open candidate directory")
+                        .sync_all()
+                        .expect("sync candidate directory");
+                    candidate
+                } else {
+                    serde_json::from_slice(&std::fs::read(candidate_path).expect("read candidate"))
+                        .expect("invalid candidate")
+                };
+            assert!(
+                store
+                    .live_kek_candidate_is_current(&id, &candidate)
+                    .await
+                    .expect("check candidate source"),
+                "candidate belongs to an earlier source revision"
+            );
+            if args[0] == "--commit-live-kek" {
+                store
+                    .commit_live_kek(&id, &candidate, old)
+                    .await
+                    .expect("live KEK commit failed");
+                tracing::info!(key=%id, "verified staged live KEK conversion");
+            }
+            println!(
+                "{}",
+                kem_records::live_kek_targets(&candidate).expect("invalid candidate targets")
+            );
+            return;
+        }
+        for id in ids {
+            store
+                .migrate_live_kek(&id, old)
+                .await
+                .expect("offline live KEK migration failed");
+            tracing::info!(key=%id, "verified live KEK conversion");
+        }
+        return;
     }
 
     let port: u16 = std::env::var("CITADEL_PORT")

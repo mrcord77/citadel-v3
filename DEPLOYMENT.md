@@ -46,6 +46,8 @@ Local-pilot startup rejects `CITADEL_MASTER_KEY`, `CITADEL_API_KEY`,
 `CITADEL_ALLOW_PLAINTEXT_KEYS`, `CITADEL_ALLOW_FLAT_DEKS`, and
 `CITADEL_ENV=development`. The replay store must be `file` or `redis`.
 
+See the [root and domain custody scope](citadel-keystore/ROOT_CUSTODY_SCOPE.md) for the implemented hierarchy, recovery procedure, retirement dependencies and fresh functional evidence.
+
 ### Recovery and rotation boundary
 
 - Back up the **root provider file separately**, offline, with owner-only access.

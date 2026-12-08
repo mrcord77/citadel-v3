@@ -89,9 +89,15 @@ pub enum CiphertextPurpose<'a> {
     ReplayProtected,
     StoredRecordV1(&'a str),
     ProviderRecordV2(&'a str),
+    DualProviderRecord(&'a str),
 }
 
 impl CiphertextPurpose<'_> {
+    fn permits(self, suite: Option<RecordSuite>) -> bool {
+        matches!(self, Self::DualProviderRecord(_))
+            == matches!(suite, Some(RecordSuite::DualProvider))
+    }
+
     fn bound_aad(self, domain: &KeyId, key: &KeyId, version: u32, aad: &Aad) -> Aad {
         let mut bytes = Vec::new();
         match self {
@@ -99,11 +105,15 @@ impl CiphertextPurpose<'_> {
                 bytes.extend_from_slice(domain.as_str().as_bytes());
                 bytes.push(b':');
             }
-            Self::StoredRecordV1(record) | Self::ProviderRecordV2(record) => {
+            Self::StoredRecordV1(record)
+            | Self::ProviderRecordV2(record)
+            | Self::DualProviderRecord(record) => {
                 // Legacy AAD starts with a UTF-8 domain. No legacy caller can
                 // construct this prefix, even with arbitrary application AAD.
                 bytes.extend_from_slice(if matches!(self, Self::StoredRecordV1(_)) {
                     b"\xffcitadel-stored-record-v1"
+                } else if matches!(self, Self::DualProviderRecord(_)) {
+                    b"\xffcitadel-record-xwing-hqc1-exp01"
                 } else {
                     b"\xffcitadel-stored-record-v2"
                 });
@@ -136,7 +146,49 @@ pub struct EncryptedBlob {
 // Keystore
 // ---------------------------------------------------------------------------
 
+pub type CustodyResult<'a, T> =
+    Pin<Box<dyn std::future::Future<Output = Result<T, String>> + Send + 'a>>;
+
+pub trait LiveKekCustody: Send + Sync {
+    fn domain(&self, key: &KeyId) -> Option<&str>;
+    fn matches_pins(&self, key: &KeyId, sealed: &LiveKekEnvelope) -> bool;
+    fn protect<'a>(
+        &'a self,
+        key: &'a KeyId,
+        version: u32,
+        parent: &'a KeyId,
+        parent_version: u32,
+        inner: &'a str,
+    ) -> CustodyResult<'a, LiveKekEnvelope>;
+    fn recover<'a>(
+        &'a self,
+        key: &'a KeyId,
+        version: u32,
+        parent: &'a KeyId,
+        parent_version: u32,
+        sealed: &'a LiveKekEnvelope,
+    ) -> CustodyResult<'a, Zeroizing<String>>;
+}
+
+/// Persist this encrypted candidate while the source store is fenced. The source
+/// fingerprint rejects stale preparation after any metadata or lifecycle change.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveKekCandidate {
+    pub format: String,
+    pub source_sha256: String,
+    pub replacement: KeyMetadata,
+}
+
+fn metadata_fingerprint(meta: &KeyMetadata) -> Result<String, String> {
+    use sha2::Digest;
+    let value = serde_json::to_value(meta).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
 pub struct Keystore {
+    live_custody: Option<Arc<dyn LiveKekCustody>>,
     // Bound memory while serializing read-modify-write operations for the same key.
     mutation_locks: [tokio::sync::Mutex<()>; 64],
     storage: Arc<dyn StorageBackend>,
@@ -173,6 +225,266 @@ pub struct Keystore {
 pub const AUTHORITY_SCOPE: &str = "crypto-role-key-state-replay-execution";
 
 impl Keystore {
+    pub fn with_live_custody(mut self, custody: Arc<dyn LiveKekCustody>) -> Self {
+        self.live_custody = Some(custody);
+        self
+    }
+
+    fn live_provider(&self, key: &KeyId) -> Option<&dyn LiveKekCustody> {
+        self.live_custody
+            .as_deref()
+            .filter(|p| p.domain(key).is_some())
+    }
+
+    /// Offline, fenced conversion. Commit the entire key only after verified
+    /// recovery of every non-destroyed version. Repeating verifies existing wraps.
+    pub async fn migrate_live_kek(
+        &self,
+        key: &KeyId,
+        previous: Option<&dyn LiveKekCustody>,
+    ) -> Result<(), String> {
+        let _lock = self.lock_mutation(key).await;
+        let provider = self.live_provider(key).ok_or("missing KEK binding")?;
+        let mut meta = self.get(key).await.map_err(|e| e.to_string())?;
+        if meta.key_type != KeyType::KeyEncrypting
+            || !matches!(meta.state, KeyState::Active | KeyState::Rotated)
+            || meta.parent_id.as_ref().map(KeyId::as_str) != provider.domain(key)
+        {
+            return Err("expected a KEK under the bound domain".into());
+        }
+        let mut changed = false;
+        for kv in &mut meta.versions {
+            if kv.secret_key_material.is_destroyed() {
+                continue;
+            }
+            let parent = meta.parent_id.as_ref().ok_or("missing domain")?;
+            if kv.wrapping_key_id.as_deref() != Some(parent.as_str()) {
+                return Err("unexpected wrapping parent".into());
+            }
+            let pv = kv.wrapping_key_version.ok_or("missing parent version")?;
+            let recovered;
+            let inner = match &kv.secret_key_material {
+                SecretKeyMaterial::CitadelWrapped(inner) if previous.is_none() => {
+                    Some(inner.as_str())
+                }
+                SecretKeyMaterial::LiveKek(sealed) if provider.matches_pins(key, sealed) => None,
+                SecretKeyMaterial::LiveKek(sealed) => {
+                    let old = previous.ok_or("previous live KEK pins required for change")?;
+                    if old.domain(key) != Some(parent.as_str()) || !old.matches_pins(key, sealed) {
+                        return Err("previous live KEK binding mismatch".into());
+                    }
+                    recovered = old.recover(key, kv.version, parent, pv, sealed).await?;
+                    Some(recovered.as_str())
+                }
+                _ => return Err("unexpected KEK material".into()),
+            };
+            if let Some(inner) = inner {
+                let sealed = provider.protect(key, kv.version, parent, pv, inner).await?;
+                if provider
+                    .recover(key, kv.version, parent, pv, &sealed)
+                    .await?
+                    .as_str()
+                    != inner
+                {
+                    return Err("KEK conversion readback failed".into());
+                }
+                kv.secret_key_material = SecretKeyMaterial::LiveKek(sealed);
+                changed = true;
+            }
+            self.unwrap_key_version(key, kv, 0).await?;
+        }
+        if changed {
+            self.storage.put(&meta).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Prepare encrypted replacements without using destination private keys.
+    /// The caller retains the returned candidate durably and obtains leases before commit.
+    pub async fn prepare_live_kek(
+        &self,
+        key: &KeyId,
+        previous: Option<&dyn LiveKekCustody>,
+    ) -> Result<LiveKekCandidate, String> {
+        let _lock = self.lock_mutation(key).await;
+        let provider = self.live_provider(key).ok_or("missing KEK binding")?;
+        let source = self.get(key).await.map_err(|e| e.to_string())?;
+        self.validate_live_kek(&source, provider)?;
+        let mut replacement = source.clone();
+        let parent = source.parent_id.as_ref().ok_or("missing domain")?;
+        for kv in &mut replacement.versions {
+            if kv.secret_key_material.is_destroyed() {
+                continue;
+            }
+            let pv = kv.wrapping_key_version.ok_or("missing parent version")?;
+            let inner = self.migration_inner(key, kv, parent, previous).await?;
+            kv.secret_key_material = SecretKeyMaterial::LiveKek(
+                provider
+                    .protect(key, kv.version, parent, pv, &inner)
+                    .await?,
+            );
+        }
+        Ok(LiveKekCandidate {
+            format: "citadel-live-kek-candidate-v1".into(),
+            source_sha256: metadata_fingerprint(&source)?,
+            replacement,
+        })
+    }
+
+    fn validate_live_kek(
+        &self,
+        meta: &KeyMetadata,
+        provider: &dyn LiveKekCustody,
+    ) -> Result<(), String> {
+        if meta.key_type != KeyType::KeyEncrypting
+            || !matches!(meta.state, KeyState::Active | KeyState::Rotated)
+            || meta.parent_id.as_ref().map(KeyId::as_str) != provider.domain(&meta.id)
+            || meta.versions.iter().any(|v| {
+                !v.secret_key_material.is_destroyed()
+                    && (v.wrapping_key_id.as_deref() != meta.parent_id.as_ref().map(KeyId::as_str)
+                        || v.wrapping_key_version.is_none())
+            })
+        {
+            return Err("expected a live KEK under the bound domain".into());
+        }
+        Ok(())
+    }
+
+    async fn migration_inner(
+        &self,
+        key: &KeyId,
+        kv: &KeyVersion,
+        parent: &KeyId,
+        previous: Option<&dyn LiveKekCustody>,
+    ) -> Result<Zeroizing<String>, String> {
+        match &kv.secret_key_material {
+            SecretKeyMaterial::CitadelWrapped(inner) if previous.is_none() => {
+                Ok(Zeroizing::new(inner.clone()))
+            }
+            SecretKeyMaterial::LiveKek(sealed) => {
+                let provider = self.live_provider(key).ok_or("missing KEK binding")?;
+                let old = if provider.matches_pins(key, sealed) {
+                    provider
+                } else {
+                    previous.ok_or("previous live KEK pins required for change")?
+                };
+                if old.domain(key) != Some(parent.as_str()) || !old.matches_pins(key, sealed) {
+                    return Err("previous live KEK binding mismatch".into());
+                }
+                old.recover(
+                    key,
+                    kv.version,
+                    parent,
+                    kv.wrapping_key_version.ok_or("missing parent version")?,
+                    sealed,
+                )
+                .await
+            }
+            _ => Err("unexpected KEK material".into()),
+        }
+    }
+
+    fn validate_live_candidate(
+        &self,
+        source: &KeyMetadata,
+        candidate: &LiveKekCandidate,
+        provider: &dyn LiveKekCustody,
+    ) -> Result<(), String> {
+        if candidate.format != "citadel-live-kek-candidate-v1"
+            || candidate.replacement.id != source.id
+            || candidate.replacement.versions.len() != source.versions.len()
+        {
+            return Err("invalid live KEK candidate".into());
+        }
+        let mut metadata_only = candidate.replacement.clone();
+        for (original, prepared) in source.versions.iter().zip(&mut metadata_only.versions) {
+            if original.secret_key_material.is_destroyed() {
+                if !prepared.secret_key_material.is_destroyed() {
+                    return Err("candidate resurrected destroyed material".into());
+                }
+            } else if !matches!(&prepared.secret_key_material,
+                SecretKeyMaterial::LiveKek(sealed) if provider.matches_pins(&source.id, sealed))
+            {
+                return Err("candidate destination pins mismatch".into());
+            }
+            prepared.secret_key_material = original.secret_key_material.clone();
+        }
+        if metadata_fingerprint(&metadata_only)? != metadata_fingerprint(source)? {
+            return Err("candidate changed KEK metadata".into());
+        }
+        Ok(())
+    }
+
+    /// Check a persisted preparation without requiring any private provider access.
+    pub async fn live_kek_candidate_is_current(
+        &self,
+        key: &KeyId,
+        candidate: &LiveKekCandidate,
+    ) -> Result<bool, String> {
+        let source = self.get(key).await.map_err(|e| e.to_string())?;
+        let provider = self.live_provider(key).ok_or("missing KEK binding")?;
+        self.validate_live_kek(&source, provider)?;
+        self.validate_live_candidate(&source, candidate, provider)?;
+        let digest = metadata_fingerprint(&source)?;
+        Ok(digest == candidate.source_sha256
+            || digest == metadata_fingerprint(&candidate.replacement)?)
+    }
+
+    /// Verify both source and destination before atomically replacing one fenced KEK.
+    /// Retrying the exact committed candidate verifies destination access again.
+    pub async fn commit_live_kek(
+        &self,
+        key: &KeyId,
+        candidate: &LiveKekCandidate,
+        previous: Option<&dyn LiveKekCustody>,
+    ) -> Result<(), String> {
+        let _lock = self.lock_mutation(key).await;
+        let provider = self.live_provider(key).ok_or("missing KEK binding")?;
+        let source = self.get(key).await.map_err(|e| e.to_string())?;
+        self.validate_live_kek(&source, provider)?;
+        self.validate_live_candidate(&source, candidate, provider)?;
+        let already_committed =
+            metadata_fingerprint(&source)? == metadata_fingerprint(&candidate.replacement)?;
+        if !already_committed && metadata_fingerprint(&source)? != candidate.source_sha256 {
+            return Err("live KEK source changed after preparation".into());
+        }
+        let parent = source.parent_id.as_ref().ok_or("missing domain")?;
+        for (old, new) in source.versions.iter().zip(&candidate.replacement.versions) {
+            if old.secret_key_material.is_destroyed() {
+                continue;
+            }
+            let sealed = match &new.secret_key_material {
+                SecretKeyMaterial::LiveKek(sealed) if provider.matches_pins(key, sealed) => sealed,
+                _ => return Err("candidate destination pins mismatch".into()),
+            };
+            let recovered = provider
+                .recover(
+                    key,
+                    new.version,
+                    parent,
+                    new.wrapping_key_version.ok_or("missing parent version")?,
+                    sealed,
+                )
+                .await?;
+            if !already_committed
+                && recovered.as_str()
+                    != self
+                        .migration_inner(key, old, parent, previous)
+                        .await?
+                        .as_str()
+            {
+                return Err("KEK conversion readback failed".into());
+            }
+            self.unwrap_key_version(key, new, 0).await?;
+        }
+        if !already_committed {
+            self.storage
+                .put(&candidate.replacement)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     async fn lock_mutation(&self, key: &KeyId) -> tokio::sync::MutexGuard<'_, ()> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();
@@ -185,6 +497,7 @@ impl Keystore {
     pub fn new(storage: Arc<dyn StorageBackend>, audit: Arc<dyn AuditSinkSync>) -> Self {
         let master_key = Self::load_master_key_from_env();
         let ks = Self {
+            live_custody: None,
             mutation_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             storage,
             audit: audit.clone(),
@@ -214,6 +527,7 @@ impl Keystore {
         let mut mk = Zeroizing::new([0u8; 32]);
         mk.copy_from_slice(&master_key);
         let ks = Self {
+            live_custody: None,
             mutation_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             storage,
             audit: audit.clone(),
@@ -261,6 +575,7 @@ impl Keystore {
     ) -> Self {
         let master_key = Self::load_master_key_from_env();
         Self {
+            live_custody: None,
             mutation_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             storage,
             audit: audit.clone(),
@@ -426,7 +741,7 @@ impl Keystore {
         let pk =
             hex::decode(&version.public_key_hex).map_err(|e| format!("decode public key: {e}"))?;
         match version.record_suite.unwrap_or_default() {
-            RecordSuite::X25519 => self.envelope.seal(
+            RecordSuite::X25519 | RecordSuite::DualProvider => self.envelope.seal(
                 &PublicKey::from_bytes(&pk).map_err(|_| "invalid public key")?,
                 plaintext,
                 aad,
@@ -452,7 +767,7 @@ impl Keystore {
         context: &Context,
     ) -> Option<Vec<u8>> {
         match version.record_suite.unwrap_or_default() {
-            RecordSuite::X25519 => SecretKey::from_bytes(sk_bytes)
+            RecordSuite::X25519 | RecordSuite::DualProvider => SecretKey::from_bytes(sk_bytes)
                 .ok()
                 .and_then(|sk| self.envelope.open(&sk, ciphertext, aad, context).ok()),
             RecordSuite::P384 => citadel_envelope::P384MlKem1024SecretKey::from_bytes(sk_bytes)
@@ -541,6 +856,21 @@ impl Keystore {
                     let material =
                         self.wrap_with_citadel_key(key_id, version, pid, parent_version, sk_bytes)?;
 
+                    let material = if let Some(provider) = self.live_provider(key_id) {
+                        if provider.domain(key_id) != Some(pid.as_str()) {
+                            return Err("wrong live KEK domain".into());
+                        }
+                        let SecretKeyMaterial::CitadelWrapped(inner) = &material else {
+                            return Err("expected parent envelope".into());
+                        };
+                        SecretKeyMaterial::LiveKek(
+                            provider
+                                .protect(key_id, version, pid, parent_ver_num, inner)
+                                .await?,
+                        )
+                    } else {
+                        material
+                    };
                     return Ok((
                         material,
                         Some(pid.as_str().to_string()),
@@ -552,6 +882,9 @@ impl Keystore {
             }
         }
 
+        if self.live_provider(key_id).is_some() {
+            return Err("bound KEK requires a wrapping domain".into());
+        }
         // No parent or parent is Root/DataEncrypting — use CITADEL_MASTER_KEY.
         let material = self.wrap_with_master_key(key_id, version, sk_bytes)?;
         Ok((material, None, None))
@@ -627,7 +960,41 @@ impl Keystore {
                 ));
             }
 
-            match &kv.secret_key_material {
+            let recovered;
+            let material = match (&kv.secret_key_material, self.live_provider(key_id)) {
+                (SecretKeyMaterial::LiveKek(sealed), Some(provider)) => {
+                    let parent = KeyId::new(
+                        kv.wrapping_key_id
+                            .clone()
+                            .ok_or("missing KEK wrapping parent")?,
+                    );
+                    if provider.domain(key_id) != Some(parent.as_str()) {
+                        return Err("wrong live KEK domain".into());
+                    }
+                    let inner = provider
+                        .recover(
+                            key_id,
+                            kv.version,
+                            &parent,
+                            kv.wrapping_key_version
+                                .ok_or("missing KEK parent version")?,
+                            sealed,
+                        )
+                        .await?;
+                    if !inner.starts_with("ckw:") {
+                        return Err("invalid inner KEK envelope".into());
+                    }
+                    recovered = SecretKeyMaterial::CitadelWrapped(inner.to_string());
+                    &recovered
+                }
+                (SecretKeyMaterial::LiveKek(_), None) => {
+                    return Err("live KEK custody unavailable".into())
+                }
+                (_, Some(_)) => return Err("bound KEK requires dual protection".into()),
+                (plain, None) => plain,
+            };
+            match material {
+                SecretKeyMaterial::LiveKek(_) => Err("invalid nested guard".into()),
                 SecretKeyMaterial::Destroyed => {
                     Err("key material has been destroyed and cannot be recovered".into())
                 }
@@ -884,7 +1251,7 @@ impl Keystore {
 
     fn encryption_keypair(&self, suite: Option<RecordSuite>) -> (String, Zeroizing<Vec<u8>>) {
         match suite.unwrap_or_default() {
-            RecordSuite::X25519 => {
+            RecordSuite::X25519 | RecordSuite::DualProvider => {
                 let (pk, sk) = self.envelope.generate_keypair();
                 (
                     hex::encode(pk.to_bytes()),
@@ -909,6 +1276,13 @@ impl Keystore {
         parent_id: Option<KeyId>,
         record_suite: Option<RecordSuite>,
     ) -> Result<KeyId, GenerateError> {
+        if matches!(record_suite, Some(RecordSuite::DualProvider))
+            && key_type != KeyType::DataEncrypting
+        {
+            return Err(GenerateError(KeystoreError::HierarchyViolation(
+                "dual-provider policy requires a DEK".into(),
+            )));
+        }
         if record_suite.is_some()
             && !matches!(
                 key_type,
@@ -1191,6 +1565,19 @@ impl Keystore {
             }
         }
 
+        if self.live_provider(id).is_some()
+            || meta
+                .versions
+                .iter()
+                .any(|v| matches!(v.secret_key_material, SecretKeyMaterial::LiveKek(_)))
+        {
+            let current = meta.current_key_version().ok_or_else(|| {
+                RotateError(KeystoreError::StorageError("missing KEK version".into()))
+            })?;
+            self.unwrap_key_version(id, current, 0)
+                .await
+                .map_err(|e| RotateError(KeystoreError::StorageError(e)))?;
+        }
         let record_suite = meta
             .current_key_version()
             .ok_or_else(|| {
@@ -1978,6 +2365,11 @@ impl Keystore {
             .current_key_version()
             .ok_or_else(|| EncryptError("no current version".into()))?;
 
+        if !purpose.permits(version.record_suite) {
+            return Err(EncryptError(
+                "record policy requires the matching provider purpose".into(),
+            ));
+        }
         // P225: Bind domain_id to AAD for cross-domain protection
         // Prepend domain_id to AAD so blob from Domain A cannot be interpreted under Domain B
         let domain_id = self
@@ -2199,6 +2591,9 @@ impl Keystore {
             })?
             .clone(); // Clone to avoid holding a reference into `meta` across await.
 
+        if !purpose.permits(key_version.record_suite) {
+            return Err(DecryptError("operation failed".into()));
+        }
         let ciphertext = hex::decode(&blob.ciphertext_hex).map_err(|e| {
             tracing::warn!(key_id = %key_id, error = %e, "decrypt: hex decode failed");
             DecryptError("operation failed".into())

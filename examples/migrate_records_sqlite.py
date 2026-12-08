@@ -18,21 +18,32 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+DUAL_FORMAT = "citadel-record-xwing-hqc1-v51-exp01"
+
+
 def identity(blob):
     if "format" in blob:
         if (
-            blob["format"] != "citadel-record-xwing-v2"
+            blob["format"] not in ("citadel-record-xwing-v2", DUAL_FORMAT)
             or not blob.get("payload_hex")
             or not blob.get("provider_version")
         ):
             raise ValueError("unrecognized provider record")
+        if blob["format"] == DUAL_FORMAT:
+            if not blob.get("hqc_version"):
+                raise ValueError("missing HQC provider version")
+            return 3, blob["protected_key"]["key_id"]
         return 2, blob["protected_key"]["key_id"]
     if not blob.get("ciphertext_hex"):
         raise ValueError("unrecognized legacy record")
     return 1, blob["key_id"]
 
 
-def migrate(db, destination, convert, *, target_format=1, limit=None):
+def migrate(db, destination, convert, *, target_format=1, limit=None, verify=None):
+    if target_format == 3 and verify is None:
+        raise ValueError(
+            "dual-provider migration requires authenticated destination reads"
+        )
     if limit is not None and limit < 1:
         raise ValueError("limit must be positive")
     updated = conflicts = 0
@@ -48,6 +59,8 @@ def migrate(db, destination, convert, *, target_format=1, limit=None):
         for last, version, raw, aad, context in rows:
             old = json.loads(raw)
             if identity(old) == (target_format, destination):
+                if verify is not None:
+                    verify(last, dict(blob=old, aad=aad, context=context))
                 continue
             new = convert(
                 last,
@@ -72,7 +85,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database")
     parser.add_argument("destination")
-    parser.add_argument(
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument(
+        "--dual-provider",
+        action="store_true",
+        help="require the experimental X-Wing plus HQC destination",
+    )
+    profile.add_argument(
         "--tenant-records",
         action="store_true",
         help="migrate v1 or v2 records to a v2 destination",
@@ -81,15 +100,22 @@ if __name__ == "__main__":
         "--limit", type=int, help="maximum conversions attempted this run"
     )
     args = parser.parse_args()
-    version = 2 if args.tenant_records else 1
+    target_format = 3 if args.dual_provider else 2 if args.tenant_records else 1
+    version = min(target_format, 2)
     origin = os.environ["CITADEL_API_URL"].rstrip("/")
     if urlsplit(origin).scheme != "https":
         parser.error("CITADEL_API_URL requires HTTPS")
     token = os.environ["CITADEL_API_KEY"]
     client = build_opener(NoRedirect)
 
-    def convert(record, payload):
-        url = origin + f"/api/v{version}/records/" + quote(record, safe="") + "/migrate"
+    def call(record, payload, operation):
+        url = (
+            origin
+            + f"/api/v{version}/records/"
+            + quote(record, safe="")
+            + "/"
+            + operation
+        )
         req = Request(
             url,
             data=json.dumps(payload).encode(),
@@ -103,7 +129,12 @@ if __name__ == "__main__":
 
     with sqlite3.connect(args.database) as db:
         updated, conflicts = migrate(
-            db, args.destination, convert, target_format=version, limit=args.limit
+            db,
+            args.destination,
+            lambda r, p: call(r, p, "migrate"),
+            target_format=target_format,
+            limit=args.limit,
+            verify=(lambda r, p: call(r, p, "decrypt")) if args.dual_provider else None,
         )
     print(f"Updated {updated} records, encountered {conflicts} concurrent changes.")
     raise SystemExit(2 if conflicts else 0)

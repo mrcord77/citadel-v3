@@ -29,13 +29,32 @@ import (
 	"github.com/cloudflare/circl/kem/xwing"
 )
 
-var algorithms = map[string]kem.Scheme{"xwing": xwing.Scheme(), "ml-kem-768": mlkem768.Scheme(), "ml-kem-1024": mlkem1024.Scheme()}
+type decapsulator func([]byte) ([]byte, error)
+type algorithm struct {
+	seedSize, ciphertextSize int
+	derive                   func([]byte) ([]byte, decapsulator, error)
+}
+
+func circlAlgorithm(s kem.Scheme) algorithm {
+	return algorithm{s.SeedSize(), s.CiphertextSize(), func(seed []byte) ([]byte, decapsulator, error) {
+		pk, sk := s.DeriveKeyPair(seed)
+		raw, err := pk.MarshalBinary()
+		return raw, func(ct []byte) ([]byte, error) { return s.Decapsulate(sk, ct) }, err
+	}}
+}
+
+var algorithms = map[string]algorithm{
+	"xwing":       circlAlgorithm(xwing.Scheme()),
+	"ml-kem-768":  circlAlgorithm(mlkem768.Scheme()),
+	"ml-kem-1024": circlAlgorithm(mlkem1024.Scheme()),
+}
 
 type version struct {
-	scheme kem.Scheme
-	sk     kem.PrivateKey
-	pk     []byte
-	id     string
+	release     bool
+	scheme      algorithm
+	decapsulate decapsulator
+	pk          []byte
+	id          string
 }
 
 func load(name, filename, witnessID string) (*version, error) {
@@ -53,18 +72,17 @@ func load(name, filename, witnessID string) (*version, error) {
 		return nil, errors.New("expected owner-private seed credential")
 	}
 	prefix := []byte(seedPrefix(name, witnessID))
-	encoded, err := io.ReadAll(io.LimitReader(f, int64(len(prefix)+scheme.SeedSize()+1)))
+	encoded, err := io.ReadAll(io.LimitReader(f, int64(len(prefix)+scheme.seedSize+1)))
 	defer clear(encoded)
-	if err != nil || len(encoded) != len(prefix)+scheme.SeedSize() || !bytes.HasPrefix(encoded, prefix) {
+	if err != nil || len(encoded) != len(prefix)+scheme.seedSize || !bytes.HasPrefix(encoded, prefix) {
 		return nil, errors.New("invalid algorithm-bound seed credential")
 	}
-	pk, sk := scheme.DeriveKeyPair(encoded[len(prefix):])
-	raw, err := pk.MarshalBinary()
+	raw, open, err := scheme.derive(encoded[len(prefix):])
 	if err != nil {
 		return nil, err
 	}
 	digest := sha256.Sum256(raw)
-	return &version{scheme, sk, raw, name + "-" + hex.EncodeToString(digest[:])}, nil
+	return &version{scheme: scheme, decapsulate: open, pk: raw, id: name + "-" + hex.EncodeToString(digest[:])}, nil
 }
 
 // Lock the directory itself so removing the active marker does not replace the lock.
@@ -198,8 +216,8 @@ func (v *version) handler(root, witness, witnessID string, allowed uint32) http.
 			var ct []byte
 			if op == "decapsulate" {
 				var err error
-				ct, err = io.ReadAll(io.LimitReader(r.Body, int64(v.scheme.CiphertextSize()+1)))
-				if err != nil || len(ct) != v.scheme.CiphertextSize() {
+				ct, err = io.ReadAll(io.LimitReader(r.Body, int64(v.scheme.ciphertextSize+1)))
+				if err != nil || len(ct) != v.scheme.ciphertextSize {
 					status = 400
 					http.Error(w, "invalid ciphertext size", status)
 					return
@@ -209,7 +227,12 @@ func (v *version) handler(root, witness, witnessID string, allowed uint32) http.
 				var err error
 				result := v.pk
 				if op == "decapsulate" {
-					result, err = v.scheme.Decapsulate(v.sk, ct)
+					if v.release {
+						if err := allowRelease(witness, witnessID, v.id, ct); err != nil {
+							return err
+						}
+					}
+					result, err = v.decapsulate(ct)
 					if err != nil {
 						return err
 					}
@@ -229,10 +252,18 @@ func (v *version) handler(root, witness, witnessID string, allowed uint32) http.
 }
 
 func run(args []string) error {
+	if len(args) > 0 && (args[0] == "link-client" || args[0] == "link-server") {
+		return runProviderLink(args)
+	}
 	if len(args) == 2 && args[0] == "init-witness" {
 		return initWitness(args[1])
 	}
 	var witness, witnessID string
+	release := len(args) > 0 && strings.HasSuffix(args[0], "-release")
+	if release {
+		args = append([]string(nil), args...)
+		args[0] = strings.TrimSuffix(args[0], "-release") + "-guarded"
+	}
 	if len(args) > 0 && strings.HasSuffix(args[0], "-guarded") {
 		lengths := map[string]int{"generate-guarded": 3, "enroll-guarded": 5, "serve-guarded": 6, "disable-guarded": 4}
 		if len(args) != lengths[args[0]] {
@@ -247,6 +278,10 @@ func run(args []string) error {
 		args = append([]string(nil), args[:len(args)-1]...)
 		args[0] = strings.TrimSuffix(args[0], "-guarded")
 	}
+	seedBinding := witnessID
+	if release {
+		seedBinding = "release-v1:" + witnessID
+	}
 	if len(args) == 2 && args[0] == "generate" {
 		scheme, ok := algorithms[args[1]]
 		if !ok {
@@ -256,10 +291,10 @@ func run(args []string) error {
 		if err != nil || (fi.Mode()&os.ModeNamedPipe == 0 && (!fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0)) {
 			return errors.New("redirect seed to credential provisioner")
 		}
-		seed := make([]byte, scheme.SeedSize())
+		seed := make([]byte, scheme.seedSize)
 		defer clear(seed)
 		rand.Read(seed)
-		if _, err = fmt.Fprint(os.Stdout, seedPrefix(args[1], witnessID)); err != nil {
+		if _, err = fmt.Fprint(os.Stdout, seedPrefix(args[1], seedBinding)); err != nil {
 			return err
 		}
 		_, err = os.Stdout.Write(seed)
@@ -281,10 +316,11 @@ func run(args []string) error {
 	if len(args) < 4 {
 		return errors.New("usage: generate ALGORITHM | enroll ALGORITHM SEED AUTHORITY | disable AUTHORITY VERSION | serve ALGORITHM SEED AUTHORITY CLIENT_UID (Unix socket fd 3)")
 	}
-	v, err := load(args[1], args[2], witnessID)
+	v, err := load(args[1], args[2], seedBinding)
 	if err != nil {
 		return err
 	}
+	v.release = release
 	switch {
 	case args[0] == "enroll" && len(args) == 4:
 		if witness != "" {

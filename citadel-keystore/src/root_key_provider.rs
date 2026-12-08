@@ -93,6 +93,14 @@ impl LinuxFileRootKeyProvider {
             .and_then(|_| file.sync_all())
             .map_err(|e| RootKeyError::new(format!("write {}: {e}", path.display())))?;
         drop(file);
+        // Persist the new directory entry before acknowledging custody creation.
+        // Syncing the file alone does not make its name durable after power loss.
+        let parent = path
+            .parent()
+            .ok_or_else(|| RootKeyError::new("root-key path has no parent directory"))?;
+        File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|e| RootKeyError::new(format!("sync {}: {e}", parent.display())))?;
         Self::open(path)
     }
 

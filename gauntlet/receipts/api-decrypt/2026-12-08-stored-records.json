@@ -1,0 +1,192 @@
+{
+  "source_revision": "feb49baf18d038af66a1b7dea6298823e394db0c",
+  "cpu": "AMD Ryzen 7 9700X",
+  "purpose": "Local ML-KEM provider release comparison on stored-record API",
+  "baseline_provider": "0.3.3",
+  "candidate_provider": "0.3.4",
+  "comparison_bounds": {
+    "p95_ratio_upper_max": 1.1,
+    "throughput_ratio_lower_min": 0.95
+  },
+  "target_release_decision": "hold candidate",
+  "experiments": {
+    "control": {
+      "environment": {
+        "binary_sha256": {
+          "current": "91f03110569075b3b2081da0f29234883754ec9800986c27957087a53bb5ff08",
+          "candidate": "91f03110569075b3b2081da0f29234883754ec9800986c27957087a53bb5ff08"
+        },
+        "workload": "stored-record",
+        "host": "Linux-6.6.114.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+        "cpu_affinity": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "pairs": 12,
+        "requests_per_batch": 128,
+        "concurrency": [
+          8,
+          32
+        ],
+        "independent_history": true,
+        "payload_bytes": 1024,
+        "warmup_requests": 16,
+        "replay_store": "file",
+        "order_seed": 20261205,
+        "filesystems": {
+          "data": "tmpfs",
+          "journal": "tmpfs",
+          "checkpoint": "ext2/ext3"
+        }
+      },
+      "measured_plaintexts": 6144,
+      "results": {
+        "8": {
+          "current": {
+            "p50_ms": 13.073563,
+            "p95_ms": 16.8321455,
+            "verified_decrypts_s": 572.6890237844248,
+            "server_cpu_ms_per_decrypt": 1.484375
+          },
+          "candidate": {
+            "p50_ms": 13.019085,
+            "p95_ms": 16.3981265,
+            "verified_decrypts_s": 573.3645780433687,
+            "server_cpu_ms_per_decrypt": 1.484375
+          },
+          "budget": {
+            "p95_ratio_median": 0.9901826805523174,
+            "p95_ratio_upper": 1.014667983831549,
+            "throughput_ratio_median": 0.9966603013300126,
+            "throughput_ratio_lower": 0.9649490187046296,
+            "verdict": "meets budget"
+          }
+        },
+        "32": {
+          "current": {
+            "p50_ms": 26.946187000000002,
+            "p95_ms": 36.3570845,
+            "verified_decrypts_s": 995.3579290110704,
+            "server_cpu_ms_per_decrypt": 1.5625
+          },
+          "candidate": {
+            "p50_ms": 27.14492575,
+            "p95_ms": 36.4363455,
+            "verified_decrypts_s": 984.2393815802241,
+            "server_cpu_ms_per_decrypt": 1.5625
+          },
+          "budget": {
+            "p95_ratio_median": 1.0020905001678648,
+            "p95_ratio_upper": 1.0500956074915961,
+            "throughput_ratio_median": 0.9913609474931859,
+            "throughput_ratio_lower": 0.9758382144599539,
+            "verdict": "meets budget"
+          }
+        }
+      }
+    },
+    "candidate": {
+      "environment": {
+        "binary_sha256": {
+          "current": "91f03110569075b3b2081da0f29234883754ec9800986c27957087a53bb5ff08",
+          "candidate": "5b4d47c6593827413c0dd0d7aa073c08829e2cd01d0f7d0659667ffeac7b3b5b"
+        },
+        "workload": "stored-record",
+        "host": "Linux-6.6.114.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+        "cpu_affinity": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "pairs": 12,
+        "requests_per_batch": 128,
+        "concurrency": [
+          8,
+          32
+        ],
+        "independent_history": true,
+        "payload_bytes": 1024,
+        "warmup_requests": 16,
+        "replay_store": "file",
+        "order_seed": 20261205,
+        "filesystems": {
+          "data": "tmpfs",
+          "journal": "tmpfs",
+          "checkpoint": "ext2/ext3"
+        }
+      },
+      "measured_plaintexts": 6144,
+      "results": {
+        "8": {
+          "current": {
+            "p50_ms": 12.99138175,
+            "p95_ms": 16.606803,
+            "verified_decrypts_s": 579.3118489751678,
+            "server_cpu_ms_per_decrypt": 1.484375
+          },
+          "candidate": {
+            "p50_ms": 13.2929705,
+            "p95_ms": 17.113243500000003,
+            "verified_decrypts_s": 569.7443644405884,
+            "server_cpu_ms_per_decrypt": 1.640625
+          },
+          "budget": {
+            "p95_ratio_median": 1.0205709233122353,
+            "p95_ratio_upper": 1.0845798732077576,
+            "throughput_ratio_median": 0.9850800693338189,
+            "throughput_ratio_lower": 0.9315292799465282,
+            "verdict": "inconclusive"
+          }
+        },
+        "32": {
+          "current": {
+            "p50_ms": 27.193025000000002,
+            "p95_ms": 37.304244,
+            "verified_decrypts_s": 978.0177472609521,
+            "server_cpu_ms_per_decrypt": 1.5625
+          },
+          "candidate": {
+            "p50_ms": 27.282272999999996,
+            "p95_ms": 36.8600785,
+            "verified_decrypts_s": 996.8435786460732,
+            "server_cpu_ms_per_decrypt": 1.8750000000000002
+          },
+          "budget": {
+            "p95_ratio_median": 0.9851855920440573,
+            "p95_ratio_upper": 1.01620813459164,
+            "throughput_ratio_median": 1.0232869867801868,
+            "throughput_ratio_lower": 1.0065377783940848,
+            "verdict": "meets budget"
+          }
+        }
+      }
+    }
+  }
+}

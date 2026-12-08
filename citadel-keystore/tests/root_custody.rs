@@ -140,3 +140,149 @@ fn local_pilot_rejects_environment_root_and_development_escapes() {
     ])
     .is_err());
 }
+
+/// Recover the complete wrapping hierarchy with a freshly opened custody file,
+/// then exercise the authorized data path rather than only parsing a backup.
+#[tokio::test]
+async fn reopened_provider_recovers_full_hierarchy_and_exact_plaintext() {
+    use citadel_core::StateEnforcer;
+    use citadel_envelope::{Aad, Context};
+    use citadel_keystore::{FileBackend, StorageBackend};
+    use tokio::sync::RwLock;
+
+    let dir = secure_dir();
+    let path = dir.path().join("root.key");
+    let provider = LinuxFileRootKeyProvider::create(&path).unwrap();
+    let storage = Arc::new(FileBackend::new(dir.path().join("original")).unwrap());
+    let enforcer = Arc::new(RwLock::new(StateEnforcer::new()));
+    let keystore = Keystore::with_root_key_provider(
+        storage.clone(),
+        Arc::new(InMemoryAuditSink::new()),
+        &provider,
+    )
+    .unwrap()
+    .with_enforcer(enforcer.clone());
+
+    let root = keystore
+        .generate("root", KeyType::Root, None, None)
+        .await
+        .unwrap();
+    keystore.activate(&root).await.unwrap();
+    let domain = keystore
+        .generate("domain", KeyType::Domain, None, Some(root.clone()))
+        .await
+        .unwrap();
+    keystore.activate(&domain).await.unwrap();
+    let project = keystore
+        .generate(
+            "project",
+            KeyType::KeyEncrypting,
+            None,
+            Some(domain.clone()),
+        )
+        .await
+        .unwrap();
+    keystore.activate(&project).await.unwrap();
+    let data = keystore
+        .generate("data", KeyType::DataEncrypting, None, Some(project))
+        .await
+        .unwrap();
+    keystore.activate(&data).await.unwrap();
+    let plaintext: Vec<u8> = (0..=255).cycle().take(4097).collect();
+    let aad = Aad::raw(b"custody-recovery-record");
+    let context = Context::raw(b"custody-recovery-domain");
+    let authorization = {
+        let mut state = enforcer.write().await;
+        state.register_key(data.to_string(), None);
+        state
+            .authorize_encrypt(&data.to_string(), None, None)
+            .unwrap()
+    };
+    let blob = keystore
+        .encrypt_authorized(&authorization, &plaintext, &aad, &context)
+        .await
+        .unwrap();
+    let backup = create_backup_with_provider(&storage.list().unwrap(), &provider).unwrap();
+    drop(keystore);
+    drop(storage);
+    drop(provider);
+    let recovered_root_path = dir.path().join("restored-root.key");
+    fs::copy(&path, &recovered_root_path).unwrap();
+    fs::set_permissions(&recovered_root_path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(LinuxFileRootKeyProvider::open(&path).is_err());
+
+    let reopened = LinuxFileRootKeyProvider::open(&recovered_root_path).unwrap();
+    let recovered = Arc::new(FileBackend::new(dir.path().join("recovered")).unwrap());
+    for metadata in restore_backup_with_provider(&backup, &reopened).unwrap() {
+        recovered.put(&metadata).unwrap();
+    }
+    let recovered_enforcer = Arc::new(RwLock::new(StateEnforcer::new()));
+    let keystore = Keystore::with_root_key_provider(
+        recovered.clone(),
+        Arc::new(InMemoryAuditSink::new()),
+        &reopened,
+    )
+    .unwrap()
+    .with_enforcer(recovered_enforcer.clone());
+    let authorization = {
+        let mut state = recovered_enforcer.write().await;
+        state.register_key(data.to_string(), None);
+        state.authorize_decrypt(&data.to_string(), None).unwrap()
+    };
+    assert_eq!(
+        keystore
+            .decrypt_authorized(&authorization, &blob, &aad, &context)
+            .await
+            .unwrap(),
+        plaintext,
+    );
+    // The domain participates in runtime unwrapping and its revocation denies
+    // the child data operation even with an otherwise valid authorization.
+    keystore
+        .revoke(&domain, "custody recovery denial check")
+        .await
+        .unwrap();
+    let authorization = recovered_enforcer
+        .write()
+        .await
+        .authorize_decrypt(&data.to_string(), None)
+        .unwrap();
+    assert!(keystore
+        .decrypt_authorized(&authorization, &blob, &aad, &context)
+        .await
+        .is_err());
+    drop(keystore);
+    drop(recovered);
+    let restarted = Arc::new(FileBackend::new(dir.path().join("recovered")).unwrap());
+    let restarted_enforcer = Arc::new(RwLock::new(StateEnforcer::new()));
+    let keystore =
+        Keystore::with_root_key_provider(restarted, Arc::new(InMemoryAuditSink::new()), &reopened)
+            .unwrap()
+            .with_enforcer(restarted_enforcer.clone());
+    let authorization = {
+        let mut state = restarted_enforcer.write().await;
+        state.register_key(data.to_string(), None);
+        state.authorize_decrypt(&data.to_string(), None).unwrap()
+    };
+    assert!(keystore
+        .decrypt_authorized(&authorization, &blob, &aad, &context)
+        .await
+        .is_err());
+
+    let wrong = LinuxFileRootKeyProvider::create(dir.path().join("wrong-recovery.key")).unwrap();
+    assert!(restore_backup_with_provider(&backup, &wrong).is_err());
+}
+
+#[test]
+fn interrupted_creation_file_is_rejected_and_preserved_on_retry() {
+    let dir = secure_dir();
+    let path = dir.path().join("partial-root.key");
+    let partial = [0x91, 0x12, 0x73, 0x44, 0x35];
+    fs::write(&path, partial).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    assert!(LinuxFileRootKeyProvider::open(&path).is_err());
+    assert!(LinuxFileRootKeyProvider::create(&path).is_err());
+    assert_eq!(fs::read(&path).unwrap(), partial);
+}

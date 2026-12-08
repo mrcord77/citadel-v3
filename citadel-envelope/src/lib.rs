@@ -52,6 +52,7 @@
 extern crate alloc;
 
 mod aead;
+pub mod provider_context;
 /// AES-GCM for the opt-in Linux provider record format.
 #[cfg(feature = "record-aead")]
 pub mod record_aead {
@@ -79,6 +80,8 @@ mod backend;
 #[cfg(feature = "fips")]
 #[doc(hidden)]
 pub mod backend_awslc;
+#[cfg(feature = "experimental-hqc-records")]
+pub mod hqc_record;
 
 #[cfg(all(feature = "mlkem-native", feature = "fips"))]
 compile_error!("select one ML-KEM provider");
