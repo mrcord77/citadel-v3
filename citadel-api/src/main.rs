@@ -4067,12 +4067,11 @@ async fn main() {
             "provide an optional trusted input JSON file"
         );
         #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
-        record_inspector::run(args.get(1).map(std::path::Path::new))
+        return record_inspector::run(args.get(1).map(std::path::Path::new))
             .await
             .expect("authenticated packet inspection denied");
         #[cfg(not(all(target_os = "linux", feature = "hqc-records", not(feature = "fips"))))]
         panic!("live-custody packet inspection requires Linux hqc-records without fips");
-        return;
     }
 
     // Keep the descriptor alive through service shutdown or offline completion.
