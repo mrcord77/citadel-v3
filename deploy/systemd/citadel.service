@@ -34,7 +34,9 @@ Environment=CITADEL_RATE_LIMIT_BURST=200
 Environment=CITADEL_PORT=8443
 
 # Run doctor check before starting — exits 1 on any FAIL
-ExecStartPre=/usr/bin/citadel doctor
+# Doctor exit 2 contains advisories such as a fresh store; exit 1 blocks startup.
+# Double the dollar so systemd passes the exit-status variable to the shell.
+ExecStartPre=/bin/sh -c '/usr/bin/citadel doctor || [ "$$?" -eq 2 ]'
 ExecStart=/usr/bin/citadel-api
 Restart=on-failure
 RestartSec=5s
