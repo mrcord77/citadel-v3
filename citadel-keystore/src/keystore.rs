@@ -170,6 +170,23 @@ pub trait LiveKekCustody: Send + Sync {
     ) -> CustodyResult<'a, Zeroizing<String>>;
 }
 
+/// Persist this encrypted candidate while the source store is fenced. The source
+/// fingerprint rejects stale preparation after any metadata or lifecycle change.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveKekCandidate {
+    pub format: String,
+    pub source_sha256: String,
+    pub replacement: KeyMetadata,
+}
+
+fn metadata_fingerprint(meta: &KeyMetadata) -> Result<String, String> {
+    use sha2::Digest;
+    let value = serde_json::to_value(meta).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
 pub struct Keystore {
     live_custody: Option<Arc<dyn LiveKekCustody>>,
     // Bound memory while serializing read-modify-write operations for the same key.
@@ -278,6 +295,192 @@ impl Keystore {
         }
         if changed {
             self.storage.put(&meta).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Prepare encrypted replacements without using destination private keys.
+    /// The caller retains the returned candidate durably and obtains leases before commit.
+    pub async fn prepare_live_kek(
+        &self,
+        key: &KeyId,
+        previous: Option<&dyn LiveKekCustody>,
+    ) -> Result<LiveKekCandidate, String> {
+        let _lock = self.lock_mutation(key).await;
+        let provider = self.live_provider(key).ok_or("missing KEK binding")?;
+        let source = self.get(key).await.map_err(|e| e.to_string())?;
+        self.validate_live_kek(&source, provider)?;
+        let mut replacement = source.clone();
+        let parent = source.parent_id.as_ref().ok_or("missing domain")?;
+        for kv in &mut replacement.versions {
+            if kv.secret_key_material.is_destroyed() {
+                continue;
+            }
+            let pv = kv.wrapping_key_version.ok_or("missing parent version")?;
+            let inner = self.migration_inner(key, kv, parent, previous).await?;
+            kv.secret_key_material = SecretKeyMaterial::LiveKek(
+                provider
+                    .protect(key, kv.version, parent, pv, &inner)
+                    .await?,
+            );
+        }
+        Ok(LiveKekCandidate {
+            format: "citadel-live-kek-candidate-v1".into(),
+            source_sha256: metadata_fingerprint(&source)?,
+            replacement,
+        })
+    }
+
+    fn validate_live_kek(
+        &self,
+        meta: &KeyMetadata,
+        provider: &dyn LiveKekCustody,
+    ) -> Result<(), String> {
+        if meta.key_type != KeyType::KeyEncrypting
+            || !matches!(meta.state, KeyState::Active | KeyState::Rotated)
+            || meta.parent_id.as_ref().map(KeyId::as_str) != provider.domain(&meta.id)
+            || meta.versions.iter().any(|v| {
+                !v.secret_key_material.is_destroyed()
+                    && (v.wrapping_key_id.as_deref() != meta.parent_id.as_ref().map(KeyId::as_str)
+                        || v.wrapping_key_version.is_none())
+            })
+        {
+            return Err("expected a live KEK under the bound domain".into());
+        }
+        Ok(())
+    }
+
+    async fn migration_inner(
+        &self,
+        key: &KeyId,
+        kv: &KeyVersion,
+        parent: &KeyId,
+        previous: Option<&dyn LiveKekCustody>,
+    ) -> Result<Zeroizing<String>, String> {
+        match &kv.secret_key_material {
+            SecretKeyMaterial::CitadelWrapped(inner) if previous.is_none() => {
+                Ok(Zeroizing::new(inner.clone()))
+            }
+            SecretKeyMaterial::LiveKek(sealed) => {
+                let provider = self.live_provider(key).ok_or("missing KEK binding")?;
+                let old = if provider.matches_pins(key, sealed) {
+                    provider
+                } else {
+                    previous.ok_or("previous live KEK pins required for change")?
+                };
+                if old.domain(key) != Some(parent.as_str()) || !old.matches_pins(key, sealed) {
+                    return Err("previous live KEK binding mismatch".into());
+                }
+                old.recover(
+                    key,
+                    kv.version,
+                    parent,
+                    kv.wrapping_key_version.ok_or("missing parent version")?,
+                    sealed,
+                )
+                .await
+            }
+            _ => Err("unexpected KEK material".into()),
+        }
+    }
+
+    fn validate_live_candidate(
+        &self,
+        source: &KeyMetadata,
+        candidate: &LiveKekCandidate,
+        provider: &dyn LiveKekCustody,
+    ) -> Result<(), String> {
+        if candidate.format != "citadel-live-kek-candidate-v1"
+            || candidate.replacement.id != source.id
+            || candidate.replacement.versions.len() != source.versions.len()
+        {
+            return Err("invalid live KEK candidate".into());
+        }
+        let mut metadata_only = candidate.replacement.clone();
+        for (original, prepared) in source.versions.iter().zip(&mut metadata_only.versions) {
+            if original.secret_key_material.is_destroyed() {
+                if !prepared.secret_key_material.is_destroyed() {
+                    return Err("candidate resurrected destroyed material".into());
+                }
+            } else if !matches!(&prepared.secret_key_material,
+                SecretKeyMaterial::LiveKek(sealed) if provider.matches_pins(&source.id, sealed))
+            {
+                return Err("candidate destination pins mismatch".into());
+            }
+            prepared.secret_key_material = original.secret_key_material.clone();
+        }
+        if metadata_fingerprint(&metadata_only)? != metadata_fingerprint(source)? {
+            return Err("candidate changed KEK metadata".into());
+        }
+        Ok(())
+    }
+
+    /// Check a persisted preparation without requiring any private provider access.
+    pub async fn live_kek_candidate_is_current(
+        &self,
+        key: &KeyId,
+        candidate: &LiveKekCandidate,
+    ) -> Result<bool, String> {
+        let source = self.get(key).await.map_err(|e| e.to_string())?;
+        let provider = self.live_provider(key).ok_or("missing KEK binding")?;
+        self.validate_live_kek(&source, provider)?;
+        self.validate_live_candidate(&source, candidate, provider)?;
+        let digest = metadata_fingerprint(&source)?;
+        Ok(digest == candidate.source_sha256
+            || digest == metadata_fingerprint(&candidate.replacement)?)
+    }
+
+    /// Verify both source and destination before atomically replacing one fenced KEK.
+    /// Retrying the exact committed candidate verifies destination access again.
+    pub async fn commit_live_kek(
+        &self,
+        key: &KeyId,
+        candidate: &LiveKekCandidate,
+        previous: Option<&dyn LiveKekCustody>,
+    ) -> Result<(), String> {
+        let _lock = self.lock_mutation(key).await;
+        let provider = self.live_provider(key).ok_or("missing KEK binding")?;
+        let source = self.get(key).await.map_err(|e| e.to_string())?;
+        self.validate_live_kek(&source, provider)?;
+        self.validate_live_candidate(&source, candidate, provider)?;
+        let already_committed =
+            metadata_fingerprint(&source)? == metadata_fingerprint(&candidate.replacement)?;
+        if !already_committed && metadata_fingerprint(&source)? != candidate.source_sha256 {
+            return Err("live KEK source changed after preparation".into());
+        }
+        let parent = source.parent_id.as_ref().ok_or("missing domain")?;
+        for (old, new) in source.versions.iter().zip(&candidate.replacement.versions) {
+            if old.secret_key_material.is_destroyed() {
+                continue;
+            }
+            let sealed = match &new.secret_key_material {
+                SecretKeyMaterial::LiveKek(sealed) if provider.matches_pins(key, sealed) => sealed,
+                _ => return Err("candidate destination pins mismatch".into()),
+            };
+            let recovered = provider
+                .recover(
+                    key,
+                    new.version,
+                    parent,
+                    new.wrapping_key_version.ok_or("missing parent version")?,
+                    sealed,
+                )
+                .await?;
+            if !already_committed
+                && recovered.as_str()
+                    != self
+                        .migration_inner(key, old, parent, previous)
+                        .await?
+                        .as_str()
+            {
+                return Err("KEK conversion readback failed".into());
+            }
+            self.unwrap_key_version(key, new, 0).await?;
+        }
+        if !already_committed {
+            self.storage
+                .put(&candidate.replacement)
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
     }

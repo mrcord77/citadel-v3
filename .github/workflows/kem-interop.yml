@@ -1,9 +1,9 @@
 name: Versioned KEM interoperability
 on:
   pull_request:
-    paths: ["citadel-kem/**", "citadel-api/**", "citadel-keystore/**", "citadel-signer/**", "citadel-envelope/**", "Cargo.lock", "scripts/security/tenant_kem_records.py", "scripts/security/tenant_qualification.py", "examples/*records_sqlite.py", "examples/staged_record_migration.py", "examples/retire_tenant_provider.py", "examples/provider_inventory.py", "examples/export_wrapping_inventory.py", "examples/archive_wrapping_key.py", "scripts/security/replica_revocation.py", ".github/workflows/kem-interop.yml"]
+    paths: ["citadel-kem/**", "citadel-api/**", "citadel-keystore/**", "citadel-signer/**", "citadel-envelope/**", "Cargo.lock", "scripts/security/tenant_kem_records.py", "scripts/security/tenant_qualification.py", "examples/*records_sqlite.py", "examples/staged_record_migration.py", "examples/create_release_request.py", "scripts/security/provider_inventory_policy.py", "scripts/security/release_request_catalog.py", "scripts/security/inspect_release_catalog.py", "examples/retire_tenant_provider.py", "examples/provider_inventory.py", "examples/export_wrapping_inventory.py", "examples/archive_wrapping_key.py", "scripts/security/replica_revocation.py", ".github/workflows/kem-interop.yml"]
   push:
-    paths: ["citadel-kem/**", "citadel-api/**", "citadel-keystore/**", "citadel-signer/**", "citadel-envelope/**", "Cargo.lock", "scripts/security/tenant_kem_records.py", "scripts/security/tenant_qualification.py", "examples/*records_sqlite.py", "examples/staged_record_migration.py", "examples/retire_tenant_provider.py", "examples/provider_inventory.py", "examples/export_wrapping_inventory.py", "examples/archive_wrapping_key.py", "scripts/security/replica_revocation.py", ".github/workflows/kem-interop.yml"]
+    paths: ["citadel-kem/**", "citadel-api/**", "citadel-keystore/**", "citadel-signer/**", "citadel-envelope/**", "Cargo.lock", "scripts/security/tenant_kem_records.py", "scripts/security/tenant_qualification.py", "examples/*records_sqlite.py", "examples/staged_record_migration.py", "examples/create_release_request.py", "scripts/security/provider_inventory_policy.py", "scripts/security/release_request_catalog.py", "scripts/security/inspect_release_catalog.py", "examples/retire_tenant_provider.py", "examples/provider_inventory.py", "examples/export_wrapping_inventory.py", "examples/archive_wrapping_key.py", "scripts/security/replica_revocation.py", ".github/workflows/kem-interop.yml"]
 permissions:
   contents: read
 jobs:
@@ -69,4 +69,12 @@ jobs:
           cargo build --locked -p citadel-signer --bin citadel-custodian
           sudo /usr/bin/python3 hqc/external_approval.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian
           sudo /usr/bin/python3 hqc/release_trial.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian
+          cargo build --locked -p citadel-signer --bin citadel-release-request
+          cargo test --locked -p citadel-signer
+          python3 ../scripts/security/provider_inventory_policy.py
+          python3 ../scripts/security/release_request_catalog.py
+          cargo test --locked -p citadel-keystore --test record_inspection
+          sudo /usr/bin/python3 hqc/staged_live_kek.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian ../target/debug/citadel-release-request
+          sudo /usr/bin/python3 hqc/bound_request_trial.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian ../target/debug/citadel-release-request
+          sudo env PATH="$PATH" /usr/bin/python3 hqc/rollover_trial.py "$CITADEL_HQC_BUILD/citadel-kem" interop/target/debug/citadel-kem-independent-client hqc/client.mjs
           sudo /usr/bin/python3 hqc/link_trial.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian

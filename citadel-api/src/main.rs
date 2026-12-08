@@ -3783,7 +3783,10 @@ pub async fn build_app() -> Router {
     };
     #[cfg(not(all(target_os = "linux", feature = "hqc-records", not(feature = "fips"))))]
     if std::env::var_os("CITADEL_KEK_BINDINGS").is_some()
-        || std::env::args().nth(1).as_deref() == Some("--migrate-live-keks")
+        || matches!(
+            std::env::args().nth(1).as_deref(),
+            Some("--migrate-live-keks" | "--prepare-live-kek" | "--commit-live-kek")
+        )
     {
         panic!("live KEK custody requires Linux hqc-records without fips");
     }
@@ -4056,8 +4059,45 @@ async fn main() {
         panic!("custody approval requires the Linux HQC custody profile");
     }
 
+    // Keep the descriptor alive through service shutdown or offline completion.
+    // Participating servers share this lock, and offline conversions exclude them.
+    #[cfg(target_os = "linux")]
+    let _store_migration_guard = {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = std::env::var("CITADEL_DATA_DIR").unwrap_or_else(|_| "./citadel-data".into());
+        std::fs::create_dir_all(&dir).expect("create data directory");
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(std::path::Path::new(&dir).join("live-kek-migration.lock"))
+            .expect("open migration lock");
+        let operation = if matches!(
+            args.first().map(String::as_str),
+            Some("--migrate-live-keks" | "--prepare-live-kek" | "--commit-live-kek")
+        ) {
+            libc::LOCK_EX
+        } else {
+            libc::LOCK_SH
+        };
+        // SAFETY: flock receives a live owned file descriptor and retains no pointer.
+        assert_eq!(
+            unsafe { libc::flock(lock.as_raw_fd(), operation | libc::LOCK_NB) },
+            0,
+            "source store is in use by an API or live KEK migration"
+        );
+        lock
+    };
+
     #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
-    if std::env::args().nth(1).as_deref() == Some("--migrate-live-keks") {
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("--migrate-live-keks" | "--prepare-live-kek" | "--commit-live-kek")
+    ) {
         let dir = std::env::var("CITADEL_DATA_DIR").expect("set the fenced source directory");
         let path = std::path::Path::new(&dir);
         let proposal = kem_records::Proposal::load(path, true).expect("invalid migration proposal");
@@ -4080,6 +4120,68 @@ async fn main() {
         let old = (!previous_ids.is_empty())
             .then_some(&previous as &dyn citadel_keystore::keystore::LiveKekCustody);
         let store = create_keystore(&dir).with_live_custody(Arc::new(bindings));
+        let args: Vec<_> = std::env::args().skip(1).collect();
+        if args[0] != "--migrate-live-keks" {
+            assert_eq!(args.len(), 3, "provide KEK ID and candidate file");
+            let id = KeyId::new(&args[1]);
+            assert!(ids.contains(&id), "KEK is outside destination manifest");
+            let candidate_path = std::path::Path::new(&args[2]);
+            let candidate: citadel_keystore::keystore::LiveKekCandidate =
+                if args[0] == "--prepare-live-kek" && !candidate_path.exists() {
+                    let candidate = store
+                        .prepare_live_kek(&id, old)
+                        .await
+                        .expect("live KEK preparation failed");
+                    use std::io::Write;
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let parent = candidate_path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| std::path::Path::new("."));
+                    let staged = parent.join(format!(".live-kek-{}.tmp", KeyId::generate()));
+                    let mut file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&staged)
+                        .expect("create temporary candidate");
+                    file.write_all(
+                        &serde_json::to_vec_pretty(&candidate).expect("serialize candidate"),
+                    )
+                    .expect("write candidate");
+                    file.sync_all().expect("sync candidate");
+                    std::fs::hard_link(&staged, candidate_path)
+                        .expect("publish candidate without replacing existing file");
+                    std::fs::remove_file(&staged).expect("remove temporary candidate");
+                    std::fs::File::open(parent)
+                        .expect("open candidate directory")
+                        .sync_all()
+                        .expect("sync candidate directory");
+                    candidate
+                } else {
+                    serde_json::from_slice(&std::fs::read(candidate_path).expect("read candidate"))
+                        .expect("invalid candidate")
+                };
+            assert!(
+                store
+                    .live_kek_candidate_is_current(&id, &candidate)
+                    .await
+                    .expect("check candidate source"),
+                "candidate belongs to an earlier source revision"
+            );
+            if args[0] == "--commit-live-kek" {
+                store
+                    .commit_live_kek(&id, &candidate, old)
+                    .await
+                    .expect("live KEK commit failed");
+                tracing::info!(key=%id, "verified staged live KEK conversion");
+            }
+            println!(
+                "{}",
+                kem_records::live_kek_targets(&candidate).expect("invalid candidate targets")
+            );
+            return;
+        }
         for id in ids {
             store
                 .migrate_live_kek(&id, old)

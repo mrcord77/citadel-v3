@@ -62,7 +62,7 @@ export CITADEL_SEED_DEMO=false
 export CITADEL_PORT=39008
 
 $CARGO_BIN build -q -p citadel-api --bin citadel-api
-target/debug/citadel-api >"$workdir/server.log" 2>&1 &
+"${CARGO_TARGET_DIR:-target}/debug/citadel-api" >"$workdir/server.log" 2>&1 &
 server_pid=$!
 
 healthy=0

@@ -237,6 +237,17 @@ impl Binding {
         }
     }
     fn aad(&self, record: &str, aad: &str, context: &str) -> [u8; 32] {
+        if let Some(h) = &self.hqc {
+            return citadel_envelope::provider_context::record_aad(
+                &self.domain,
+                &self.key_id,
+                &self.version,
+                &h.version,
+                record,
+                aad,
+                context,
+            );
+        }
         let mut hash = Sha256::new();
         for field in [
             self.format(),
@@ -249,10 +260,6 @@ impl Binding {
         ] {
             hash.update((field.len() as u64).to_be_bytes());
             hash.update(field.as_bytes());
-        }
-        if let Some(h) = &self.hqc {
-            hash.update((h.version.len() as u64).to_be_bytes());
-            hash.update(h.version.as_bytes());
         }
         hash.finalize().into()
     }
@@ -852,4 +859,36 @@ impl citadel_keystore::keystore::LiveKekCustody for Bindings {
             ))
         })
     }
+}
+
+/// Public approval identifiers from the same packet layout consumed by dual::unwrap.
+#[cfg(feature = "hqc-records")]
+pub(super) fn live_kek_targets(
+    candidate: &citadel_keystore::keystore::LiveKekCandidate,
+) -> Result<serde_json::Value, &'static str> {
+    let mut targets = Vec::new();
+    for version in &candidate.replacement.versions {
+        if version.secret_key_material.is_destroyed() {
+            continue;
+        }
+        let citadel_keystore::types::SecretKeyMaterial::LiveKek(sealed) =
+            &version.secret_key_material
+        else {
+            return Err("candidate is not protected");
+        };
+        let packet = hex::decode(&sealed.packet_hex).map_err(|_| "invalid packet")?;
+        if packet.len() != CT + 4433 + NONCE + KEY + TAG {
+            return Err("invalid packet size");
+        }
+        targets.push(serde_json::json!({
+            "key_version": version.version,
+            "targets": [
+                {"version": sealed.xwing_version, "sha256": hex::encode(Sha256::digest(&packet[..CT]))},
+                {"version": sealed.hqc_version, "sha256": hex::encode(Sha256::digest(&packet[CT..CT+4433]))}
+            ]
+        }));
+    }
+    Ok(serde_json::json!({"key_id": candidate.replacement.id,
+        "domain": candidate.replacement.parent_id,
+        "source_sha256": candidate.source_sha256, "versions": targets}))
 }

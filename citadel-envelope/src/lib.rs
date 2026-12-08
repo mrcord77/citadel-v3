@@ -52,6 +52,7 @@
 extern crate alloc;
 
 mod aead;
+pub mod provider_context;
 /// AES-GCM for the opt-in Linux provider record format.
 #[cfg(feature = "record-aead")]
 pub mod record_aead {

@@ -195,9 +195,9 @@ The experimental Linux `-release` commands provision a provider credential that 
 
 The signed bytes are the ASCII label `citadel-kem-release-v1`, a zero byte, then the witness ID, provider version, lowercase ciphertext SHA-256, decimal start and decimal end. Each field ends in one LF. This signature has a separate purpose from an API activation approval. The provider grants release to its configured Unix client identity. During a valid lease that client can use the approved component secret. Revoking a lease cannot recall a previously delivered secret. Withdrawing the file blocks subsequent releases, but a trusted witness administrator could republish a still-valid signed lease. Prevent clock rollback and retain witness state separately from provider restores.
 
-The normal single-call migration verifies its newly generated destination packet immediately. A destination using mandatory ciphertext leases requires an approval step between writing and verifying the replacement. Use the staged record migration below for these destinations. Live project KEK conversion has its own immediate verification step and is outside this rehearsal.
+The normal single-call migration verifies its newly generated destination packet immediately. A destination using mandatory ciphertext leases requires an approval step between writing and verifying the replacement. Use the staged record migration below for these destinations. For a live project KEK on a mandatory-lease destination, use the separate offline preparation and commit commands. [Staged live project-key migration](STAGED_LIVE_KEK.md)
 
-The provider accepts connections from a supervisor-owned Unix socket. The TLS link below connects that socket to a remote API host. The separate-kernel test uses a serial bridge with fixed data-plane routes to a network-disabled QEMU provider guest. Fixture enrollment, lease publication and restore use a separate test-controller interface which the API cannot call through those routes. Independent physical infrastructure, authenticated linkage of the write catalog to the business request, and independent administration remain deployment work.
+The provider accepts connections from a supervisor-owned Unix socket. The TLS link below connects that socket to a remote API host. The separate-kernel test uses a serial bridge with fixed data-plane routes to a network-disabled QEMU provider guest. Fixture enrollment, lease publication and restore use a separate test-controller interface which the API cannot call through those routes. Deploy the [request approval workflow](REQUEST_APPROVAL.md) with an authoritative business catalog. Independent physical infrastructure, catalog ownership and independent administration remain deployment work.
 
 ### Connecting the API and provider hosts
 
@@ -231,4 +231,15 @@ python3 examples/staged_record_migration.py prepare app.sqlite invoice-17 DESTIN
 python3 examples/staged_record_migration.py commit app.sqlite invoice-17 DESTINATION_KEY_ID
 ```
 
-Repeated preparation for the same destination/revision returns the persisted targets. A verified commit updates the row and removes the pending stage in one SQLite transaction. A repeat after success verifies the current destination ciphertext. The helper is for tenant records migrating into a dual-provider destination; live project KEK conversion uses a separate operation.
+Repeated preparation for the same destination/revision returns the persisted targets. A verified commit updates the row and removes the pending stage in one SQLite transaction. A repeat after success verifies the current destination ciphertext. The helper is for tenant records migrating into a dual-provider destination. Project KEKs use the separate [staged live KEK migration commands](STAGED_LIVE_KEK.md).
+
+### Request-bound offline publication
+
+The [request approval workflow](REQUEST_APPROVAL.md) provides an offline signer,
+two context receipts, a protected publisher and a trusted SQLite request exporter.
+Use it to bind the reviewed deployment, tenant, object, revision, source hash,
+operation and destination to both exact provider targets. The protected publisher
+verifies both complete request signatures and all component signatures before
+installing a lease. Its request catalog belongs to the independent application
+approval channel. Establishing truthful ciphertext mappings when the writer is
+compromised remains a deployment requirement described in that document.
