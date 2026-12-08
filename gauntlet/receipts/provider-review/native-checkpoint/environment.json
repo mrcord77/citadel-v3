@@ -1,0 +1,41 @@
+{
+  "binary_sha256": {
+    "current": "9d31f460461950c60cd5374f9b9731bfd7462f938ef8e5d2489d36ade4226cce",
+    "candidate": "b93b4ec5a5ca55796a94b433b6e2bad55dcb1a8f08d136b9218124b357733c72"
+  },
+  "host": "Linux-6.6.114.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "cpu_affinity": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+  ],
+  "pairs": 12,
+  "requests_per_batch": 128,
+  "concurrency": [
+    8,
+    32
+  ],
+  "independent_history": true,
+  "payload_bytes": 1024,
+  "warmup_requests": 16,
+  "replay_store": "file",
+  "order_seed": 20261205,
+  "filesystems": {
+    "data": "ext2/ext3",
+    "journal": "ext2/ext3",
+    "checkpoint": "ext2/ext3"
+  }
+}

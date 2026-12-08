@@ -1,0 +1,11 @@
+8f6d586f2ea67e3a76151f67873706ee1049b0cb
+rustc 1.96.1 (31fca3adb 2026-06-26)
+binary: rustc
+commit-hash: 31fca3adb283cc9dfd56b49cdee9a96eb9c96ffd
+commit-date: 2026-06-26
+host: x86_64-unknown-linux-gnu
+release: 1.96.1
+LLVM version: 22.1.2
+cd1876cfe814a19dbfda439d80d36eaf5ec17a8923096e6a7acdd9ab3407426e  current
+0d434e72a7df217b906ff3b4bd61cc4af0272a307fff283da9d96d9fc6299af2  candidate
+a4af1a86003f2352ac9bffb11016f46ee24aeb5bf9792aa854b06d34beb9a15e  cli

@@ -32,7 +32,7 @@ Public inputs / public outcomes:
 
 ## ML-KEM-768 timing status
 
-Citadel pins RustCrypto `ml-kem` 0.3.3. This release removed the secret-indexed
+Citadel pins RustCrypto `ml-kem` 0.3.4. Its upstream changes include hardened reduction, equality testing and zeroization. The earlier 0.3.3 release removed the secret-indexed
 CBD noise-sampling table seen in the 0.3.2 ctgrind trace. On 2026-12-03 the
 repository's optimized x86-64 Linux/WSL2 harness completed with zero Memcheck
 errors for both the defined-data control and the secret-marked decapsulation.

@@ -129,7 +129,7 @@ fn red_padded_envelope_is_rejected() {
 
     for pad in [1, 16, 1120] {
         let mut envelope = pristine.clone();
-        envelope.extend(std::iter::repeat(0u8).take(pad));
+        envelope.extend(std::iter::repeat_n(0u8, pad));
         assert!(
             citadel.open(&sk, &envelope, &aad, &ctx).is_err(),
             "padded by {pad}"
