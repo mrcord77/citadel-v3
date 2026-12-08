@@ -26,7 +26,8 @@ from staged_record_migration import stage
 
 class NetworkTrial(Trial):
     def __init__(self, signers, base, guest):
-        super().__init__(signers, guest)
+        super().__init__(signers)
+        self.guest = guest
         self.provider = self.linked_provider
         self.base = base
         self.ca = base / "ca.pem"
@@ -97,6 +98,13 @@ class NetworkTrial(Trial):
                 )
                 request = csr(srv, hostname, ingress)
             server_cert = self.issue(srv, request, hostname, "serverAuth")
+            if index == 0:
+                # The guest clock check below must also cover the alternate client.
+                # An as-yet-invalid alternate would confound the wrong-pin control.
+                alternate = pki / "other"
+                self.issue(
+                    alternate, csr(alternate, "other", egress), "other", "clientAuth"
+                )
             client_cert = self.issue(
                 cli, csr(cli, "api-" + name, egress), "api-" + name, "clientAuth"
             )
@@ -161,13 +169,11 @@ class NetworkTrial(Trial):
 
             out = pki / "api.sock"
             launch(stack, out, cli, fingerprint(server_cert), hostname)
-            pk = check.request(out, version, "public-key")
-            assert len(pk) == (1216 if index == 0 else 2241)
+            disabled = name in getattr(self, "disabled_roles", ())
+            pk = check.request(out, version, "public-key", status=403 if disabled else 200)
+            if not disabled:
+                assert len(pk) == (1216 if index == 0 else 2241)
             if index == 0:
-                alternate = pki / "other"
-                self.issue(
-                    alternate, csr(alternate, "other", egress), "other", "clientAuth"
-                )
                 for case, certdir, pin, dns, local_uid in [
                     ("wrong-server-pin", cli, "0" * 64, hostname, check.APPLICATION),
                     (
@@ -208,7 +214,8 @@ class NetworkTrial(Trial):
                 json.dumps(
                     dict(
                         provider_link=name,
-                        exact_public_key=True,
+                        exact_public_key=not disabled,
+                        disabled_version_denied=disabled,
                         peer=fingerprint(server_cert),
                     )
                 ),

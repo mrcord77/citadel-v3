@@ -28,19 +28,23 @@ def combine(secrets_, cts, pks):
 
 
 @contextlib.contextmanager
-def provider(base, witness, algorithm, uid, service, release=False, client_uid=check.APPLICATION, prefix=()):
+def provider(base, witness, algorithm, uid, service, release=False, client_uid=check.APPLICATION, prefix=(), existing=False):
     profile = "release" if release else "guarded"
-    base.mkdir(mode=0o755)
     authority, seed = base / "authority", base / "seed"
-    authority.mkdir(mode=0o755)
-    witness.mkdir(mode=0o755)
-    subprocess.run([service, "init-witness", witness], check=True)
-    with os.fdopen(os.open(seed, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o400), "wb") as f:
-        subprocess.run([service, f"generate-{profile}", algorithm, witness], stdout=f, check=True)
-    os.chown(seed, uid, uid)
-    version = subprocess.check_output([service, f"enroll-{profile}", algorithm, seed, authority, witness], text=True).strip()
-    shutil.copytree(authority, base / "saved-authority")
-    shutil.copy2(seed, base / "saved-seed")
+    if existing:
+        version = (base / "provider-version").read_text()
+    else:
+        base.mkdir(mode=0o755)
+        authority.mkdir(mode=0o755)
+        witness.mkdir(mode=0o755)
+        subprocess.run([service, "init-witness", witness], check=True)
+        with os.fdopen(os.open(seed, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o400), "wb") as f:
+            subprocess.run([service, f"generate-{profile}", algorithm, witness], stdout=f, check=True)
+        os.chown(seed, uid, uid)
+        version = subprocess.check_output([service, f"enroll-{profile}", algorithm, seed, authority, witness], text=True).strip()
+        (base / "provider-version").write_text(version)
+        shutil.copytree(authority, base / "saved-authority")
+        shutil.copy2(seed, base / "saved-seed")
     sock = base / "socket"
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(str(sock))

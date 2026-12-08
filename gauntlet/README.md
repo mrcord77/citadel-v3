@@ -1,22 +1,10 @@
 # Citadel Adversarial Gauntlet
 
-A free/open-source validation battery that mirrors what an independent
-cryptographic auditor (Trail of Bits, NCC Group, …) runs *before* you pay one.
+This directory contains Citadel's conformance, property, memory-safety, dependency, fuzzing and formal-model checks. Some use independently published vectors or tools. The project maintains the harnesses and interprets the results. See the [validation matrix](../VALIDATION_MATRIX.md) for the latest coverage and outstanding questions, and the [timing record](../TIMING.md) for the scope of timing measurements.
 
-**Purpose:** decide whether Citadel is worth a paid audit. Every tier is a cheap,
-decisive signal. A red at any tier is a "don't send the check yet." Passing the
-whole gauntlet is *necessary but not sufficient* for a paid engagement — it does
-not replace one, it earns the right to book one.
+## Local test environment
 
-This encodes the project's founding lesson (`les_001`): self-grading is not
-validation. Nothing here is a self-assessment; every tier is an external tool or
-an independent oracle run against Citadel's real code, with machine-checked
-pass/fail.
-
-## Canonical environment
-
-Ubuntu WSL2, same as the production suite. Run `bash preflight.sh` first to see
-what tooling is present and get an install hint per missing tool.
+The local Linux runs used Ubuntu under WSL2. Run `bash preflight.sh` from this directory to check tool availability.
 
 ## Tiers
 

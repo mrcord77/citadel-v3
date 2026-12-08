@@ -1,164 +1,73 @@
-# Citadel Quick Start
+# Citadel quick start
 
-## ⚡ Golden Path — One-Command Proof (start here)
+Citadel manages a key hierarchy, application credentials and encrypted records. The default Rust API supports the A3 and A4 envelope suites. The experimental Linux HQC feature adds a separate provider path with X-Wing and HQC custody. Choose that path explicitly when building and provisioning providers.
 
-This is the canonical verification path. It proves the system is correctly deployed
-and working end-to-end. No interpretation required.
+## Build and run locally
 
-```bash
-# 1. Start API in development mode (no secrets needed for local testing)
-./scripts/smoke-test.sh --dev
-```
-
-Expected output:
-```
-ALL TESTS PASSED — 7/7
-Proof: artifacts/citadel_smoke_proof_<timestamp>.json
-```
-
-The smoke test proves: **health → auth rejection → encrypt → decrypt → replay blocked.**
-The JSON proof artifact is written to `artifacts/` for external review.
-
-For production verification (requires a running API):
-```bash
-export CITADEL_MASTER_KEY=$(openssl rand -hex 32)
-# ... generate CITADEL_API_KEY_HASH (see Production Mode below) ...
-docker compose -f deploy/docker/docker-compose.yml up -d
-./scripts/smoke-test.sh --prod --key <your-api-key>
-```
-
----
-
-Two deployment tracks: **Development** (no key wrapping, for local testing) and **Production**
-(full security gates). Follow only the track that matches your use case.
-
----
-
-For a Linux application that needs to establish a shared secret, follow the separate [KEM build, provisioning and client test](citadel-kem/README.md). The Cargo and Compose commands below start the record API.
-
-## Development Mode (local testing only)
-
-Development mode skips at-rest key wrapping and uses in-memory replay protection.
-**Never use this in production or staging.**
-
-### Option A — Cargo (fastest)
+Use the Rust toolchain in the repository CI and a Linux or Windows build environment with its native compiler dependencies.
 
 ```bash
+cargo build --locked -p citadel-api -p citadel-cli --release
+```
+
+For a disposable development instance on loopback, generate a temporary client credential and seed the demo hierarchy.
+
+```bash
+export CITADEL_API_KEY=$(openssl rand -hex 32)
 CITADEL_ENV=development \
 CITADEL_ALLOW_PLAINTEXT_KEYS=1 \
 CITADEL_SEED_DEMO=true \
-cargo run -p citadel-api
+cargo run --locked -p citadel-api --bin citadel-api
 ```
 
-### Option B — Docker (dev compose)
+Development mode permits plaintext key material and memory replay. Keep its data separate from retained application records. The root Docker Compose file also provides development defaults, including a demonstration credential.
 
 ```bash
-# Start with the dev compose (no master key required)
-docker compose up -d   # uses root docker-compose.yml which sets dev mode
-# Dashboard at http://localhost:8443 — sign in with API key: dev-secret
-
-# Or inline (build first — there is no published citadel:v3 image to pull):
-docker build -t citadel:v3 .
-docker run -p 8443:8443 \
-  -e CITADEL_ENV=development \
-  -e CITADEL_ALLOW_PLAINTEXT_KEYS=1 \
-  -e CITADEL_SEED_DEMO=true \
-  -e CITADEL_API_KEY=dev-secret \
-  citadel:v3
+docker compose up --build -d
+curl --fail http://127.0.0.1:8443/health
 ```
 
-### Verify it started
+The health response includes service status and compiled crypto backend. With independent revocation history configured it also checks that history. Provider reachability and the ability to decrypt a particular record have their own checks.
+
+## Retained data on one Linux host
+
+The local-pilot profile reads its root wrapping key from a private file. Generate it once, back it up separately and retain the same file through later restarts.
 
 ```bash
-curl http://localhost:8443/health
-# → {"status":"ok"}
+install -d -m 0700 "$HOME/.local/share/citadel-custody"
+cargo run --locked -p citadel-keystore --bin citadel-root-key -- \
+  init "$HOME/.local/share/citadel-custody/root.key"
+
+export CITADEL_PROFILE=local-pilot
+export CITADEL_ROOT_KEY_FILE="$HOME/.local/share/citadel-custody/root.key"
+export CITADEL_ENV=pilot
+export CITADEL_REPLAY_STORE=file
+export CITADEL_DATA_DIR="$HOME/.local/share/citadel-data"
+unset CITADEL_MASTER_KEY CITADEL_API_KEY CITADEL_ALLOW_PLAINTEXT_KEYS CITADEL_ALLOW_FLAT_DEKS
+
+cargo run --locked -p citadel-api --bin hash-apikey -- --generate
+# Save the KEY value in your client credential store.
+# Set CITADEL_API_KEY_HASH to the HASH value printed by that command.
+cargo run --locked -p citadel-api --bin citadel-api
 ```
 
----
+Set the hash before starting the API. Keep the root file on a Linux filesystem with its required owner-only permissions. The file remains exportable, and service/root access can read it. [Root custody and recovery](citadel-keystore/ROOT_CUSTODY_SCOPE.md)
 
-## Production Mode (single-node, file replay)
+## Containers and Redis
 
-### 1. Generate required secrets
-
-```bash
-# 256-bit master key for at-rest encryption
-export CITADEL_MASTER_KEY=$(openssl rand -hex 32)
-
-# API key hash (keep the plaintext for clients, set the hash in config)
-CITADEL_MASTER_KEY=$CITADEL_MASTER_KEY cargo run --bin hash-apikey -- --generate
-# → API key:  a1b2c3...  (give this to clients)
-# → Hash:     9f86d0...  (set as CITADEL_API_KEY_HASH)
-export CITADEL_API_KEY_HASH=<hash from above>
-```
-
-### 2. Run
+The Dockerfile builds a Redis-capable API. Provision `CITADEL_MASTER_KEY` and `CITADEL_API_KEY_HASH` once using the procedure in the deployment guide, then build and start the production Compose project.
 
 ```bash
-CITADEL_ENV=production \
-CITADEL_MASTER_KEY=$CITADEL_MASTER_KEY \
-CITADEL_API_KEY_HASH=$CITADEL_API_KEY_HASH \
-CITADEL_REPLAY_STORE=file \
-CITADEL_REPLAY_STORE_PATH=./citadel-data/replay.json \
-CITADEL_SEED_DEMO=false \
-./target/release/citadel-api
-```
-
-### 3. Docker (production compose)
-
-```bash
-# Step 1: Generate master key
-export CITADEL_MASTER_KEY=$(openssl rand -hex 32)
-
-# Step 2: Generate API key + hash
-CITADEL_MASTER_KEY=$CITADEL_MASTER_KEY cargo run --bin hash-apikey -- --generate
-# Copy the hash output, then:
-export CITADEL_API_KEY_HASH=<hash from above>
-
-# Step 3: Start production stack (includes Redis)
-docker compose -f deploy/docker/docker-compose.yml up -d
-
-# Step 4: Verify and run doctor
-curl http://localhost:8443/health
+docker compose -f deploy/docker/docker-compose.yml up --build -d
 docker compose -f deploy/docker/docker-compose.yml exec citadel citadel doctor
-# NOTE: doctor validates the container's environment configuration (env vars, key
-# storage structure). It does not query the live API runtime. To verify the API
-# is responding, use: curl http://localhost:8443/health
 ```
 
-> **API key:** Give the plaintext key to clients. The hash is what the server stores.
-> Never commit either to version control.
+The API binds to loopback port 8443. The template retains application and Redis data in separate volumes. Keep one API writer per key/audit data volume. The container default build uses RustCrypto; HQC-enabled remote providers require the separate Linux feature build and enrollment. [Deployment instructions](DEPLOYMENT.md)
 
----
+## Check actual application behavior
 
-## Multi-Node (Redis replay)
+`bash scripts/smoke-test.sh --dev` exercises a small local smoke scenario. Its receipt records only those assertions. For a retained invoice, require an authorized reader to recover the exact submitted bytes, deny unrelated credentials and verify the same result after restart.
 
-```bash
-# Requires binary built with: --features redis-backend
-# Or the provided Docker image (built with this flag by default)
+The [invoice rehearsal](citadel-kem/hqc/INVOICE_REHEARSAL.md) exercises project migration, provider outages, revoked credentials and complete service restore. The [deployment results](deploy/VALIDATION.md) describe the local Compose, systemd, Kubernetes and Windows checks.
 
-CITADEL_ENV=production \
-CITADEL_MASTER_KEY=$CITADEL_MASTER_KEY \
-CITADEL_API_KEY_HASH=$CITADEL_API_KEY_HASH \
-CITADEL_REPLAY_STORE=redis \
-CITADEL_REDIS_URL=redis://localhost:6379 \
-CITADEL_SEED_DEMO=false \
-./target/release/citadel-api
-```
-
----
-
-## Using the API
-
-```bash
-# Encrypt (with API key)
-curl -X POST http://localhost:8443/api/keys/{KEY_ID}/encrypt \
-  -H "Authorization: Bearer <your-api-key>" \
-  -H "Content-Type: application/json" \
-  -d '{"plaintext":"hello world","aad":"my-app","context":"prod"}'
-
-# Decrypt
-curl -X POST http://localhost:8443/api/decrypt \
-  -H "Authorization: Bearer <your-api-key>" \
-  -H "Content-Type: application/json" \
-  -d '{"blob":{...},"aad":"my-app","context":"prod"}'
-```
+For application integration, use the [integration guide](INTEGRATION_GUIDE.md). For upgrades and old records, use the [migration guide](MIGRATION.md). The [validation matrix](VALIDATION_MATRIX.md) and [timing record](TIMING.md) identify remaining limits.

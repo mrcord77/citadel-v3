@@ -9,7 +9,6 @@ use sha2::{Digest, Sha256};
 const PLAINTEXT: &[u8] = b"Citadel envelope v2 deterministic interoperability vector";
 const AAD: &[u8] = b"vector/aad/2026-07-15";
 const CONTEXT: &[u8] = b"vector/context/envelope-v2";
-const A4_SHA256: &str = "7bd16285a951570eccfece79c28a8501c40474f715f0feb2371924d3f220b574";
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/decode_envelope_v2")
@@ -24,8 +23,18 @@ fn gen_a4_fuzz_seeds() {
     )
     .expect("deterministic A4 construction");
 
-    assert_eq!(envelope.len(), 1836);
-    assert_eq!(hex::encode(Sha256::digest(&envelope)), A4_SHA256);
+    // Share the checked vector whose bytes are also verified by the independent
+    // transcript reconstruction in v2_vector_a4.rs.
+    let vector: serde_json::Value =
+        serde_json::from_str(include_str!("vectors/envelope_v2_a4.json")).unwrap();
+    assert_eq!(
+        envelope.len() as u64,
+        vector["envelope_bytes"].as_u64().unwrap()
+    );
+    assert_eq!(
+        hex::encode(Sha256::digest(&envelope)),
+        vector["envelope_sha256"].as_str().unwrap()
+    );
     let info = inspect(&envelope).expect("canonical A4 seed must inspect");
     assert_eq!(info.kem_suite, "P-384+ML-KEM-1024");
 

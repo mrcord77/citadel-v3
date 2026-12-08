@@ -1,264 +1,48 @@
-# Citadel v3 Security Maturity Assessment
+# Citadel security maturity
 
-## Current Status: Beta-Stage Cryptographic Infrastructure
+Updated December 8, 2026.
 
----
+Citadel is an unaudited key management system with a working local deployment rehearsal. The default Rust envelope supports A3 and A4 hybrid encryption. An opt-in Linux deployment adds versioned X-Wing providers and an experimental HQC provider. Selecting that deployment requires its provider services, bindings and custody configuration.
 
-## What This Means
+## Completed local qualification
 
-### ✅ Suitable For
+- An application submitted an invoice, stored its encrypted form and recovered the exact original through authorized HTTP requests.
+- The project wrapping key moved to X-Wing and HQC with two custodian approvals. Missing approvals prevented migration.
+- Operators detected individual provider outages. The running API withheld the invoice until the required provider recovered.
+- Two fresh sessions recovered application state, current credentials, root material, both custodian seeds and both providers after complete service shutdown. New provider kernels preserved the enrolled versions. The revoked contractor stayed denied.
+- Removing restored release grants prevented reads. Fresh signatures from recovered custodians reopened the original invoice.
+- A disabled provider version stayed disabled through another complete service restore.
+- Separate Docker Compose, systemd and local Kubernetes deployments recovered records while retaining replay and revocation decisions.
+- Default, HQC-enabled and FIPS-feature workspace runs passed 461, 462 and 494 tests respectively. These configurations overlap. Explicit volume, permission, known-answer, compatibility, memory-safety and model checks supplement those runs.
 
-- **Beta deployments with active monitoring**
-  - Staged rollout with metrics
-  - Canary deployments
-  - Shadow traffic testing
+The [validation matrix](VALIDATION_MATRIX.md), [invoice acceptance criteria](citadel-kem/hqc/INVOICE_REHEARSAL.md), [deployment validation](deploy/VALIDATION.md) and [upgrade register](citadel-kem/UPGRADE_STATUS.md) define the scope and replay procedures.
 
-- **Pre-production security testing**
-  - Penetration testing
-  - Security audit preparation
-  - Threat model validation
+## Deployment assumptions
 
-- **Internal high-security use cases**
-  - With operational rigor
-  - With incident response procedures
-  - With security expertise available
+The local test environments shared one physical computer. The WSL application/orchestrator kernel stayed running during service recovery. The two provider kernels were replaced, and all test API and TLS processes stopped. Backups and signing identities remained under the same operator.
 
-### ❌ NOT Suitable For
+The file keystore and audit chain require one writer per data volume. Redis coordinates replay claims across processes. Credential revocation across API instances requires a supported shared credential authority. Separate credential files can diverge. Provider witnesses and revocation checkpoints need separately retained current state across application rollback.
 
-- **Mission-critical production without external audit**
-  - No independent cryptographic review
-  - No formal verification *of the full implementation* (the hybrid-combiner secrecy theorem is machine-checked as an abstract model, but the model↔Rust gap and all other components are not proven)
-  - No long-term operational history
+The Linux root provider reads a 32-byte owner-controlled file and keeps its loaded key in process memory. It offers exportable software custody. The [root custody scope](citadel-keystore/ROOT_CUSTODY_SCOPE.md) describes the wrapping dependencies and recovery procedure. An atomic ExternalMaster rekey covering live keys, credentials and all retained backups remains unimplemented.
 
-- **Unmonitored production deployments**
-  - Systems without security telemetry
-  - Deployments without incident response
-  - "Set and forget" installations
+## Remaining qualification
 
-- **Compliance-critical systems**
-  - Without formal security certification
-  - Requiring FIPS 140-2/3 validation (the optional `fips` build routes envelope
-    operations through the AWS-LC FIPS module, but that module's CMVP status is
-    review-in-process at the current pin — NOT validated; see the FIPS-backend
-    section of the factory `CLAIM_EVIDENCE_MATRIX.md`, which controls all wording)
-  - Subject to regulatory audit requirements
+| Work | Current position |
+| --- | --- |
+| Independent physical recovery | Repeat with separate machines, separately administered current state and a second operator. |
+| Intended production workload | Define the deployment's request mix, storage, concurrency and latency requirements, then measure that configuration. Local invoice latency is evidence for the tested workload. |
+| Long-duration operation | Retain operational history and run the intended soak and failure schedule. |
+| Private-byte timing finding | Open. Large whole-key timing differences have a public-matrix contribution. The separate rejection-secret observation needs its own valid calibration, attribution and confirmation. |
+| Independent security review | Open. Internal tools and repeated local tests have no independent reviewer sign-off. |
+| Hardware custody | Deployment-specific hardware-backed custody remains outside the implemented Linux file provider. |
+| Regulatory qualification | Evaluate the actual build, operational environment and required controls. A passing FIPS-feature test does not certify the Citadel product. |
 
----
+## Evidence interpretation
 
-## Security Architecture Strengths
+A capability nonce is consumed once at the keystore boundary. Managed message decryption also consumes a replay claim. Stored-record reads are repeatable while authorized. These are different operations with different expected retry behavior.
 
-### Cryptographic Foundation
-- ✅ Post-quantum hybrid KEM — `0xA3` X25519 + ML-KEM-768 (category 3); `0xA4` P-384 + ML-KEM-1024 (category 5, CNSA-aligned)
-- ✅ Hybrid-combiner secrecy machine-checked in CryptoVerif (both suites, both arms; abstract-combiner model — see THREAT_MODEL "Formal verification")
-- ✅ Post-quantum signing (ML-DSA-65)
-- ✅ Proper key derivation (HKDF-SHA256)
-- ✅ Authenticated encryption (AES-256-GCM)
-- ✅ Constant-time tag comparison
+Local audit logs have hash-chain continuity and fail on a malformed existing chain. An independently retained checkpoint is needed to detect complete replacement or tail deletion. API health reports audit/revocation availability and backend metadata. Provider transport diagnostics and an authorized exact-content canary establish the additional provider and record checks.
 
-### Operational Security
-- ✅ Cryptoperiod enforcement (NIST SP 800-57)
-- ✅ Replay protection with configurable backends
-- ✅ Authorization capability system
-- ✅ Audit logging with witness abstraction
-- ✅ Rate limiting (3-tier)
-- ✅ Threat scoring system
+The optional FIPS build checks linked-module identity and active mode. Consult the runtime field and [supply-chain record](SUPPLY_CHAIN.md) for the current module wording and scope. Pure-Rust seed expansion and ML-DSA signing remain outside that backend's envelope-operation boundary.
 
-### Code Quality
-- ✅ Secret zeroization throughout
-- ✅ Uniform error messages (no info leaks)
-- ✅ Policy-driven key lifecycle
-- ✅ Domain-scoped operations
-- ✅ Graceful degradation under threat
-
----
-
-## Known Limitations and Assumptions
-
-### 1. Authorization Semantics
-
-**Current Behavior**: AuthorizedContext is a **single-use execution capability**
-
-**Implication**: 
-- The issuing enforcer atomically consumes the nonce on first execution validation
-- Repeated validation fails even before TTL expiry
-- TTL remains a maximum lifetime for unused capabilities
-
-**Trust Assumption**:
-- Keystore remains the sole capability-consumption boundary
-- API handlers must not pre-consume capabilities before passing them to Keystore
-
-**Evidence boundary**: Narrow and core/Keystore Ubuntu tests pass; the
-complete two-run judge remains in progress.
-
----
-
-### 2. Audit Witness Trust Model
-
-**Current Modes**:
-- `NoOpWitness`: No external anchoring (dev only)
-- `FileWitness`: Local append-only file (weak external guarantee)
-
-**Implication**:
-- Audit logs can be modified by local attacker with filesystem access
-- No cryptographic proof of log integrity
-- No external immutable anchor
-
-**Trust Assumption**:
-- Filesystem integrity monitoring in place
-- Logs exported to external system
-- Physical/OS security prevents tampering
-
-**Future Enhancement**:
-- Certificate Transparency log integration
-- RFC 3161 timestamping
-- Object-lock storage (S3 Glacier)
-- Merkle tree with periodic publication
-
----
-
-### 3. Replay Durability Boundaries
-
-**See**: `REPLAY_TRUST_BOUNDARIES.md` for complete documentation
-
-**Summary**:
-- Memory: Development only, no durability
-- File: synchronized claims before acknowledgement; no batching window
-- File durability assumes Unix storage honoring fsync; Windows crash behavior remains unverified
-- Distributed: Inherits backend guarantees
-
-**Trust Assumption**: Operator chooses appropriate backend for threat model
-
----
-
-### 4. Trusted Execution Environment
-
-**Assumptions**:
-- Process memory is protected from other processes
-- OS prevents unauthorized file access
-- No side-channel attacks (timing, power, etc.)
-- Secure key storage (HSM/KMS) for master keys
-
-**Not Protected Against**:
-- Compromised OS
-- Physical memory access
-- Side-channel analysis
-- Spectre/Meltdown class attacks
-
----
-
-## Remaining Work Before Production
-
-### 1. External Security Audit (REQUIRED)
-
-- [ ] Independent cryptographic review
-- [ ] Penetration testing
-- [ ] Code audit by security firm
-- [ ] Threat model validation
-- [ ] Compliance assessment (if required)
-
-**Timeline**: 2-4 weeks  
-**Cost**: $20K-$50K typical range
-
----
-
-### 2. Operational Hardening
-
-- [ ] Chaos/crash consistency testing
-- [ ] Long-duration soak testing (>30 days)
-- [ ] Concurrent operation fuzzing
-- [ ] Malformed input fuzzing
-- [ ] Resource exhaustion testing
-- [ ] Graceful degradation validation
-
-**Timeline**: 4-8 weeks  
-**Effort**: 1-2 engineers
-
----
-
-### 3. Documentation Completion
-
-- [ ] Operational runbooks
-- [ ] Incident response procedures
-- [ ] Disaster recovery playbooks
-- [ ] Key rotation procedures
-- [ ] Monitoring/alerting setup
-- [ ] Compliance documentation (if needed)
-
-**Timeline**: 2-4 weeks  
-**Effort**: 1 engineer + ops team
-
----
-
-### 4. Deployment Tooling
-
-- [ ] Terraform/CloudFormation templates
-- [ ] Kubernetes manifests
-- [ ] Docker images
-- [ ] CI/CD pipelines
-- [ ] Automated testing
-- [ ] Canary deployment automation
-
-**Timeline**: 2-4 weeks  
-**Effort**: 1-2 DevOps engineers
-
----
-
-## Security Review History
-
-### Round 1 (Baseline)
-- **Findings**: 10 issues (CRITICAL to MEDIUM)
-- **Status**: All 10 resolved
-- **Verdict**: "Impressive prototype"
-
-### Round 2 (Independent Review #1)
-- **Findings**: 4 issues (CRITICAL to MEDIUM)
-- **Status**: All 4 resolved
-- **Verdict**: "Better, but still has real defects"
-
-### Round 3 (Independent Review #2)
-- **Findings**: 7 issues (CRITICAL to MEDIUM)
-- **Status**: 4/7 critical/high resolved, 3 deferred
-- **Verdict**: "Materially stronger, entering beta-stage"
-
-### Round 4 (Independent Review #3)
-- **Findings**: 6 issues (HIGH to MEDIUM)
-- **Status**: All 6 resolved
-- **Verdict**: "**Serious beta-stage cryptographic infrastructure candidate**"
-
-**Total Issues Found**: 27  
-**Total Issues Resolved**: 27  
-**Convergence**: 100%
-
----
-
-## Trust Statement
-
-**Citadel v3 is a serious beta-stage cryptographic infrastructure project.**
-
-It is NOT:
-- A finished production system
-- Externally audited
-- Formally verified
-- Compliance-certified
-
-It IS:
-- Architecturally sound
-- Cryptographically competent
-- Operationally aware
-- Converging toward production-readiness
-
-**Recommendation**: Use in controlled environments with monitoring, expertise, and incident response capability. Conduct external audit before mission-critical production deployment.
-
----
-
-## Contact and Support
-
-**Security Issues**: Do not open a public issue — see [SECURITY.md](SECURITY.md) for the disclosure process.
-**General Questions**: See [SUPPORT.md](SUPPORT.md)
-**Commercial Support**: See [SUPPORT.md](SUPPORT.md)
-
----
-
-**Document Version**: 1.0  
-**Last Updated**: Round 4 Security Audit  
-**Next Review**: After operational hardening phase
+Historical observations and earlier receipts retain their original revision and environment. The current release documentation supersedes older uncompleted-work checklists; it leaves those receipts available as evidence.

@@ -22,7 +22,7 @@ There is no need for subsequent traffic, an idle timer, or a destructor to save 
 Tests cover normal SIGTERM shutdown after an idle interval and immediate SIGKILL after
 a successful response. They do not simulate physical power failure or certify storage
 hardware. The Unix durability claim assumes that the filesystem and device honor
-sync operations. Windows process/crash behavior remains unverified here.
+sync operations. The fresh Windows HTTP rehearsal checks ordinary restart and prior-message replay refusal. Windows abrupt crash and physical power loss require separate tests.
 
 If a write fails, no successful claim is returned; uncertain claims stay reserved in
 memory. If a failed-decrypt release cannot be persisted, its reservation is restored.
@@ -58,3 +58,13 @@ key metadata and audit storage are not one atomic transaction.
 A local hash chain cannot authenticate an entirely replaced log or detect deletion of
 its tail without an independent trusted checkpoint. External anchoring and distributed
 log ownership are outside this repair.
+
+## December 8 recovery extension
+
+The local systemd, Compose and Kubernetes tests restarted the real application
+with Redis and verified that consumed managed-message ciphertext remained
+denied. Stored-record reads still returned the original content. The VM invoice
+test restored the complete provider services and current credential authority,
+then checked that revoked access stayed denied. These tests supplement the
+replay backend contract. The [validation matrix](VALIDATION_MATRIX.md) identifies
+their environment and limits.

@@ -1,6 +1,6 @@
 # Citadel V3 — Threat Model
 
-**Version:** citadel-v3-0.2.0
+**Edition:** December 8, 2026 source and deployment scope
 **Status:** Unaudited. Claims here are design-level and test-validated, not independently verified.
 
 ---
@@ -11,8 +11,7 @@ A hybrid post-quantum encryption envelope and key management system. It wraps
 plaintext using a hybrid KEM, AES-256-GCM (AEAD), and HKDF-SHA256 (KDF),
 enforces a 4-level key hierarchy, and provides stateful replay protection.
 
-Two wire suites are supported, selected by the suite byte and additively staged
-(the second never alters the first's bytes):
+The default envelope supports two wire suites selected by the suite byte:
 
 - **`0xA3` (default, frozen):** X25519 + ML-KEM-768 — NIST PQ category 3.
 - **`0xA4` (CNSA-aligned):** P-384 + ML-KEM-1024 — NIST PQ category 5. Same
@@ -20,11 +19,17 @@ Two wire suites are supported, selected by the suite byte and additively staged
   packets 033/034 with its own KATs, formal proof, and timing characterization
   (see the corresponding sections below).
 
+The experimental Linux provider API adds explicitly enrolled X-Wing and HQC
+formats. Protecting a project key with both providers also protects descendant
+records through that wrapping dependency. This feature requires hqc-records
+and the HQC-enabled service. The default A3/A4 formats keep their own encoding
+and provider boundary. [Implemented upgrade status](citadel-kem/UPGRADE_STATUS.md)
+
 ---
 
 ## Local KEM service trust boundary
 
-The operator and the KEM process can access the private seed. The authorized workload receives the shared secret. Processes sharing its UID share its authority, so use separate UIDs for workloads that must be isolated. The service checks the active marker on each key operation. Disable persisted across a process restart in testing. Restoring an older active marker can reverse that decision. For v2 records, the API enforces tenant scopes and resolves the enrolled logical key before using the socket. A compromised shared API process has its workload UID's socket rights. Single-authority versions require current operator-retained state after restore. [Tenant record boundary](citadel-kem/TENANT_RECORDS.md) · [Service design](citadel-kem/README.md) · [Test evidence](VALIDATION_MATRIX.md#versioned-kem-service)
+The operator and the KEM process can access the private seed. The authorized workload receives the shared secret. Processes sharing its UID share its authority, so use separate UIDs for workloads that must be isolated. The service checks the active marker on each key operation. Disable persisted across a process restart in testing. Restoring an older active marker can reverse that decision. For v2 records, the API enforces tenant scopes and resolves the enrolled logical key before using the socket. A compromised shared API process has its workload UID's socket rights. Single-authority versions require current operator-retained state after restore. [Tenant record boundary](citadel-kem/TENANT_RECORDS.md) · [Service design](citadel-kem/README.md) · [Test evidence](VALIDATION_MATRIX.md#required-behavior-and-replay-entry-points)
 
 Guarded versions bind the seed to a separately retained witness and require current authorization from both stores. Simultaneous rollback of the witness and provider to matching active states is outside this model. Operator custody of the witness and completeness of the backup inventory are deployment assumptions. [Guarded recovery](citadel-kem/GUARDED_RECOVERY.md)
 
@@ -68,9 +73,7 @@ on the tested x86-64 host. The 0.3.3 CBD fix and its regression checks are recor
 screen in both the RustCrypto release provider and libcrux while random-label
 controls passed; an independent monotonic-clock sample corroborated a tiny
 distribution effect. This is retained as a local/co-resident side-channel
-limitation, not attributed to a proved root cause. Fixed-server-key,
-attacker-controlled ciphertext, tag, and AAD classes pass the frozen dudect
-screen. See `TIMING.md` for scope and wording.
+limitation, not attributed to a proved root cause. Historical fixed-server-key ciphertext, tag and AAD classes passed their recorded screens. See `TIMING.md` for scope and wording.
 
 For the `0xA4` P-384 arm, the shipped ECDH path is designed and
 implemented constant-time (`p384` 0.14.0 uses `subtle` + constant-time formulas; the
@@ -82,30 +85,29 @@ dudect is one-sided (it can reject constant-time, never prove it), the claim's c
 the same independent-audit gate as the ML-KEM provider, not a timing run. The attacker-
 controlled / remote P-384 class passes (`|t|` ≤ 2.9).
 
-### Formal verification (scope-limited — see below)
-The **hybrid-combiner secrecy theorem** is machine-checked in CryptoVerif 2.12 for
-**both suites and both arms** (`gauntlet/tier12_combiner_proof/`): if the surviving
-component KEM is IND-CCA2, the KDF-derived key is secret even if the other component
-is fully broken. `0xA3`: X25519 and ML-KEM-768 arms, verified at the
-full-faithful CCA level with an explicit SHA3-256 collision term. `0xA4`: P-384 and
-ML-KEM-1024 arms, both `RESULT Proved secrecy of K`, exit 0, no `admit`.
-An independent adversarial falsification audit ran 8+ probes and found no cryptographic
-façade.
+### Formal model scope
 
-**This is a proof of the abstract combiner (random-oracle KDF model), not of the Rust
-implementation.** The model↔code gap is covered by the other gauntlet tiers (ACVP/Wycheproof
-KATs, proptest, fuzz, Miri, ctgrind), not by these proofs. No other component (key hierarchy,
-replay store, API layer) is formally verified; those rest on tests, vectors, and code review.
+CryptoVerif 2.12 produced secrecy results for the A3/A4 CTD2 combiner models,
+both arms, under their explicit component-KEM and random-oracle assumptions.
+The files and retained receipts are in gauntlet/tier12_combiner_proof.
+These are abstract models. Vectors, properties, memory tests and measurements
+supply separate implementation evidence; model-to-code equivalence remains
+unproved.
 
-### Audit certification
-The system has not been independently audited. No third party has reviewed the
-implementation for security flaws.
+### Independent review
 
-### HSM-grade key protection
-Keys at rest are protected by AES-256-GCM wrapping under CITADEL_MASTER_KEY.
-CITADEL_MASTER_KEY is loaded from an environment variable — not from an HSM,
-TPM, or hardware security boundary. Key material exists in process memory
-during operations.
+Independent security review of the implementation remains open. The internal
+test and model campaigns retain their own inputs, results and assumptions.
+
+### Root custody and host compromise
+
+ExternalMaster protects upper hierarchy secrets with AES-256-GCM. The Linux
+local-pilot profile loads it through an owner-controlled file provider; the
+ordinary profile can load CITADEL_MASTER_KEY from the environment. Both retain
+loaded material in software memory. The [root custody scope](citadel-keystore/ROOT_CUSTODY_SCOPE.md)
+lists the actual Root, Domain and child-key recovery dependencies.
+Hardware-backed custody and deployment-wide ExternalMaster rekey require
+their own implementation and qualification.
 
 ### Multi-node replay safety (without Redis)
 The FileReplayStore is safe for single-node deployments. Multiple API instances
@@ -114,28 +116,27 @@ replay. Multi-node replay safety requires the Redis backend
 (`CITADEL_REPLAY_STORE=redis`).
 
 ### Network-level attack resistance
-Citadel is not a transport security protocol. It does not replace TLS/HPKE
-for interactive sessions. MITM, downgrade, and traffic analysis attacks at
-the network layer are out of scope.
+The encryption envelope does not establish an interactive transport session.
+The optional provider link uses pinned mutual TLS and kernel-checked local UID
+access. Wrong pin, retired client, wrong hostname and wrong UID controls are
+tested. API transport still needs the deployment's HTTPS configuration, trusted
+termination and network policy. Traffic analysis and host compromise require
+their own deployment controls.
 
 ### FIPS validation
 The primitives used (ML-KEM-768, AES-256-GCM, HKDF-SHA256) follow NIST
 standards. Citadel itself has not undergone FIPS 140-3 validation.
 
-An optional `--features fips` build routes the v2 envelope's
-cryptographic operations for both suites through the AWS-LC FIPS module, pinned to
-the CMVP-validated build (AWS-LC-FIPS 3.1.0 via `aws-lc-fips-sys 0.13.11`, certs
-#5298/#5314), with wire bytes proven identical to the default build. Scope, honestly
-stated:
-- The AWS-LC-FIPS module itself is CMVP-validated at this pin. That does not make
-  Citadel a FIPS-validated or FIPS-compliant product — see SECURITY_MATURITY.md.
-- ML-KEM key expansion from stored seeds and key generation execute in pure Rust;
-  ML-DSA-65 signing is pure Rust on ALL builds (aws-lc-rs exposes no FIPS-mode
-  ML-DSA at this version).
-- FIPS mode is asserted active at runtime; the module's integrity check is
-  fail-closed (upstream-documented).
-Controlling record: SUPPLY_CHAIN.md (§AWS-LC) and SECURITY_MATURITY.md. This
-document must never state a stronger claim than those.
+An optional fips build selects the pinned AWS-LC backend for supported envelope
+operations. Local tests verify module identity, active mode, entropy state and
+compatible wire output. The runtime field reports module identity and mode;
+validation of the installed deployment depends on its module policy and
+operational environment.
+
+ML-KEM seed expansion and ML-DSA signing remain pure Rust paths. The
+[supply-chain record](SUPPLY_CHAIN.md) controls dependency pins, exceptions and
+build requirements. A local FIPS-feature pass supplies evidence for that build.
+Citadel has no product certification.
 
 ---
 
@@ -164,7 +165,7 @@ document must never state a stronger claim than those.
 
 | Primitive | Algorithm | Standard | Crate | Version | Status |
 |-----------|-----------|----------|-------|---------|--------|
-| KEM classical (`0xA3`) | X25519 ECDH | RFC 7748 | x25519-dalek | 2.x | Stable |
+| KEM classical (`0xA3`) | X25519 ECDH | RFC 7748 | x25519-dalek | 3.x | Stable |
 | KEM classical (`0xA4`) | P-384 ECDH | NIST SP 800-186 / SEC1 | p384 | =0.14.0 | RustCrypto pure Rust; `subtle` + constant-time formulas, generated assembly not vendor-assessed; not independently audited |
 | KEM post-quantum (`0xA3`) | ML-KEM-768 | NIST FIPS 203 | ml-kem | =0.3.3 | RustCrypto pure Rust; not independently audited |
 | KEM post-quantum (`0xA4`) | ML-KEM-1024 | NIST FIPS 203 | ml-kem | =0.3.3 | RustCrypto pure Rust; not independently audited |

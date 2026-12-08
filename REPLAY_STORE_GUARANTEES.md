@@ -13,8 +13,8 @@ never deleted before replacement. There is no batching or five-second idle windo
 
 Acknowledged claims survive ordinary restart and abrupt process termination while
 within the configured TTL, assuming a Unix filesystem/storage stack honoring fsync.
-Power-loss durability depends on that storage contract; Windows crash durability has
-not been verified by the Linux tests. SIGTERM/SIGINT handling drains active HTTP
+Power-loss durability depends on that storage contract. The Windows HTTP rehearsal checked ordinary restart and replay refusal.
+Windows abrupt crash and physical power-loss durability require separate evidence. SIGTERM/SIGINT handling drains active HTTP
 requests, but replay durability does not depend on that handler or destructors.
 
 A claim-write error is returned to the caller. Its in-memory reservation is retained

@@ -1,71 +1,60 @@
-# SDK Integration Guide
+# Application integration guide
 
-This document explains how to integrate Citadel V3 into your application or existing codebase.
+Citadel exposes a managed-key HTTP API, a Rust envelope library, a CLI and an optional Linux provider service. Select the interface according to which component owns authorization, key lifecycle and persistence.
 
-> **Note:** This guide was written before the five-crate workspace structure. The standalone
-> `citadel.rs` CLI artifact (keygen/seal/open) referenced below **no longer exists**. The
-> production CLI is `citadel-cli/src/main.rs` built as `citadel` binary via the workspace.
+## Managed encrypted records
 
-For versioned public-key retrieval and decapsulation, use the [Linux KEM service interface](citadel-kem/README.md). It uses a separate Unix socket and authorizes the local calling workload by UID.
+Applications that need Citadel to enforce tenant credentials, rotation and revocation should use the record API. Provision the hierarchy `Root -> Domain -> KeyEncrypting -> DataEncrypting` with an administrator, then issue separate application credentials with the required domain and scopes.
 
-For opt-in records that need both tenant authorization and X-Wing decapsulation, see the [v2 HTTP request and storage contract](citadel-kem/TENANT_RECORDS.md#write-and-read).
+- A writer needs `record-write` and `encrypt` for record creation.
+- A reader needs `record-read` and authorization for the record's domain.
+- Keep the returned encrypted blob, record identifier, AAD and context together. Store an application revision alongside them.
+- A stored-record read may be repeated while authorization and its key hierarchy remain valid.
+- The legacy `/api/decrypt` message path consumes a replay claim. A second successful use of the same message is refused.
 
-## Current workspace structure
+The v1 record routes use the locally managed hierarchy.
 
-```
-citadel_v3/
-├── citadel-envelope/   # Hybrid KEM + wire format (X25519 + ML-KEM-768 + AES-256-GCM)
-├── citadel-keystore/   # Key lifecycle, hierarchy, replay, audit
-├── citadel-api/        # Axum REST API (port 8443)
-├── citadel-cli/        # CLI: key, migrate, doctor, backup, replay commands
-├── citadel-ffi/        # C/Java/Python FFI layer
-└── deploy/             # systemd, docker, kubernetes templates
+```text
+POST /api/v1/keys/{key_id}/records/{record_id}/encrypt
+POST /api/v1/records/{record_id}/decrypt
 ```
 
-## Building the CLI
+The create body contains a UTF-8 `plaintext` string, `aad` and `context`. The read body contains the saved `blob`, `aad` and `context`. Verify the recovered string against the application's expected bytes. For binary input, choose a stable encoding at the application boundary and record it in application metadata.
 
-```bash
-# Debug build
-cargo build -p citadel-cli
+The [OpenAPI contract](scripts/security/openapi.yaml) describes ordinary API operations. The [tenant record contract](citadel-kem/TENANT_RECORDS.md) specifies opt-in v2 provider records. The [invoice scenario](citadel-kem/hqc/invoice_scenario.py) is an executable example with scoped credentials, SQLite storage and exact file comparisons.
 
-# Release build with Redis support
-cargo build -p citadel-cli --release --features redis-backend
+## Provider-backed records and wrapping keys
 
-# The binary lands at:
-target/release/citadel
-```
+Build the Linux API with `--features hqc-records` when using the experimental X-Wing/HQC path. Enroll providers and give the API the operator-controlled binding manifests. A default Cargo or Docker build does not enable this feature.
 
-## SDK integration (citadel-envelope)
+The provider service uses versioned public keys and decapsulation endpoints on a Unix socket. It checks the calling UID. Remote provider links add pinned mutual TLS. The application still supplies its Citadel credential and domain permissions. [Provider provisioning](citadel-kem/README.md)
 
-To embed the hybrid KEM envelope in your own crate:
+A project KEK can be migrated while retaining existing v1 application records. Preparation creates a candidate without changing the live key. Both provider custodians approve the reviewed request, and commit verifies the candidate before publication. [Staged project migration](citadel-kem/STAGED_LIVE_KEK.md) | [Request approval](citadel-kem/REQUEST_APPROVAL.md)
 
-```toml
-[dependencies]
-citadel-envelope = { path = "../citadel-envelope" }
-```
+Record formats and their parent wrapping keys have separate protection choices. Inventory both before retiring a provider. [Migration and retirement](MIGRATION.md)
+
+## Rust library
+
+The library provides encryption primitives without the HTTP service's tenant credential or managed-key policy. Use the typed SDK API.
 
 ```rust
-use citadel_envelope::{Citadel, Aad, Context};
+use citadel_envelope::{Aad, Citadel, Context};
 
-let citadel = Citadel::new();
-let (pk, sk) = citadel.generate_keypair();
-let aad = Aad::for_database("users", "row-123", "ssn");
-let ctx = Context::for_application("myapp", "prod");
-
-let ct = citadel.seal(&pk, b"secret", &aad, &ctx).unwrap();
-let pt = citadel.open(&sk, &ct, &aad, &ctx).unwrap();
+let engine = Citadel::new();
+let (public_key, secret_key) = engine.generate_keypair();
+let aad = Aad::for_database("invoices", "INV-017", "payload");
+let context = Context::for_application("billing", "production");
+let encrypted = engine.seal(&public_key, b"invoice", &aad, &context).unwrap();
+let recovered = engine.open(&secret_key, &encrypted, &aad, &context).unwrap();
+assert_eq!(&recovered[..], b"invoice");
 ```
 
-## API integration
+Add `citadel-envelope` as a workspace/path dependency or use the intended released package version. The CLI builds as `citadel` from `citadel-cli`; current commands include key lifecycle, doctor, backup, replay and migration.
 
-See `citadel_example.py` for a complete Python integration example including
-AAD binding, key rotation, and threat-aware behavior.
+## Failure handling and monitoring
 
-## Questions?
+Check HTTP status before using any response as plaintext. Retry rules differ by operation, so preserve operation IDs for retained revocation requests and resume recorded migration state. A successful health request establishes service readiness within that handler's scope.
 
-If you hit integration issues, the most common problems are:
-- Missing `use` statements for the new types
-- Feature flags not enabled for the CLI
-- Path mismatches in `Cargo.toml`
+Operators can run the [provider diagnostic](scripts/ops/README.md). An authorized record canary checks that its current policy and grants permit exact recovery. Deployments should observe both and retain the request ID from generic application failures.
 
-See [SECURITY.md](SECURITY.md) for vulnerability reporting and [SUPPORT.md](SUPPORT.md) for support tiers.
+The December 8 local tests checked exact records after provider outages, complete service restore, container and pod replacement, and Windows restart. [Deployment scope](deploy/VALIDATION.md) | [Security limits](SECURITY.md)

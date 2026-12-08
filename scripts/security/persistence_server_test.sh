@@ -12,14 +12,15 @@
 #
 # Prerequisites:
 #   - citadel-api binary built (release or debug)
-#   - No other Citadel instance on port 8443
+#   - The selected test port is available (CITADEL_TEST_PORT, default 8443)
+# Optional CITADEL_TEST_BINARY selects the built executable.
 
 set -euo pipefail
 
 CITADEL_DIR="${CITADEL_WORKSPACE_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
-BINARY="$CITADEL_DIR/target/release/citadel-api"
+BINARY="${CITADEL_TEST_BINARY:-$CITADEL_DIR/target/release/citadel-api}"
 DATA_DIR=$(mktemp -d /tmp/citadel-persist-XXXXXX)
-PORT=8443
+PORT="${CITADEL_TEST_PORT:-8443}"
 BASE_URL="http://localhost:$PORT"
 
 MASTER_KEY=$(openssl rand -hex 32)
@@ -47,6 +48,11 @@ check() {
 }
 
 start_server() {
+    python3 - "$PORT" <<'PORTCHECK'
+import socket, sys
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", int(sys.argv[1])))
+PORTCHECK
     CITADEL_MASTER_KEY="$MASTER_KEY" \
     CITADEL_API_KEY_HASH="$ADMIN_HASH" \
     CITADEL_DATA_DIR="$DATA_DIR" \
@@ -55,21 +61,27 @@ start_server() {
     CITADEL_PORT=$PORT \
     CITADEL_RATE_LIMIT_RPS=1000 \
     CITADEL_RATE_LIMIT_BURST=2000 \
-    $BINARY > /tmp/citadel-persist-server.log 2>&1 &
+    "$BINARY" > "${CITADEL_TEST_SERVER_LOG:-/tmp/citadel-persist-server.log}" 2>&1 &
 
     SERVER_PID=$!
     echo "  Server PID: $SERVER_PID"
 
-    # Wait for health
+    # A healthy listener only counts while the child we launched remains alive.
     for i in $(seq 1 30); do
-        if curl -sf "$BASE_URL/health" > /dev/null 2>&1; then
+        if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+            echo "  [FATAL] The test server exited before becoming ready"
+            wait "$SERVER_PID" || true
+            SERVER_PID=""
+            exit 1
+        fi
+        if curl -sf "$BASE_URL/health" > /dev/null 2>&1 && kill -0 "$SERVER_PID" 2>/dev/null; then
             echo "  Server healthy after ${i}s"
             return 0
         fi
         sleep 1
     done
     echo "  [FATAL] Server failed to start"
-    cat /tmp/citadel-persist-server.log | tail -20
+    cat "${CITADEL_TEST_SERVER_LOG:-/tmp/citadel-persist-server.log}" | tail -20
     exit 1
 }
 

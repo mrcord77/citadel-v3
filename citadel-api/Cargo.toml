@@ -28,9 +28,7 @@ default = []
 redis-backend = ["citadel-keystore/redis-backend"]
 # FIPS backend (packet 047): forwarding only — the API performs no crypto itself.
 # Selects the AWS-LC FIPS module inside citadel-envelope and makes /health report
-# the crypto backend + module status. Wording is bound by the CLAIM_EVIDENCE_MATRIX
-# FIPS-backend section: the module is SUBMITTED for FIPS 140-3 validation (CMVP
-# review pending), NOT validated.
+# the crypto backend, module identity and operating mode.
 fips = ["citadel-envelope/fips"]
 
 [dependencies]

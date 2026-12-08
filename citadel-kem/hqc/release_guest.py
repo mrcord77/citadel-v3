@@ -16,7 +16,10 @@ from dual_custody import check
 
 
 class Guest:
-    def __init__(self, image, network_ports=None):
+    def __init__(self, image, network_ports=None, role=None):
+        if role not in (None, 'x', 'h'):
+            raise ValueError('unknown provider role')
+        self.role = role
         self.network_ports = network_ports
         self.image = image
         self.lock = threading.Lock()
@@ -47,6 +50,7 @@ class Guest:
                     + ",".join(
                         f"hostfwd=tcp:127.0.0.1:{port}-:{15443 + i}"
                         for i, port in enumerate(self.network_ports)
+                        if self.role is None or self.role == ('x', 'h')[i]
                     )
                 )
                 if self.network_ports
@@ -64,7 +68,8 @@ class Guest:
                 self.image,
                 "-append",
                 "console=ttyS0 rdinit=/init panic=-1 quiet"
-                + (" citadel_link_test=1" if self.network_ports else ""),
+                + (" citadel_link_test=1" if self.network_ports else "")
+                + (f" citadel_provider_role={self.role}" if self.role else ""),
             ],
             stdin=-1,
             stdout=-1,
@@ -75,6 +80,7 @@ class Guest:
             boot = self.line("READY ")
             local = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
             assert boot != local
+            self.boot_id = boot
             print(json.dumps(dict(provider_guest=boot, api_kernel=local)), flush=True)
             return self
         except BaseException:
@@ -163,6 +169,8 @@ class Guest:
                 thread.join()
 
     def __exit__(self, *_):
+        if self.p.poll() is not None:
+            return
         self.p.terminate()
         try:
             self.p.wait(5)

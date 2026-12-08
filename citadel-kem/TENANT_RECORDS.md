@@ -42,3 +42,17 @@ The [two-tenant exercise](../scripts/security/tenant_kem_records.py) uses separa
 The guarded profile checks a separate witness before key use after restore. The v2 migration endpoint supports verified same-domain migration from v1 or v2. The original single-authority profile can still be rolled back by a stale authority. See [guarded provisioning, migration, retirement and deployment qualification](GUARDED_RECOVERY.md). Production capacity and independent operator sign-off remain deployment-specific.
 
 For the experimental policy that requires a separate HQC provider as well as X-Wing, see the [native tenant API build and enrollment procedure](hqc/README.md#native-tenant-api).
+
+## Current operational checks
+
+The operator diagnostic checks transport and enrolled public-key identity.
+An authorized exact-content record canary checks decryption readiness. These
+measure different conditions. A ready provider can still deny a record whose
+release grant is absent.
+
+The integrated [invoice rehearsal](hqc/INVOICE_REHEARSAL.md) exercises that
+distinction and complete recovery of both providers on new kernels. The
+replacement clerk recovers the exact original invoice, the revoked contractor
+stays denied, and fresh custodian signatures authorize reads after restored
+grants are withdrawn. Recovery uses current provider witnesses and credential
+authority. The [upgrade register](UPGRADE_STATUS.md) tracks deployment limits.

@@ -11,6 +11,8 @@
 #   - CITADEL_ALLOW_PLAINTEXT_KEYS must not appear
 #   - readOnlyRootFilesystem, runAsNonRoot, no privilege escalation
 #   - Readiness probe calls /health before traffic is routed
+# Metrics are authenticated JSON at /api/metrics on the API port.
+# Configure an authenticated JSON exporter before enabling Prometheus scraping.
 
 apiVersion: apps/v1
 kind: Deployment
@@ -32,9 +34,6 @@ spec:
       labels:
         app: citadel
         version: v3
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "9090"
     spec:
       serviceAccountName: citadel
       securityContext:
@@ -90,8 +89,6 @@ spec:
           ports:
             - containerPort: 8443
               name: api
-            - containerPort: 9090
-              name: metrics
           env:
             - name: CITADEL_ENV
               value: "production"

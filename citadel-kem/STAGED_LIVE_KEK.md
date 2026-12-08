@@ -1,5 +1,12 @@
 # Staged migration of live project KEKs
 
+Current implementation and deployment status is recorded in the
+[upgrade register](UPGRADE_STATUS.md). The [invoice recovery rehearsal](hqc/INVOICE_REHEARSAL.md)
+combines provider outages, project migration, restored credentials, signing
+identities and complete service restart. This document retains the detailed
+protocol and command boundary for its workflow.
+
+
 The experimental Linux `hqc-records` API can prepare a project KEK replacement,
 pause for two custodians to authorize each provider ciphertext, and verify the
 replacement before installing it. This extends the existing live KEK conversion

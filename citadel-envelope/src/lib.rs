@@ -90,8 +90,8 @@ compile_error!("select one ML-KEM provider");
 /// and health endpoints. Packet 047: lets consumers report which backend is
 /// compiled in without depending on `aws-lc-rs` themselves.
 ///
-/// Wording is bound by the `CLAIM_EVIDENCE_MATRIX` FIPS-backend section: the module
-/// is **submitted** for FIPS 140-3 validation (CMVP review pending), NOT validated.
+/// Runtime diagnostics describe the build and operating mode. Certification of an
+/// operating environment requires separate evidence.
 pub mod fips_status {
     /// `"rustcrypto"` on default builds, `"aws-lc-fips"` under `--features fips`.
     pub const BACKEND_NAME: &str = if cfg!(feature = "fips") {
@@ -127,13 +127,11 @@ pub mod fips_status {
         }
     }
 
-    /// The CMVP status of the pinned module, in the exact bounded wording, or `None`
-    /// on default builds. Emitted by servers so "mode active" can never be read as
-    /// "validated".
+    /// Deployment assurance qualification accompanying the module diagnostics.
     pub fn cmvp_status() -> Option<&'static str> {
         #[cfg(feature = "fips")]
         {
-            Some("submitted for FIPS 140-3 validation; CMVP review pending; NOT validated")
+            Some("Module identity and operating mode reported; Citadel deployment validation is not established")
         }
         #[cfg(not(feature = "fips"))]
         {

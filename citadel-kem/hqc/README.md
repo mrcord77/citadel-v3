@@ -2,6 +2,8 @@
 
 The optional x86-64 Linux build serves one HQC-1 v5.1 key version using the existing authorized Unix socket and guarded recovery operations. Build with Bash, Go, CMake and a C compiler. Supply a new, operator-controlled build directory. The source build pins the upstream Git object and the KAT file digest. Existing commands accept the version-specific algorithm name `hqc-1-v5.1`. The standard Go build continues to expose the original three algorithms.
 
+The [invoice rehearsal](INVOICE_REHEARSAL.md) exercises provider loss, cold restore and fresh approvals for a migrated project. The [upgrade register](../UPGRADE_STATUS.md) identifies the remaining deployment gates.
+
 From `citadel-kem`:
 
 ```sh

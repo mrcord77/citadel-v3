@@ -5,6 +5,11 @@
 **Scope:** the ML-KEM component of Citadel's hybrid X25519 + ML-KEM-768 v1 provider  
 **Claim boundary:** local algorithm-conformance and engineering evidence only; not FIPS 140 validation or independent review
 
+This is the frozen July bakeoff protocol and its historical decision evidence.
+The selected production version has since moved to 0.3.3. The current pin and
+candidate performance decision are in [PROVIDER_DECISION_LOG.md](PROVIDER_DECISION_LOG.md).
+Preserve this protocol when interpreting the original receipts.
+
 ## Candidates
 
 | Candidate | Exact version | Why included |

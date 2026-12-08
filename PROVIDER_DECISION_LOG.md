@@ -1,5 +1,31 @@
 # ML-KEM-768 Provider Decision Log
 
+## Current decision, December 8, 2026
+
+The default A3/A4 ML-KEM provider is exact-pinned RustCrypto 0.3.3 with
+zeroization. This supersedes the older 0.3.2 and PQClean selections below.
+The 0.3.3 release removed the CBD secret-indexed lookup recorded in the earlier
+Memcheck investigation. Its functional vectors and randomized roundtrips pass.
+
+The isolated 0.3.4 candidate also passed the functional checks. The stored-record
+performance campaign used an identical-binary control and fixed acceptance
+bounds. At eight readers the candidate throughput lower bound was 0.932 against
+a required 0.95. Keep 0.3.3 pending a reviewed performance decision on the intended
+deployment. [Recorded gates](TIMING.md) and [upgrade status](citadel-kem/UPGRADE_STATUS.md)
+identify the exact scope.
+
+A3/A4 provider selection is separate from the opt-in CIRCL X-Wing/HQC service.
+The latter passed independent-client, custody, migration and local complete
+service recovery checks. It does not replace the default envelope provider.
+
+The historical whole-key comparisons varied public and secret material.
+Subsequent attribution found a public-matrix reconstruction contribution.
+The isolated private-byte observation remains open and is tracked in
+[TIMING.md](TIMING.md). Earlier hardware-cause hypotheses below remain
+historical interpretations.
+
+## Historical decisions
+
 ## 2026-07-15: Replace abandoned PQClean chain with RustCrypto 0.3.2
 
 This decision selected exact-pinned `ml-kem 0.3.2` as the release provider under

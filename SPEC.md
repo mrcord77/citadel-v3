@@ -1,5 +1,11 @@
 # Citadel Envelope — v1 Structured Wire Specification
 
+This is the retained V1 envelope specification. Current A3/A4 V2 envelope
+details are in [WIRE_SPEC_V2.md](WIRE_SPEC_V2.md). The provider-backed stored
+record formats are described in [TENANT_RECORDS.md](citadel-kem/TENANT_RECORDS.md)
+and the [experimental HQC guide](citadel-kem/hqc/README.md).
+
+
 This document describes the **v1 structured** wire format implemented in the Rust `citadel-envelope` crate.
 
 ---

@@ -1,7 +1,11 @@
 """Serial controller for disposable, network-disabled provider VM tests only."""
 
 from contextlib import ExitStack
+import base64
+import io
+import tarfile
 import json
+import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -19,9 +23,21 @@ def main():
     store.mkdir(mode=0o755)
     root = Path("/dev/shm")
     network = "citadel_link_test=1" in Path("/proc/cmdline").read_text().split()
+    selected = [word.split("=", 1)[1] for word in Path("/proc/cmdline").read_text().split()
+                if word.startswith("citadel_provider_role=")]
+    if selected and selected not in (["x"], ["h"]):
+        raise ValueError("invalid provider selection")
+    restoration = Path("/provider-restore.json")
+    if restoration.exists():
+        # This image contains only a fixture-generated archive from its earlier guest.
+        for packed in json.loads(restoration.read_text()).values():
+            with tarfile.open(fileobj=io.BytesIO(base64.b64decode(packed))) as archive:
+                archive.extractall("/", filter="fully_trusted")
     with ExitStack() as stack:
         eps = {}
         for name, algo, uid in (("x", "xwing", 49051), ("h", "hqc-1-v5.1", 49054)):
+            if selected and name != selected[0]:
+                continue
             eps[name] = stack.enter_context(
                 provider(
                     store / name,
@@ -30,6 +46,7 @@ def main():
                     uid,
                     "/bin/service",
                     release=True,
+                    existing=(store / name / "provider-version").exists(),
                     client_uid=(
                         (49401 if name == "x" else 49402)
                         if network
@@ -45,7 +62,16 @@ def main():
             try:
                 op, name, *args = json.loads(line)
                 sock, version, restore = eps[name]
-                if op == "version":
+                if op == "snapshot":
+                    buffer = io.BytesIO()
+                    with tarfile.open(fileobj=buffer, mode="w") as archive:
+                        for folder in (store / name, root / name):
+                            archive.add(folder, arcname=str(folder).lstrip("/"),
+                                        filter=lambda entry: None if entry.name.endswith("/socket") else entry)
+                    result = base64.b64encode(buffer.getvalue()).decode()
+                elif op == "service-sha256":
+                    result = hashlib.sha256(Path("/bin/service").read_bytes()).hexdigest()
+                elif op == "version":
                     result = version
                 elif op == "clock":
                     result = time.time()
