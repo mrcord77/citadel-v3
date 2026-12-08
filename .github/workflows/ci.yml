@@ -25,6 +25,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Verify rehearsal trust and service identity checks
+        run: sudo python3 scripts/security/test_rehearsal_gates.py
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
