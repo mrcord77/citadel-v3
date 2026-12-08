@@ -35,9 +35,9 @@ def measure(mode, concurrency, session, items, keys, endpoints):
         secrets = []
         for (sock, version, _), ct in zip(endpoints[:mode], cts):
             with contextlib.closing(LocalConnection(str(sock), timeout=10)) as conn:
-                conn.request("POST", f"/v1/kem/{version}/decapsulate", body=ct)
+                conn.request("POST", f"/v1/kem/{version}/decapsulate", body=ct, headers={"Host": "localhost"})
                 resp = conn.getresponse()
-                assert resp.status == 200
+                assert resp.status == 200, resp.status
                 secrets.append(resp.read())
         actual = combine(secrets, cts, keys) if mode == 2 else secrets[0]
         end = time.perf_counter_ns()
