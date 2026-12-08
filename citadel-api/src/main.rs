@@ -3704,6 +3704,11 @@ fn bootstrap_api_keys(data_dir: &str) -> (ApiKeyStore, String) {
 /// Returns the configured Router ready for serving or in-process testing.
 #[allow(dead_code)]
 pub async fn build_app() -> Router {
+    #[cfg(not(target_os = "linux"))]
+    assert!(
+        std::env::var_os("CITADEL_REQUIRE_CUSTODY_APPROVAL").is_none(),
+        "custody approval requires Linux"
+    );
     let data_dir = std::env::var("CITADEL_DATA_DIR").unwrap_or_else(|_| "./citadel-data".into());
     std::fs::create_dir_all(&data_dir).expect("cannot create data directory");
     #[cfg(target_os = "linux")]

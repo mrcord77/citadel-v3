@@ -64,3 +64,4 @@ pub use assertion::{CitadelAssertion, CitadelAssertionIssuer, VerifiedClaims};
 pub use dsa::{generate_keypair, sign_message, verify_message, verifying_key_from_seed};
 pub use error::{AssertionError, SignError, VerifyError};
 pub use wire::{CNA_VERSION, MLDSA65_SEED_BYTES, MLDSA65_SIG_BYTES, MLDSA65_VK_BYTES};
+pub mod custody;

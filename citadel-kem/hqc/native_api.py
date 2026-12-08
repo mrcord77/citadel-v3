@@ -89,7 +89,7 @@ def capacity(port, token, fields, write, read, pairs, output):
     print("PASS every timed native HTTP read returned the original 1 KiB message")
 
 
-def verify_approval(api, wrapper, store, key_file, policy, read, expected):
+def verify_approval(api, wrapper, store, key_file, policy, read, expected, external=None):
     trial = store.with_name("approval-trial")
     subprocess.run(["cp", "-a", str(store), str(trial)], check=True)
     live = dict(policy, CITADEL_DATA_DIR=str(trial), CITADEL_REQUIRE_CUSTODY_APPROVAL="1")
@@ -169,11 +169,14 @@ def verify_approval(api, wrapper, store, key_file, policy, read, expected):
     trial_key.write_bytes(converted)
     with server(wrapper, trial, live) as port:
         assert read(port) == expected
+    if external is not None:
+        external(api, trial, trial_key, original, live, altered, serving,
+                 review("serve", altered_public), migration, approve, approvers, read, expected)
     print("PASS fenced restore: legacy KEK bytes refused under approved live policy; dropping bindings denied at startup; converted bytes restored the exact record")
     print("PASS two-custodian activation: missing enrollment, zero/one approval, service self-approval, action reuse and unilateral binding removal denied; dual-approved migration wrapped every KEK version and returned exact tenant plaintext after restart")
 
 
-def run(base, witnesses, disabled, api_binary, service_binary, measurement=None):
+def run(base, witnesses, disabled, api_binary, service_binary, measurement=None, external=None):
     base.chmod(0o711)
     witnesses.chmod(0o711)
     api = shutil.copy(api_binary, base / "api")
@@ -791,7 +794,7 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
                 )
 
             expected = (200, {"plaintext": "from the cold KEK backup"})
-            verify_approval(api, wrapper, source_data, key_file, live_env, source_read, expected)
+            verify_approval(api, wrapper, source_data, key_file, live_env, source_read, expected, external)
             with server(wrapper, source_data, live_env) as source_port:
                 assert source_read(source_port)[0] == 400
 

@@ -8,8 +8,8 @@ use std::{
 pub(super) fn anchor(store: &Path) -> Result<Option<PathBuf>, String> {
     let required = match std::env::var_os("CITADEL_REQUIRE_CUSTODY_APPROVAL").as_deref() {
         None => false,
-        Some(value) if value == "1" => true,
-        _ => return Err("expected CITADEL_REQUIRE_CUSTODY_APPROVAL=1".into()),
+        Some(value) if value == "1" || value == "external" => true,
+        _ => return Err("expected CITADEL_REQUIRE_CUSTODY_APPROVAL=1 or external".into()),
     };
     let store = store
         .canonicalize()
@@ -64,7 +64,7 @@ pub(super) fn trusted_path(path: &Path, directory: bool) -> Result<(), String> {
 }
 
 #[cfg(all(feature = "hqc-records", not(feature = "fips")))]
-pub(super) use approvals::{approve, check};
+pub(super) use approvals::approve;
 
 #[cfg(all(feature = "hqc-records", not(feature = "fips")))]
 mod approvals {
@@ -147,4 +147,93 @@ mod approvals {
             .and_then(|_| file.sync_all())
             .map_err(|e| e.to_string())
     }
+}
+
+#[cfg(all(feature = "hqc-records", not(feature = "fips")))]
+pub(super) fn check(anchor: &Path, digest: &str) -> Result<(), String> {
+    use citadel_signer::{custody::Challenge, MLDSA65_VK_BYTES};
+    use std::io::Write;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Authorities {
+        deployment: String,
+        public_keys: [String; 2],
+    }
+
+    approvals::check(anchor, digest)?;
+    let path = anchor.join("external.json");
+    match std::fs::symlink_metadata(&path) {
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && std::env::var("CITADEL_REQUIRE_CUSTODY_APPROVAL").as_deref()
+                    != Ok("external") =>
+        {
+            return Ok(())
+        }
+        Err(e) => return Err(format!("external custody authorities unavailable: {e}")),
+        Ok(_) => trusted_path(&path, false)?,
+    }
+    let authorities: Authorities =
+        serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    let a =
+        hex::decode(&authorities.public_keys[0]).map_err(|_| "invalid first custody public key")?;
+    let b = hex::decode(&authorities.public_keys[1])
+        .map_err(|_| "invalid second custody public key")?;
+    if a.len() != MLDSA65_VK_BYTES || b.len() != MLDSA65_VK_BYTES || a == b {
+        return Err("expected distinct ML-DSA-65 custody keys".into());
+    }
+    let mut nonce = [0; 32];
+    getrandom::getrandom(&mut nonce).map_err(|e| e.to_string())?;
+    let challenge = Challenge {
+        deployment: authorities.deployment,
+        proposal: digest.into(),
+        nonce: hex::encode(nonce),
+    };
+    let message = challenge.signing_input()?;
+    {
+        let mut out = std::io::stdout().lock();
+        writeln!(
+            out,
+            "CITADEL_CUSTODY_CHALLENGE {}",
+            serde_json::to_string(&challenge).map_err(|e| e.to_string())?
+        )
+        .and_then(|_| out.flush())
+        .map_err(|e| e.to_string())?;
+    }
+    // A stalled relay must not keep a pending migration or startup alive indefinitely.
+    let (result, pending) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let verified = verify_responses(std::io::stdin().lock(), &[a, b], &message);
+        let _ = result.send(verified);
+    });
+    pending
+        .recv_timeout(std::time::Duration::from_secs(300))
+        .map_err(|_| "external custody response deadline or reader failure")??;
+    approvals::check(anchor, digest)
+}
+
+#[cfg(all(feature = "hqc-records", not(feature = "fips")))]
+fn verify_responses(
+    mut input: impl std::io::BufRead,
+    keys: &[Vec<u8>; 2],
+    message: &[u8],
+) -> Result<(), String> {
+    use std::io::{BufRead, Read};
+    for key in keys {
+        let mut line = Vec::new();
+        let len = 2 * citadel_signer::MLDSA65_SIG_BYTES;
+        (&mut input)
+            .take((len + 2) as u64)
+            .read_until(b'\n', &mut line)
+            .map_err(|e| e.to_string())?;
+        if line.len() != len + 1 || line.pop() != Some(b'\n') {
+            return Err("missing or malformed external custody signature".into());
+        }
+        let sig = hex::decode(line).map_err(|_| "invalid external custody signature")?;
+        if !citadel_signer::verify_message(key, message, &sig).unwrap_or(false) {
+            return Err("invalid external custody signature".into());
+        }
+    }
+    Ok(())
 }
