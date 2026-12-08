@@ -7,6 +7,8 @@ machine-checked combiner proofs for both suites, an independent adversarial fals
 audit, ACVP vectors now passing, and the CMVP-validated FIPS backend pin. No independent
 third-party audit has been performed; see [SECURITY.md](SECURITY.md#what-we-do-not-claim).
 
+**Local deployment rehearsal, 2026-12-08.** A billing application recovered the exact submitted invoice after migration to a project key protected by X-Wing and HQC. Operators identified each provider outage. Two fresh cold-recovery sessions stopped all test services, replaced both provider kernels, restored both signing identities and exercised new approvals. Revoked credentials and disabled provider keys stayed denied. Separate Docker, Kubernetes and systemd runs checked recovery against Redis. All workloads ran on one physical host. See the [invoice acceptance criteria and replay](citadel-kem/hqc/INVOICE_REHEARSAL.md) and [deployment results](deploy/VALIDATION.md).
+
 **Local claim review, 2026-12-03.** The Linux workspace ran 449 passing tests
 with nine ignored. The permission-denied startup test also passed separately as
 an unprivileged user. The live Linux HTTP harness passed 53 checks. On Windows
