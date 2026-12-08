@@ -72,62 +72,78 @@ fn deterministic_vector_matches_independent_transcript_reconstruction() {
 
     // Packet 056: the KDF/AAD bind only the nonce-free header prefix (header[..86]); the
     // module-generated nonce at header[86..98] is excluded and authenticated by AES-GCM itself.
-    let bound_header = &header[..86];
-    let mut transcript = Vec::new();
-    transcript.extend_from_slice(b"citadel-envelope-v2/kdf\0");
-    transcript.extend_from_slice(&be16(bound_header.len()));
-    transcript.extend_from_slice(bound_header);
-    transcript.extend_from_slice(&be16(kem_ct.len()));
-    transcript.extend_from_slice(&kem_ct);
-    transcript.extend_from_slice(&be32(CONTEXT.len()));
-    transcript.extend_from_slice(CONTEXT);
+    for bound_header in [&header[..86], &header[..]] {
+        let mut transcript = Vec::new();
+        transcript.extend_from_slice(b"citadel-envelope-v2/kdf\0");
+        transcript.extend_from_slice(&be16(bound_header.len()));
+        transcript.extend_from_slice(bound_header);
+        transcript.extend_from_slice(&be16(kem_ct.len()));
+        transcript.extend_from_slice(&kem_ct);
+        transcript.extend_from_slice(&be32(CONTEXT.len()));
+        transcript.extend_from_slice(CONTEXT);
 
-    let salt = Sha256::digest(b"citadel-envelope-v2/extract-salt");
-    let hkdf = Hkdf::<Sha256>::new(Some(&salt), &shared_secret);
-    let mut key = [0u8; 32];
-    hkdf.expand(&transcript, &mut key).unwrap();
+        let salt = Sha256::digest(b"citadel-envelope-v2/extract-salt");
+        let hkdf = Hkdf::<Sha256>::new(Some(&salt), &shared_secret);
+        let mut key = [0u8; 32];
+        hkdf.expand(&transcript, &mut key).unwrap();
 
-    let mut bound_aad = Vec::new();
-    bound_aad.extend_from_slice(b"citadel-envelope-v2/aad\0");
-    bound_aad.extend_from_slice(&be16(bound_header.len()));
-    bound_aad.extend_from_slice(bound_header);
-    bound_aad.extend_from_slice(&be16(kem_ct.len()));
-    bound_aad.extend_from_slice(&kem_ct);
-    bound_aad.extend_from_slice(&be32(CONTEXT.len()));
-    bound_aad.extend_from_slice(CONTEXT);
-    bound_aad.extend_from_slice(&be32(AAD.len()));
-    bound_aad.extend_from_slice(AAD);
+        let mut bound_aad = Vec::new();
+        bound_aad.extend_from_slice(b"citadel-envelope-v2/aad\0");
+        bound_aad.extend_from_slice(&be16(bound_header.len()));
+        bound_aad.extend_from_slice(bound_header);
+        bound_aad.extend_from_slice(&be16(kem_ct.len()));
+        bound_aad.extend_from_slice(&kem_ct);
+        bound_aad.extend_from_slice(&be32(CONTEXT.len()));
+        bound_aad.extend_from_slice(CONTEXT);
+        bound_aad.extend_from_slice(&be32(AAD.len()));
+        bound_aad.extend_from_slice(AAD);
 
-    let aead = Aes256Gcm::new_from_slice(&key).unwrap();
-    let sealed = aead
-        .encrypt(
-            &Nonce::try_from(&[0x66u8; 12][..]).unwrap(),
-            Payload {
-                msg: PLAINTEXT,
-                aad: &bound_aad,
-            },
-        )
-        .unwrap();
-    let mut independent = header.to_vec();
-    independent.extend_from_slice(&kem_ct);
-    independent.extend_from_slice(&sealed);
+        let aead = Aes256Gcm::new_from_slice(&key).unwrap();
+        let sealed = aead
+            .encrypt(
+                &Nonce::try_from(&[0x66u8; 12][..]).unwrap(),
+                Payload {
+                    msg: PLAINTEXT,
+                    aad: &bound_aad,
+                },
+            )
+            .unwrap();
+        let mut independent = header.to_vec();
+        independent.extend_from_slice(&kem_ct);
+        independent.extend_from_slice(&sealed);
 
-    assert_eq!(
-        envelope, independent,
-        "implementation and independent reconstruction differ"
-    );
-    assert_eq!(envelope.len(), vector.envelope_bytes);
-    assert_eq!(
-        hex::encode(Sha256::digest(&envelope)),
-        vector.envelope_sha256
-    );
-    let opened = citadel_envelope::Citadel::new()
-        .open(
-            &sk,
-            &envelope,
-            &citadel_envelope::Aad::raw(AAD),
-            &citadel_envelope::Context::raw(CONTEXT),
-        )
-        .unwrap();
-    assert_eq!(opened, PLAINTEXT);
+        let open = |ciphertext: &[u8], aad: &[u8]| {
+            citadel_envelope::Citadel::new().open(
+                &sk,
+                ciphertext,
+                &citadel_envelope::Aad::raw(aad),
+                &citadel_envelope::Context::raw(CONTEXT),
+            )
+        };
+        if bound_header.len() == 98 {
+            // Digest from the July release vector, commit ff5a15c.
+            assert_eq!(
+                hex::encode(Sha256::digest(&independent)),
+                "ab3381d1e7dc9f8d6697135c486ffdd3d54206dca8a17faab344e37b2bb3ade6"
+            );
+            #[cfg(feature = "legacy-a3-full-header-read")]
+            assert_eq!(open(&independent, AAD).unwrap(), PLAINTEXT);
+            #[cfg(not(feature = "legacy-a3-full-header-read"))]
+            assert!(open(&independent, AAD).is_err());
+            assert!(open(&independent, b"wrong associated data").is_err());
+            for index in [86, independent.len() - 1] {
+                let mut changed = independent.clone();
+                changed[index] ^= 1;
+                assert!(open(&changed, AAD).is_err());
+            }
+        } else {
+            assert_eq!(envelope, independent);
+            assert_eq!(envelope.len(), vector.envelope_bytes);
+            assert_eq!(
+                hex::encode(Sha256::digest(&envelope)),
+                vector.envelope_sha256
+            );
+            assert_eq!(open(&envelope, AAD).unwrap(), PLAINTEXT);
+        }
+    }
 }

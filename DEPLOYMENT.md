@@ -487,3 +487,27 @@ The test compares pre-loss plaintext bytes after restore and checks both termina
 keys. It removes its temporary subdirectories. It exercises directory loss,
 history outage and stale history; physical volume loss, retention-policy rollback
 and site failover require a drill with infrastructure operators.
+
+### Transition an offline legacy audit log
+
+Older writers can start an independent chain at sequence zero after restarting. Current startup verifies a continuous chain. A reported reset requires an explicit operator decision. A valid segment cannot establish what happened across the boundary or detect removal of an entire segment. Compare the boundaries against independently retained checkpoints, restart records and incident history before authorizing a transition.
+
+Stop all writers and take a consistent, access-controlled backup of the application data, credentials, custody material and Redis replay history. Rehearse on an offline copy. Pin the full audit-file SHA-256 from that retained backup independently. Provision a private archive directory outside the data tree, preferably on separately administered durable storage. Run the Linux tool as the owner of the audit file with Python 3.11+ and the CLI from the same release as the new server.
+
+```sh
+python3 scripts/security/transition_legacy_audit.py "$OFFLINE_DATA" "$ARCHIVE_DIR" \
+  --expected-sha256 "$RETAINED_DIGEST" --cli /path/to/citadel
+citadel --data-dir "$OFFLINE_DATA" audit verify-chain
+```
+
+The tool accepts only complete segments that each pass Citadel's strict verifier. It durably archives the exact original bytes and a manifest with one-based inclusive line ranges and segment tail hashes under the supplied digest. It atomically replaces the offline audit file with a verified genesis event containing the archive and manifest hashes. Protect those files and retain the receipt independently. Verify both file hashes against the new marker during restore.
+
+If interrupted before replacement, the original digest still matches and the command can be retried. After replacement, verify the new chain and receipt. A repeated command using the old digest refuses to replace the new epoch. A stopped writer and trusted storage are required through the whole operation. Start the new server on the rehearsal volume and test old credentials, scoped decryption, and a previously consumed replay token. Roll back using a consistent pre-transition backup and an explicit replay/revocation recovery procedure.
+
+### Read July A3 ciphertexts during migration
+
+The July image used the complete 98-byte CTD2 header in its A3 key derivation and associated data. Commit 2c010bb changed that input to the 86-byte prefix while keeping the wire identifiers. This also affects A3 envelopes inside the stored key hierarchy. A successful health check or a round trip with newly created keys cannot establish upgrade compatibility.
+
+Build a separately tagged migration image with `docker build --build-arg LEGACY_A3_MIGRATION=true -t citadel:a3-migration .`. The default build accepts the modern A3 transcript. The migration image also verifies a historical A3 authentication tag when modern authentication fails. Both paths enforce the same recipient, context, suite and length checks. Writes use the current format. The extra authentication attempt changes failure-path work; timing and capacity qualification for this build remain outstanding.
+
+Before using this image with real data, rehearse from a consistent backup, verify exact old plaintext with an authorized credential, test a different domain and a consumed message, then restart and open a second unread old ciphertext. Test every retained key version, wrapped parent and backup needed for recovery. Removing the migration reader requires a successful restore and representative old reads on the default build after all dependent objects have been migrated. Replay-protected messages are consumed on successful read; exercise those checks on isolated copies.

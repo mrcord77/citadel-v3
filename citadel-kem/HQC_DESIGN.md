@@ -1,0 +1,19 @@
+# HQC for Citadel records and wrapping keys
+
+Engineering proposal, December 2026. The released provider serves X-Wing, ML-KEM-768 and ML-KEM-1024. HQC would add a code-based assumption alongside the existing lattice-based and classical components. NIST selected HQC for standardization. Pin the HQC team specification version, parameter set, implementation commit and vector digest for each prototype. Version 5.1 is dated November 9, 2026. [NIST selection](https://csrc.nist.gov/pubs/ir/8545/final) and [HQC specification](https://pqc-hqc.org/doc/hqc_specifications_v5.1.pdf).
+
+## Security objective and construction decision
+
+An offline adversary with a complete stored envelope and either component private key should still need the other component to recover the record key. A compromised authorized application that legitimately receives plaintext is outside this objective. Specify separate provider credentials and independent key generation. Count a recovery or administrative path that releases the same key as an alternative decryption path.
+
+The candidate components are X-Wing and HQC. Select a published, analyzed multi-KEM construction applicable to these exact inputs before fixing a wire suite. Record its assumptions, parameter choices, transcript encoding, domain separation, rejection behavior, and binding of both recipient public keys and both ciphertexts. The cited HQC HPKE draft covers HQC with traditional groups. It does not specify this X-Wing plus HQC composition. Independent cryptographic review of the selected construction is a release gate. [RFC 9958](https://www.rfc-editor.org/rfc/rfc9958.html) and [HQC HPKE draft](https://datatracker.ietf.org/doc/draft-reddy-hpke-hqc/01/).
+
+## Citadel integration
+
+1. Add an opt-in Linux HQC provider using the versioned service interface. Pin independent vectors and a second implementation. Enforce exact suite-specific sizes, peer UID checks, private seed isolation, immutable public-key fingerprints, guarded disable and restore. Measure key, ciphertext and allocation sizes before setting transport limits.
+2. Define a new envelope version distinct from A3, A4 and tenant v2. The trusted domain manifest pins both provider versions. Bind tenant, logical key, record ID, purpose, version, AAD and context to authenticated decryption. Reject unknown versions, missing components and downgrade requests. Freeze the encoding only after interoperable vectors.
+3. Trace each route to plaintext through data keys, wrapping keys, root custody, backup export, restore and emergency credentials. Document which encrypted object requires both factors at each route. A master key or backup that can unwrap a protected key alone invalidates the stronger claim for that deployment.
+4. Extend the migration API and revision-checked batch worker. On authorized migration, read using the source policy, write with both destination components, and decrypt and compare before commit. Retain the source until verification succeeds. Inventory every retained backup and both provider dependencies before retirement. Historical copies already removed from custody retain their original protection.
+5. Exercise each missing, wrong, revoked or unavailable component independently; hold the other component correct. Verify exact authorized plaintext, cross-domain denial, interrupted migration and concurrent edits. Restore stale primary disks with current witnesses, test wrong witnesses, and measure p95, throughput and storage overhead against tenant v2. A successful denial tests implementation enforcement. Assurance against cryptanalytic compromise additionally requires a reviewed construction and threat model.
+
+The first prototype deliverable is an isolated HQC provider and cross-implementation known-answer test. A production suite identifier, default algorithm change and cross-family security claim remain pending the decisions above.
