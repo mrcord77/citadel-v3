@@ -26,7 +26,7 @@ For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{recor
 | Experimental dual custody | The optional `hqc-records` build and HQC-enabled provider add HQC-1 v5.1 alongside X-Wing for selected records or project wrapping keys. Both providers must participate. Root and Domain keys retain their configured custody. |
 | FIPS-feature build | Reports the pinned AWS-LC module identity and operating mode. Primitive coverage, key generation, operating environment and deployment assurance have distinct boundaries. |
 
-[Wire formats](FORMAT.md), [Provider service](citadel-kem/README.md), [Tenant records](citadel-kem/TENANT_RECORDS.md), [Root custody](citadel-keystore/ROOT_CUSTODY_SCOPE.md), [Security guarantees](SECURITY_GUARANTEES.md)
+[A3 and A4 wire formats](WIRE_SPEC_V2.md), [Provider service](citadel-kem/README.md), [Tenant records](citadel-kem/TENANT_RECORDS.md), [Root custody](citadel-keystore/ROOT_CUSTODY_SCOPE.md), [Security guarantees](SECURITY_GUARANTEES.md)
 
 ## Security
 
