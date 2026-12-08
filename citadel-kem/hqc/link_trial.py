@@ -98,6 +98,13 @@ class NetworkTrial(Trial):
                 )
                 request = csr(srv, hostname, ingress)
             server_cert = self.issue(srv, request, hostname, "serverAuth")
+            if index == 0:
+                # The guest clock check below must also cover the alternate client.
+                # An as-yet-invalid alternate would confound the wrong-pin control.
+                alternate = pki / "other"
+                self.issue(
+                    alternate, csr(alternate, "other", egress), "other", "clientAuth"
+                )
             client_cert = self.issue(
                 cli, csr(cli, "api-" + name, egress), "api-" + name, "clientAuth"
             )
@@ -167,10 +174,6 @@ class NetworkTrial(Trial):
             if not disabled:
                 assert len(pk) == (1216 if index == 0 else 2241)
             if index == 0:
-                alternate = pki / "other"
-                self.issue(
-                    alternate, csr(alternate, "other", egress), "other", "clientAuth"
-                )
                 for case, certdir, pin, dns, local_uid in [
                     ("wrong-server-pin", cli, "0" * 64, hostname, check.APPLICATION),
                     (
