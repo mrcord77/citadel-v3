@@ -22,8 +22,10 @@ case "${CITADEL_KEM_VM_CASE:-interop}" in
   interop) cp "$testfile" "$g/check.py" ;;
   release-peer)
     mkdir -p "$g/citadel-kem/"{hqc,interop}
-    cp "$(dirname "$testfile")/../hqc/"{release_peer,release_lease,dual_custody}.py "$g/citadel-kem/hqc/"
+    cp "$(dirname "$testfile")/../hqc/"{release_peer,release_lease,dual_custody,link_fixture}.py "$g/citadel-kem/hqc/"
     cp "$testfile" "$g/citadel-kem/interop/"
+    cp /usr/bin/openssl "$g/usr/bin/"
+    mkdir -p "$g/etc/ssl"; cp -L /etc/ssl/openssl.cnf "$g/etc/ssl/"
     touch "$g/release-peer"
     ;;
   hqc-api)
@@ -63,7 +65,7 @@ case "${CITADEL_KEM_VM_CASE:-interop}" in
     ;;
   *) echo "unknown KEM VM case" >&2; exit 2 ;;
 esac
-ldd "$py" /usr/bin/{setpriv,curl} "$server" "${node:-$client}" /usr/lib/"$pyver"/lib-dynload/*.so |
+ldd "$py" /usr/bin/{setpriv,curl,openssl} "$server" "${node:-$client}" /usr/lib/"$pyver"/lib-dynload/*.so |
  awk '/=> \//{print $3}' | sort -u | while read -r lib; do
  mkdir -p "$g$(dirname "$lib")"
  cp -L "$lib" "$g$lib"
@@ -85,6 +87,10 @@ if [ -e /power-phase ]; then
   mount -t ext4 /dev/vda /store && mount -t ext4 /dev/vdb /witness || exit 1
   /usr/bin/python3 /check.py /bin/service /bin/client "$(cat /power-phase)"
 elif [ -e /release-peer ]; then
+  export OPENSSL_CONF=/etc/ssl/openssl.cnf
+  if grep -q citadel_link_test=1 /proc/cmdline; then
+    ip link set eth0 up && ip addr add 10.0.2.15/24 dev eth0 || exit 1
+  fi
   mkdir -p /dev/shm
   mount -t tmpfs -o mode=1777 tmpfs /dev/shm
   /usr/bin/python3 /citadel-kem/hqc/release_peer.py

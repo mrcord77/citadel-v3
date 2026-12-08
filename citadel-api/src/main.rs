@@ -116,7 +116,9 @@ fn required_scope(path: &str, method: &str) -> Option<Scope> {
         return Some(Scope::RecordWrite);
     }
     if (path.starts_with("/api/v1/records/") || path.starts_with("/api/v2/records/"))
-        && (path.ends_with("/decrypt") || path.ends_with("/migrate"))
+        && (path.ends_with("/decrypt")
+            || path.ends_with("/migrate")
+            || path.ends_with("/migrate/prepare"))
     {
         return Some(Scope::RecordRead);
     }
@@ -3920,6 +3922,10 @@ pub async fn build_app() -> Router {
         .route(
             "/api/v2/records/:record_id/decrypt",
             post(kem_records::decrypt),
+        )
+        .route(
+            "/api/v2/records/:record_id/migrate/prepare",
+            post(kem_records::prepare_migration),
         )
         .route(
             "/api/v2/records/:record_id/migrate",

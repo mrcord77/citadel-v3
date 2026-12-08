@@ -559,6 +559,8 @@ impl TryFrom<serde_json::Value> for SourceRecord {
 #[serde(deny_unknown_fields)]
 pub(super) struct Migration {
     blob: SourceRecord,
+    #[serde(default)]
+    candidate: Option<Record>,
     aad: String,
     context: String,
     destination_key_id: String,
@@ -570,6 +572,25 @@ pub(super) async fn migrate(
     Path(record): Path<String>,
     body: Bytes,
 ) -> Response {
+    migration_response(state, auth, record, body, false).await
+}
+
+pub(super) async fn prepare_migration(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path(record): Path<String>,
+    body: Bytes,
+) -> Response {
+    migration_response(state, auth, record, body, true).await
+}
+
+async fn migration_response(
+    state: Shared,
+    auth: AuthContext,
+    record: String,
+    body: Bytes,
+    prepare: bool,
+) -> Response {
     let deadline = tokio::time::Instant::now() + DECRYPT_FLOOR;
     let result = match serde_json::from_slice(&body) {
         Ok(req) => {
@@ -579,10 +600,34 @@ pub(super) async fn migrate(
                 SourceRecord::Legacy(b) => b.key_id.clone(),
             };
             let destination = req.destination_key_id.clone();
-            let result = convert(&state, &auth, &record, req).await;
-            let status = result.as_ref().err().copied().unwrap_or(StatusCode::OK);
-            audit(&state, &auth, "migrate-source", &source, status);
-            audit(&state, &auth, "migrate-destination", &destination, status);
+            let result = convert(&state, &auth, &record, req, prepare).await;
+            let status = result.as_ref().err().copied().unwrap_or(if prepare {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            });
+            audit(
+                &state,
+                &auth,
+                if prepare {
+                    "prepare-source"
+                } else {
+                    "migrate-source"
+                },
+                &source,
+                status,
+            );
+            audit(
+                &state,
+                &auth,
+                if prepare {
+                    "prepare-destination"
+                } else {
+                    "migrate-destination"
+                },
+                &destination,
+                status,
+            );
             result
         }
         Err(_) => Err(INVALID),
@@ -590,7 +635,13 @@ pub(super) async fn migrate(
     state.timing_dummy.burn();
     tokio::time::sleep_until(deadline).await;
     match result {
-        Ok(blob) => blob.write_response(),
+        Ok(blob) => {
+            let mut response = blob.write_response();
+            if prepare {
+                *response.status_mut() = StatusCode::ACCEPTED;
+            }
+            response
+        }
         Err(status) => failure(status),
     }
 }
@@ -600,6 +651,7 @@ async fn convert(
     auth: &AuthContext,
     record: &str,
     req: Migration,
+    prepare: bool,
 ) -> Result<Record, Fail> {
     if !has_scope(&auth.scopes, &Scope::RecordRead) || !has_scope(&auth.scopes, &Scope::RecordWrite)
     {
@@ -669,18 +721,34 @@ async fn convert(
             String::from_utf8(bytes).map_err(|_| INVALID)?
         }
     });
-    let replacement = write(
-        state,
-        auth,
-        &req.destination_key_id,
-        record,
-        EncryptReq {
-            plaintext: plain.to_string(),
-            aad: req.aad.clone(),
-            context: req.context.clone(),
-        },
-    )
-    .await?;
+    let replacement = if let Some(candidate) = req.candidate {
+        if prepare || candidate.protected_key.key_id != req.destination_key_id {
+            return Err(INVALID);
+        }
+        state
+            .enforcer
+            .read()
+            .await
+            .authorize_encrypt(&dest.key_id, Some(&dest.domain), None)
+            .map_err(|_| StatusCode::FORBIDDEN)?;
+        candidate
+    } else {
+        write(
+            state,
+            auth,
+            &req.destination_key_id,
+            record,
+            EncryptReq {
+                plaintext: plain.to_string(),
+                aad: req.aad.clone(),
+                context: req.context.clone(),
+            },
+        )
+        .await?
+    };
+    if prepare {
+        return Ok(replacement);
+    }
     let check = Zeroizing::new(
         read(
             state,

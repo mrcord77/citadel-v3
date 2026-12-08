@@ -176,7 +176,7 @@ def verify_approval(api, wrapper, store, key_file, policy, read, expected, exter
     print("PASS two-custodian activation: missing enrollment, zero/one approval, service self-approval, action reuse and unilateral binding removal denied; dual-approved migration wrapped every KEK version and returned exact tenant plaintext after restart")
 
 
-def run(base, witnesses, disabled, api_binary, service_binary, measurement=None, external=None, release_trial=None):
+def run(base, witnesses, disabled, api_binary, service_binary, measurement=None, external=None, release_trial=None, staged_trial=None):
     base.chmod(0o711)
     witnesses.chmod(0o711)
     api = shutil.copy(api_binary, base / "api")
@@ -304,6 +304,8 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None,
         with contextlib.ExitStack() as primary:
             port = primary.enter_context(server(wrapper, data, configured))
             if release_trial is not None:
+                if staged_trial is not None:
+                    staged_trial(base,witnesses,(x,h),port,source,dual,fields,both,reader,writer)
                 release_trial(base, witnesses, service, (x,h), port, v2, body,
                               writer, read, fields, reader, outsider, message, data, configured, wrapper, primary)
                 return

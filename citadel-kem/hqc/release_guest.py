@@ -1,5 +1,6 @@
 """Test-only fixed-route bridge between the API kernel and a provider guest."""
 
+from collections import deque
 import contextlib
 import http.server
 import json
@@ -15,7 +16,8 @@ from dual_custody import check
 
 
 class Guest:
-    def __init__(self, image):
+    def __init__(self, image, network_ports=None):
+        self.network_ports = network_ports
         self.image = image
         self.lock = threading.Lock()
         self.first_ciphertexts = {}
@@ -38,8 +40,17 @@ class Guest:
                 "-bios",
                 str(bios / "bios-256k.bin"),
                 "-nodefaults",
+                *(["-global", "virtio-net-pci.romfile="] if self.network_ports else []),
                 "-nic",
-                "none",
+                (
+                    "user,model=virtio-net-pci,restrict=on,"
+                    + ",".join(
+                        f"hostfwd=tcp:127.0.0.1:{port}-:{15443 + i}"
+                        for i, port in enumerate(self.network_ports)
+                    )
+                )
+                if self.network_ports
+                else "none",
                 "-display",
                 "none",
                 "-serial",
@@ -52,7 +63,8 @@ class Guest:
                 "-initrd",
                 self.image,
                 "-append",
-                "console=ttyS0 rdinit=/init panic=-1 quiet",
+                "console=ttyS0 rdinit=/init panic=-1 quiet"
+                + (" citadel_link_test=1" if self.network_ports else ""),
             ],
             stdin=-1,
             stdout=-1,
@@ -70,12 +82,14 @@ class Guest:
             raise
 
     def line(self, prefix):
+        recent = deque(maxlen=5)
         while line := self.p.stdout.readline():
+            recent.append(line.strip()[:240])
             if line.startswith(prefix):
                 return line.strip()[len(prefix) :]
             if line.startswith("ERROR "):
                 raise RuntimeError(line.strip())
-        raise RuntimeError("provider guest console closed")
+        raise RuntimeError(f"provider guest console closed: {list(recent)}")
 
     def call(self, *args):
         with self.lock:

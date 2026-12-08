@@ -84,7 +84,7 @@ class Trial:
             )
 
         def direct(case, expected):
-            if self.guest is None:
+            if self.guest is None or self.guest.network_ports:
                 return
             for i, name in enumerate(("x", "h")):
                 ct = self.guest.first_ciphertexts[name]

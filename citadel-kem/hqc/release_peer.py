@@ -18,12 +18,23 @@ def main():
     store = Path("/tmp/providers")
     store.mkdir(mode=0o755)
     root = Path("/dev/shm")
+    network = "citadel_link_test=1" in Path("/proc/cmdline").read_text().split()
     with ExitStack() as stack:
         eps = {}
         for name, algo, uid in (("x", "xwing", 49051), ("h", "hqc-1-v5.1", 49054)):
             eps[name] = stack.enter_context(
                 provider(
-                    store / name, root / name, algo, uid, "/bin/service", release=True
+                    store / name,
+                    root / name,
+                    algo,
+                    uid,
+                    "/bin/service",
+                    release=True,
+                    client_uid=(
+                        (49401 if name == "x" else 49402)
+                        if network
+                        else check.APPLICATION
+                    ),
                 )
             )
         print(
@@ -56,7 +67,28 @@ def main():
                         temp.write_text(json.dumps(value))
                         temp.replace(path)
                     result = True
-                elif op == "use":
+                elif network and op == "csr":
+                    from link_fixture import csr
+
+                    result = csr(
+                        store / (name + "-tls"),
+                        name + ".provider",
+                        49401 if name == "x" else 49402,
+                    )
+                elif network and op == "listen":
+                    from link_fixture import start_server
+
+                    index = 0 if name == "x" else 1
+                    result = start_server(
+                        stack,
+                        "/bin/service",
+                        store / (name + "-tls"),
+                        49401 + index,
+                        sock,
+                        ("0.0.0.0", 15443 + index),
+                        *args,
+                    )
+                elif not network and op == "use":
                     api, body = args
                     assert api in ("public-key", "decapsulate")
                     cmd = check.as_uid(

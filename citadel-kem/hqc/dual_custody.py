@@ -28,7 +28,7 @@ def combine(secrets_, cts, pks):
 
 
 @contextlib.contextmanager
-def provider(base, witness, algorithm, uid, service, release=False):
+def provider(base, witness, algorithm, uid, service, release=False, client_uid=check.APPLICATION, prefix=()):
     profile = "release" if release else "guarded"
     base.mkdir(mode=0o755)
     authority, seed = base / "authority", base / "seed"
@@ -46,7 +46,7 @@ def provider(base, witness, algorithm, uid, service, release=False):
         listener.bind(str(sock))
         sock.chmod(0o666)
         listener.listen()
-        cmd = check.as_uid(uid, service, f"serve-{profile}", algorithm, seed, authority, str(check.APPLICATION), witness)
+        cmd = [*prefix, *check.as_uid(uid, service, f"serve-{profile}", algorithm, seed, authority, str(client_uid), witness)]
         bootstrap = "import os,sys;os.dup2(int(sys.argv[1]),3,inheritable=True);os.set_inheritable(3,True);os.execvp(sys.argv[2],sys.argv[2:])"
         def start():
             return subprocess.Popen([sys.executable, "-c", bootstrap, str(listener.fileno()), *cmd], pass_fds=(listener.fileno(),))

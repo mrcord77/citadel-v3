@@ -252,6 +252,9 @@ func (v *version) handler(root, witness, witnessID string, allowed uint32) http.
 }
 
 func run(args []string) error {
+	if len(args) > 0 && (args[0] == "link-client" || args[0] == "link-server") {
+		return runProviderLink(args)
+	}
 	if len(args) == 2 && args[0] == "init-witness" {
 		return initWitness(args[1])
 	}

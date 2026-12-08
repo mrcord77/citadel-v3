@@ -195,6 +195,40 @@ The experimental Linux `-release` commands provision a provider credential that 
 
 The signed bytes are the ASCII label `citadel-kem-release-v1`, a zero byte, then the witness ID, provider version, lowercase ciphertext SHA-256, decimal start and decimal end. Each field ends in one LF. This signature has a separate purpose from an API activation approval. The provider grants release to its configured Unix client identity. During a valid lease that client can use the approved component secret. Revoking a lease cannot recall a previously delivered secret. Withdrawing the file blocks subsequent releases, but a trusted witness administrator could republish a still-valid signed lease. Prevent clock rollback and retain witness state separately from provider restores.
 
-The normal single-call migration verifies its newly generated destination packet immediately. A destination using mandatory ciphertext leases requires an approval step between writing and verifying the replacement. The current single-call migration cannot complete that workflow with empty destination leases. For an application-controlled cutover, retain the source, stage the new record, catalog the write headers, authorize a verified read of the staged record and compare plaintext before committing the application pointer. Live project KEK conversion has its own immediate verification step and is outside this rehearsal.
+The normal single-call migration verifies its newly generated destination packet immediately. A destination using mandatory ciphertext leases requires an approval step between writing and verifying the replacement. Use the staged record migration below for these destinations. Live project KEK conversion has its own immediate verification step and is outside this rehearsal.
 
-The supported provider transport is a supervisor-owned Unix socket. The separate-kernel test uses a serial bridge with fixed data-plane routes to a network-disabled QEMU provider guest. Fixture enrollment, lease publication and restore use a separate test-controller interface which the API cannot call through those routes. A production remote transport, independent physical infrastructure, authenticated linkage of the write catalog to the business request, and independent administration remain deployment work.
+The provider accepts connections from a supervisor-owned Unix socket. The TLS link below connects that socket to a remote API host. The separate-kernel test uses a serial bridge with fixed data-plane routes to a network-disabled QEMU provider guest. Fixture enrollment, lease publication and restore use a separate test-controller interface which the API cannot call through those routes. Independent physical infrastructure, authenticated linkage of the write catalog to the business request, and independent administration remain deployment work.
+
+### Connecting the API and provider hosts
+
+Deploy one pair of links per provider endpoint. The API manifest continues to pin the provider key version and points to the **client link's local Unix socket**. The server link connects only to its configured provider socket. Both links use the same Linux `citadel-kem` executable. The links require TLS 1.3 with X25519MLKEM768 key exchange and the application protocol `citadel-kem/1`. Both peers present a certificate that chains to the specified CA and exactly matches the other side's pinned SHA-256 fingerprint. The client additionally verifies the server DNS name. The rehearsal used ECDSA certificate authentication.
+
+Provision separate private keys on the two hosts, a server certificate with the expected DNS SAN and serverAuth usage, and a client certificate with clientAuth usage. Supply a CA bundle dedicated to the link. Exchange and verify leaf fingerprints through the deployment's trusted enrollment channel. Compute a leaf fingerprint over the DER certificate, for example with `openssl x509 -in server.pem -outform DER | sha256sum`. The two halves below use the other half's fingerprint.
+
+| Host | Supervisor-owned listener, inherited as fd 3 | Service command |
+| --- | --- | --- |
+| API | Unix stream, e.g. `/run/citadel/link-xwing.sock` | `citadel-kem link-client provider.example:15443 ca.pem client.pem client.key SERVER_CERT_SHA256 provider.example API_UID` |
+| Provider | TCP stream on the provider's designated address and port | `citadel-kem link-server /run/citadel/provider-xwing.sock ca.pem server.pem server.key CLIENT_CERT_SHA256` |
+
+For systemd use a socket unit with `ListenStream=` and `Accept=no` for each link. Run the link as a dedicated non-root identity and give it read access to its own private key. Use absolute credential paths in the unit. Restrict the API-side socket to the API service and configure its numeric UID in `link-client`. Configure `serve-release` to accept the **provider-side link's numeric UID**. Keep socket directories, manifests, executable paths and the link service configuration under their respective administrators' control. Make the TCP listener reachable from the API network. Keep signer seeds, witness management and provider administration on separate paths.
+
+A failed peer, hostname, group, or certificate check stops forwarding. Upstream provider authorization and ciphertext leases still apply to every private operation. Connections have a four-second setup budget, a fifteen-second lifetime and a maximum of 128 in flight per link. The API's existing provider timeout also applies. Provision both clocks correctly before enabling a newly issued certificate. For certificate replacement, fence the route, update both certificate/pin configurations and restart both links, then verify a real read. Pin changes require a new process. This profile does not implement a certificate issuer, automatic renewal or online revocation checking.
+
+### Pausing tenant record migration for approvals
+
+As with normal migration, the credential needs both record-read and record-write within the same domain. A prepared candidate can be stored safely while the application continues to serve its original record.
+
+1. POST the ordinary v2 migration body to `/api/v2/records/RECORD_ID/migrate/prepare`. HTTP 202 returns an encrypted candidate and the two ciphertext digest headers. Save the candidate, source revision, destination key and digest receipts together. Keep the live row pointing to the source.
+2. Through the independent approval channel, review the record identity, source revision, destination, provider versions and both component digests. Issue and publish leases for those exact digests on their respective provider witnesses.
+3. POST the same source, AAD, context and destination to `/api/v2/records/RECORD_ID/migrate`, adding the prepared blob as `candidate`. Citadel rechecks authorization and source availability, reads the candidate under the current destination bindings, and compares the two plaintexts internally. HTTP 200 returns the verified encrypted candidate. The original single-call route continues to generate and verify its own candidate when the field is absent.
+4. Commit the returned candidate using an application-side compare-and-swap against the source revision. On a concurrent edit, prepare the new revision and review its new ciphertext identifiers. A failed verification leaves the active row and its revision intact. Both source and destination providers must be available and authorized at verification time.
+
+The SQLite adapter uses the existing `records(id, revision, blob, aad, context)` schema. Each application writer must increment revision on every edit, and IDs must never be reused. Set `CITADEL_API_URL` to a trusted HTTPS origin and `CITADEL_API_KEY` to a scoped migration credential. Use a trusted application database. Run:
+
+```sh
+python3 examples/staged_record_migration.py prepare app.sqlite invoice-17 DESTINATION_KEY_ID
+# Review the returned targets and install the two provider leases.
+python3 examples/staged_record_migration.py commit app.sqlite invoice-17 DESTINATION_KEY_ID
+```
+
+Repeated preparation for the same destination/revision returns the persisted targets. A verified commit updates the row and removes the pending stage in one SQLite transaction. A repeat after success verifies the current destination ciphertext. The helper is for tenant records migrating into a dual-provider destination; live project KEK conversion uses a separate operation.
