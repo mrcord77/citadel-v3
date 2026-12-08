@@ -47,6 +47,7 @@ def api_verifier():
             result = json.load(response)
             if response.status != 200 or not isinstance(result.get("plaintext"), str):
                 raise ValueError("record authentication did not succeed")
+            return result
 
     return verify
 

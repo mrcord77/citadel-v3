@@ -81,6 +81,7 @@ Example catalog with paths relative to the catalog file:
     "inventory": "sqlite-inventory.json",
     "keys": {"path": "global-key-list.json", "sha256": "<digest>"},
     "bindings": {"path": "active-kem-bindings.json", "sha256": "<digest>"},
+    "cold_key_archives": [],
     "key_stores": [
       {"path": "live-wrapping.json", "sha256": "<digest>"},
       {"path": "nightly-wrapping.json", "sha256": "<digest>"}
@@ -98,3 +99,16 @@ python3 examples/provider_inventory.py catalog.json "$OLD_LOGICAL_KEY" "$OLD_PRO
 Exit 0 means no references in the declared catalog, 1 means dependencies, and 2 means coverage or verification failed. A remaining writer binding blocks planned retirement even after the final record migrates. For an approved cutover, repeat the command with `--disable BINARY AUTHORITY WITNESS`. It rechecks the catalog and holds live SQLite write reservations through the guarded disable. Archive files and keystore exports must remain independently retained and immutable. Rehearse on disposable data first. Keep each API instance's local audit directory exclusive to that instance.
 
 This tool inventories the existing master and Citadel-wrapped key versions. It does not introduce an HQC wrapping format for parent keys. Unsupported key material, missing wrapping versions or undetermined ancestry stop the scan.
+
+### Dual-provider cold KEK archives
+
+For a cold copy of one encrypted KeyEncrypting metadata file (all versions), provision a dual-policy record key in a separate recovery service. Its root, credentials and both authorities must be recoverable without the archived source hierarchy. The rehearsal uses two different roots and master keys. The tool checks the returned record format and destination ID and reads back every byte before publishing an archive. Supply a trusted recovery HTTPS origin and a credential with record-write and record-read scopes for creation; restore needs record-read.
+
+```sh
+python3 examples/archive_wrapping_key.py protect "$RECOVERY_DEK" "$COLD_KEY_FILE" "$NEW_ARCHIVE"
+python3 examples/archive_wrapping_key.py restore "$TRUSTED_ARCHIVE_SHA256" "$NEW_ARCHIVE" "$NEW_PRIVATE_DESTINATION"
+```
+
+Retain the printed SHA-256 through a separate trusted channel. Use a private operator-controlled output directory. Restore creates a fresh owner-private file. Install it offline with the original service ownership and keep the source master, parent hierarchy, current revocation state and witnesses available for the normal service restart. Catalog each archive under the recovery application in `cold_key_archives` using its path and SHA-256. Include the source wrapping inventory for transitive ancestors. The catalog opens and checks every archived chunk and accounts for both recovery providers.
+
+This procedure adds dual control to registered cold copies. Existing online KEKs, original files, independent snapshots and alternate copies retain their previous protection. Only previously wrapped or destroyed KEK material is accepted. A verified archive is published atomically under a new name. The operation does not erase or replace originals.

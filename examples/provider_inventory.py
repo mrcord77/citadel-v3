@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import tempfile
 
+from archive_wrapping_key import recover
 from retire_tenant_provider import HQC, XWING, api_verifier, scan
 
 
@@ -157,6 +158,50 @@ def inspect(catalog, target, version, verify, disable=None):
                     references.append(
                         dict(application=name, binding=kid, ancestry=chains[kid])
                     )
+
+            archives = app["cold_key_archives"]
+            if not isinstance(archives, list):
+                raise ValueError("expected the catalog of cold KEK archives")
+            for entry in archives:
+                archive = checked_json(root, entry)
+
+                def read_chunk(route, body):
+                    blob = body["blob"]
+                    frame = blob["protected_key"]
+                    key = frame["key_id"]
+                    if (key, frame["key_version"]) not in versions:
+                        raise ValueError("missing recovery key version")
+                    if target in chains[key] or version in (
+                        blob["provider_version"],
+                        blob["hqc_version"],
+                    ):
+                        references.append(
+                            dict(
+                                application=name,
+                                key_archive=entry["path"],
+                                recovery_key=key,
+                            )
+                        )
+                    return verify(3, route.split("/")[-2], body)
+
+                restored = json.loads(recover(archive, read_chunk))
+                if target in (restored["id"], restored["parent_id"]) or any(
+                    v.get("wrapping_key_id") == target for v in restored["versions"]
+                ):
+                    references.append(
+                        dict(
+                            application=name,
+                            key_archive=entry["path"],
+                            source_key=restored["id"],
+                        )
+                    )
+                scanned.append(
+                    dict(
+                        application=name,
+                        key_archive=entry["path"],
+                        authenticated_chunks=len(archive["chunks"]),
+                    )
+                )
 
             def inspect_db(db, store):
                 count = 0

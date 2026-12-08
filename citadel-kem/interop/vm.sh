@@ -26,7 +26,7 @@ case "${CITADEL_KEM_VM_CASE:-interop}" in
     cp "$root/citadel-kem/hqc/"{native_api,dual_custody}.py "$g/citadel-kem/hqc/"
     cp "$testfile" "$g/citadel-kem/interop/"
     cp "$root/scripts/security/replica_revocation.py" "$g/scripts/security/"
-    cp "$root/examples/"{migrate_records_sqlite,retire_tenant_provider,provider_inventory,export_wrapping_inventory}.py "$g/examples/"
+    cp "$root/examples/"{migrate_records_sqlite,retire_tenant_provider,provider_inventory,export_wrapping_inventory,archive_wrapping_key}.py "$g/examples/"
     touch "$g/hqc-api-test"
     ;;
   hqc)

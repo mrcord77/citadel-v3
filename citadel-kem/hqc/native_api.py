@@ -27,6 +27,11 @@ from migrate_records_sqlite import migrate as batch
 from retire_tenant_provider import retire
 from provider_inventory import inspect as inspect_inventory
 from export_wrapping_inventory import export
+from archive_wrapping_key import (
+    protect as protect_backup,
+    recover as recover_backup,
+    publish,
+)
 
 
 def capacity(port, token, fields, write, read, pairs, output):
@@ -144,6 +149,33 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
         reader = credential(domain, ["record-read"])
         both = credential(domain, ["record-read", "record-write"])
         outsider = credential(other, ["record-read"])
+    # An independent source tree prevents the archived KEK from being its own
+    # recovery dependency. Only encrypted KEK metadata goes to the recovery API.
+    source_data = base / "independent-source"
+    source_data.mkdir(mode=0o700)
+    os.chown(source_data, check.APPLICATION, check.APPLICATION)
+    source_master = secrets.token_bytes(32)
+    source_env = dict(
+        env,
+        CITADEL_MASTER_KEY=source_master.hex(),
+        CITADEL_API_KEY_HASH=hmac.new(
+            source_master, admin.encode(), hashlib.sha256
+        ).hexdigest(),
+    )
+    with server(wrapper, source_data, source_env) as port:
+        independent_root = key("Root")
+        assert independent_root != root
+        separate_domain = key("Domain", independent_root)
+        archived_kek = key("KeyEncrypting", separate_domain)
+        archived_dek = key("DataEncrypting", archived_kek)
+        source_token = credential(separate_domain, ["record-read", "record-write"])
+        sample = post(
+            f"/api/v1/keys/{archived_dek}/records/cold/encrypt",
+            dict(plaintext="from the cold KEK backup", aad="a", context="restore"),
+            source_token,
+        )
+    key_file = source_data / "keys" / (archived_kek + ".json")
+    backup_bytes = key_file.read_bytes()
     fields = dict(aad="tenant field", context="billing")
     message = "invoice\0\u2603"
     body = dict(fields, plaintext=message)
@@ -202,6 +234,19 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
                     measurement,
                 )
                 return
+
+            def backup_call(route, payload):
+                return post(route, payload, both)
+
+            key_archive = protect_backup(backup_bytes, dual, backup_call)
+            archive_path = base / "retained-kek.json"
+            publish(archive_path, json.dumps(key_archive).encode())
+            try:
+                protect_backup(backup_bytes, source, backup_call)
+            except ValueError as error:
+                assert "dual protection" in str(error)
+            else:
+                raise AssertionError("single-provider key used for recovery")
             blob = post(v2, body, writer)
             assert (
                 blob["format"] == "citadel-record-xwing-hqc1-v51-exp01"
@@ -271,7 +316,10 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
 
             def authenticate(fmt, rid, payload):
                 route = f"/api/v{min(2, fmt)}/records/{rid}/decrypt"
-                assert post(route, payload, reader) == {"plaintext": message}
+                result = post(route, payload, reader)
+                if rid == "invoice":
+                    assert result == {"plaintext": message}
+                return result
 
             def blocked(kid, version, reason):
                 try:
@@ -318,6 +366,7 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
                                 keys=pin(metadata),
                                 bindings=pin(manifest),
                                 key_stores=[pin(wrap)],
+                                cold_key_archives=[pin(archive_path)],
                             )
                         ],
                     )
@@ -336,6 +385,10 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
             assert [
                 Path(r["store"]).name for r in census(former_key) if "store" in r
             ] == [backup.name]
+            assert any(
+                ref.get("key_archive") == archive_path.name
+                for ref in census(archived_kek)
+            )
             assert any(
                 k == kek and v == 1
                 for ref in census(kek)
@@ -448,10 +501,13 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
 
                 def recovery_read(fmt, rid, payload):
                     route = f"/api/v{min(2, fmt)}/records/{rid}/decrypt"
-                    assert request(recovery_port, "POST", route, reader, payload) == (
-                        200,
-                        {"plaintext": message},
+                    status, result = request(
+                        recovery_port, "POST", route, reader, payload
                     )
+                    assert status == 200
+                    if rid == "invoice":
+                        assert result == {"plaintext": message}
+                    return result
 
                 def guarded_disable():
                     with sqlite3.connect(live, timeout=0) as contender:
@@ -487,6 +543,23 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
                         recovery_read(
                             3, rid, dict(blob=json.loads(raw), aad=aad, context=context)
                         )
+            # Restore the source into an empty KEK slot after old provider retirement.
+            key_file.unlink()
+            recovered_key = recover_backup(key_archive, backup_call)
+            assert recovered_key == backup_bytes
+            publish(key_file, recovered_key)
+            os.chown(key_file, check.APPLICATION, check.APPLICATION)
+            with server(wrapper, source_data, source_env) as restored_port:
+                assert request(
+                    restored_port,
+                    "POST",
+                    "/api/v1/records/cold/decrypt",
+                    source_token,
+                    dict(blob=sample, aad="a", context="restore"),
+                ) == (200, {"plaintext": "from the cold KEK backup"})
+            print(
+                "PASS dual custody cold KEK recovery: independent hierarchy restarted and original application record decrypted"
+            )
             post(read, dict(fields, blob=former_blob), reader, 503)
             for store in [live, backup]:
                 with sqlite3.connect(store) as db:
@@ -592,6 +665,12 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
             post(f"/api/keys/{source}/revoke", {"reason": "migration trial complete"})
             post(migrate, dict(fields, blob=old_v1, destination_key_id=dual), both, 400)
             endpoints[disabled][2](disabled=True)
+            try:
+                recover_backup(key_archive, backup_call)
+            except AssertionError as error:
+                assert error.args[0][1:] == (503, 200)
+            else:
+                raise AssertionError("cold KEK restored without both current providers")
             post(read, stored, reader, 503)
             post(v2, body, writer, 503)
             # Confirm the surviving provider still answers the same authorized workload.
