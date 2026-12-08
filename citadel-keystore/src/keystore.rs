@@ -602,13 +602,19 @@ impl Keystore {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// use citadel_keystore::{Keystore, MemoryReplayStore};
+    /// ```
+    /// use citadel_keystore::FileReplayStore;
     /// use std::time::Duration;
+    /// # use citadel_keystore::{InMemoryAuditSink, InMemoryBackend, Keystore};
+    /// # use std::sync::Arc;
+    /// # let mut ks = Keystore::with_master_key(Arc::new(InMemoryBackend::new()), Arc::new(InMemoryAuditSink::new()), [0; 32]);
+    /// # let directory = tempfile::tempdir().unwrap();
+    /// # let data_dir = directory.path();
     ///
-    /// let mut ks = Keystore::new(storage, audit);
-    /// // Replace with file-backed store for restart-safe protection:
-    /// // ks.set_replay_store(FileReplayStore::new("./replay.json", Duration::from_secs(86400), true).expect("replay init"));
+    /// let store = FileReplayStore::new(data_dir.join("replay.json"), Duration::from_secs(86400), true)
+    ///     .expect("initialize replay store");
+    /// ks.set_replay_store(Box::new(store));
+    /// assert_eq!(ks.replay_backend_name(), "file");
     /// ```
     pub fn set_replay_store(&mut self, store: Box<dyn ReplayStore>) {
         self.replay_cache = Mutex::new(store);
@@ -628,11 +634,16 @@ impl Keystore {
     /// The enforcer MUST be the SAME instance that issues `AuthorizedContext`s — the
     /// `issued_tokens` registry only contains nonces from its own `generate_capability_token()`.
     ///
-    /// ```ignore
+    /// ```
+    /// use citadel_core::StateEnforcer;
+    /// use std::sync::Arc;
+    /// use tokio::sync::RwLock;
+    /// # use citadel_keystore::{InMemoryAuditSink, InMemoryBackend, Keystore};
+    /// # let ks = Keystore::with_master_key(Arc::new(InMemoryBackend::new()), Arc::new(InMemoryAuditSink::new()), [0; 32]);
+    ///
     /// let enforcer = Arc::new(RwLock::new(StateEnforcer::new()));
-    /// let ks = Keystore::new(storage, audit)
-    ///     .with_enforcer(Arc::clone(&enforcer));
-    /// // Now: enforcer.authorize_encrypt(...) → auth_ctx → ks.encrypt_authorized(&auth_ctx, ...)
+    /// let ks = ks.with_enforcer(Arc::clone(&enforcer));
+    /// # assert_eq!(Arc::strong_count(&enforcer), 2);
     /// ```
     pub fn with_enforcer(mut self, enforcer: Arc<RwLock<StateEnforcer>>) -> Self {
         self.enforcer = Some(enforcer);
