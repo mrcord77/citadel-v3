@@ -4013,18 +4013,30 @@ async fn main() {
     let log_format = std::env::var("CITADEL_LOG_FORMAT").unwrap_or_else(|_| "pretty".into());
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "citadel_api=info,tower_http=info".into());
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let machine_output = matches!(
+        args.first().map(String::as_str),
+        Some("--inspect-record" | "--prepare-live-kek" | "--commit-live-kek")
+    );
+    use tracing_subscriber::fmt::writer::BoxMakeWriter;
+    let writer = if machine_output {
+        BoxMakeWriter::new(std::io::stderr)
+    } else {
+        BoxMakeWriter::new(std::io::stdout)
+    };
+    let logging = tracing_subscriber::fmt()
+        .with_env_filter(env_filter)
+        .with_writer(writer);
     if log_format == "json" {
-        tracing_subscriber::fmt()
+        logging
             .json()
-            .with_env_filter(env_filter)
             .with_target(true)
             .with_thread_ids(true)
             .init();
     } else {
-        tracing_subscriber::fmt().with_env_filter(env_filter).init();
+        logging.init();
     }
 
-    let args: Vec<_> = std::env::args().skip(1).collect();
     if matches!(
         args.first().map(String::as_str),
         Some("--custody-proposal" | "--approve-custody")

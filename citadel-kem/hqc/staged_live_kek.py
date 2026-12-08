@@ -97,7 +97,7 @@ def run(api, service, signer, request_signer, evidence=None):
         def command(mode, path=candidate, expected=True):
             result = subprocess.run(["/usr/bin/setpriv", f"--reuid={check.APPLICATION}",
                 f"--regid={check.APPLICATION}", "--clear-groups", api, mode, kek, path],
-                env=dict(live, CITADEL_DATA_DIR=str(data)), capture_output=True, text=True, timeout=30)
+                env=dict(live, CITADEL_DATA_DIR=str(data), RUST_LOG="citadel_api=info,citadel_keystore=info"), capture_output=True, text=True, timeout=30)
             assert (result.returncode == 0) == expected, (mode, result.returncode, result.stderr)
             return result
 
@@ -113,7 +113,7 @@ def run(api, service, signer, request_signer, evidence=None):
                         assert value == {"plaintext": messages[i]}, value
 
         prepared = command("--prepare-live-kek")
-        receipt = json.loads(prepared.stdout.strip().splitlines()[-1])
+        receipt = json.loads(prepared.stdout)
         saved_candidate = candidate.read_bytes()
         if evidence:
             evidence.mkdir(parents=True, exist_ok=False)

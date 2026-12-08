@@ -107,7 +107,7 @@ def inspect_api(binary, data_dir, payload, *, custody_input_fd=None, custody_out
     if (not data_dir.is_absolute() or data_dir.resolve(strict=True) != data_dir
             or not data_dir.is_dir()):
         raise ValueError("absolute existing custody data directory required")
-    environment = dict(os.environ, CITADEL_DATA_DIR=str(data_dir), RUST_LOG="off")
+    environment = dict(os.environ, CITADEL_DATA_DIR=str(data_dir))
     command = [str(binary), "--inspect-record"]
     if custody_input_fd is not None or custody_output_fd is not None:
         if (custody_input_fd is None or custody_output_fd is None
