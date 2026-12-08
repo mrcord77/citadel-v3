@@ -193,19 +193,22 @@ def run_invoice(base, api, service, signers, trial, events):
         assert (data / "keys" / (project + ".json")).read_bytes() == source_metadata
         events("invoice migration waits for both custodians", source_key_unchanged=True)
         pins = dict(public_keys=[s.public for s in signers])
-        for index, name in enumerate(("x", "h")):
-            trial.guest.call("publish", name, "pins", None, pins)
+        def sign_leases(index, name, lifetime):
             witness_id = trial.guest.call("identity", name)
             now = int(trial.guest.call("clock", name))
             for version in receipt["versions"]:
                 target = version["targets"][index]
-                args = [witness_id, target["version"], target["sha256"], str(now - 5), str(now + 600)]
+                args = [witness_id, target["version"], target["sha256"], str(now - 5), str(now + lifetime)]
                 signatures = [
                     subprocess.check_output(s.command + ["sign-release", s.seed, *args], text=True).strip()
                     for s in signers
                 ]
                 trial.guest.call("publish", name, "lease", target["sha256"],
-                                 dict(start=now - 5, end=now + 600, signatures=signatures))
+                                 dict(start=now - 5, end=now + lifetime, signatures=signatures))
+
+        for index, name in enumerate(("x", "h")):
+            trial.guest.call("publish", name, "pins", None, pins)
+            sign_leases(index, name, 600)
             if index == 0:
                 migration("--commit-live-kek", False)
                 assert (data / "keys" / (project + ".json")).read_bytes() == source_metadata
@@ -286,6 +289,18 @@ def run_invoice(base, api, service, signers, trial, events):
                          label="cold restored services return exact original invoice")
             read_invoice(live, recovered_store, token=old_reader["api_key"], expected=401,
                          label="cold restored credential authority keeps revoked contractor denied")
+
+            # A surviving old lease could mask missing signer backups. Withdraw
+            # both grants and require signatures over a fresh window after restore.
+            for index, name in enumerate(("x", "h")):
+                for version in receipt["versions"]:
+                    trial.guest.call("publish", name, "lease", version["targets"][index]["sha256"], None)
+            read_invoice(live, recovered_store, token=replacement_reader["api_key"], expected=400,
+                         label="withdrawing restored leases withholds invoice")
+            for index, name in enumerate(("x", "h")):
+                sign_leases(index, name, 300)
+            read_invoice(live, recovered_store, token=replacement_reader["api_key"],
+                         label="fresh signatures from recovered custodians unlock exact invoice")
 
         # Restore provider primary material while retaining the current witness.
         endpoints[0][2](disabled=True)

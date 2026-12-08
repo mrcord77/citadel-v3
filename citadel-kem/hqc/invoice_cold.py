@@ -25,6 +25,7 @@ def restore_services(trial, resources, base, manifest, endpoints, data, database
         backup = Path(directory)
         packed = {role: fleet.call("snapshot", role) for role in ("x", "h")}
         sources = [Path(data), Path(database), Path(root_file), Path(credential_store)]
+        sources.extend(Path(signer.seed) for signer in signers)
         for index, source in enumerate(sources):
             subprocess.run(["cp", "-a", source, backup / str(index)], check=True)
         for role, value in packed.items():
