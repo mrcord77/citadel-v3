@@ -25,6 +25,8 @@ from replica_revocation import request, server
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples"))
 from migrate_records_sqlite import migrate as batch
 from retire_tenant_provider import retire
+from provider_inventory import inspect as inspect_inventory
+from export_wrapping_inventory import export
 
 
 def capacity(port, token, fields, write, read, pairs, output):
@@ -286,6 +288,91 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
                     raise AssertionError("retirement should have stopped")
 
             register()
+            # Keep a prior KEK version in the retained key inventory and
+            # confirm its child relationship survives rotation of the parent.
+            post(f"/api/keys/{kek}/rotate", {})
+            status, keys = request(port, "GET", "/api/keys", admin)
+            assert status == 200
+            metadata = base / "keys.json"
+            metadata.write_text(json.dumps(keys))
+
+            def pin(path):
+                return dict(
+                    path=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest()
+                )
+
+            wrap = base / "wrap.json"
+            [root_file] = data.rglob(root + ".json")
+            wrap.write_text(json.dumps(export(root_file.parent)))
+            catalog = base / "scope.json"
+            catalog.write_text(
+                json.dumps(
+                    dict(
+                        format="citadel-provider-inventory-v1",
+                        applications=[
+                            dict(
+                                name="tenant",
+                                live=live.name,
+                                retained=[backup.name],
+                                inventory=inventory.name,
+                                keys=pin(metadata),
+                                bindings=pin(manifest),
+                                key_stores=[pin(wrap)],
+                            )
+                        ],
+                    )
+                )
+            )
+
+            def census(kid):
+                return inspect_inventory(
+                    catalog, kid, former_provider[1], authenticate
+                )["dependencies"]
+
+            assert {Path(r["store"]).name for r in census(kek) if "store" in r} == {
+                live.name,
+                backup.name,
+            }
+            assert [
+                Path(r["store"]).name for r in census(former_key) if "store" in r
+            ] == [backup.name]
+            assert any(
+                k == kek and v == 1
+                for ref in census(kek)
+                for k, v in ref.get("wrapping_chain", [])[1:]
+            )
+            # A pinned but incomplete historical graph must block the operation.
+            prior = base / "historical-wrap.json"
+            old_nodes = json.loads(wrap.read_text())
+            prior.write_text(
+                json.dumps(
+                    [
+                        node
+                        for node in old_nodes
+                        if (node["id"], node["version"]) != (kek, 1)
+                    ]
+                )
+            )
+            scope = json.loads(catalog.read_text())
+            scope["applications"][0]["key_stores"].append(pin(prior))
+            catalog.write_text(json.dumps(scope))
+            try:
+                census(former_key)
+            except ValueError as error:
+                assert "missing or cyclic wrapping version" in str(error)
+            else:
+                raise AssertionError("missing historical parent version was accepted")
+            prior.write_text(json.dumps(old_nodes))
+            scope["applications"][0]["key_stores"][-1] = pin(prior)
+            catalog.write_text(json.dumps(scope))
+            inventory.write_text(json.dumps(dict(live=live.name, backups=[])))
+            try:
+                census(former_key)
+            except ValueError as error:
+                assert "coverage mismatch" in str(error)
+            else:
+                raise AssertionError("omitted backup was accepted")
+            register()
             for pinned in [x[1], h[1]]:
                 blocked(former_key, pinned, "record still depends")
             blocked(former_key, former_provider[1], "record still depends")
@@ -319,13 +406,87 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
             with sqlite3.connect(backup) as archive:
                 archive.execute("UPDATE records SET blob=?", (json.dumps(replacement),))
             register()
-            retire(
-                inventory,
+            remaining = census(former_key)
+            assert any(r.get("binding") == former_key for r in remaining)
+            assert all("store" not in r for r in remaining)
+
+            def unexpected_disable():
+                raise AssertionError("a live writer binding allowed disable")
+
+            inspect_inventory(
+                catalog,
                 former_key,
                 former_provider[1],
-                lambda: former_provider[2](disabled=True),
-                verify=authenticate,
+                authenticate,
+                unexpected_disable,
             )
+            print(
+                "PASS catalog: parent references in both stores, backup-only dependency, omitted archive rejection, outstanding writer binding"
+            )
+            # No writer traffic during cutover. Start a reader with the target
+            # binding removed; use that same manifest for the final inventory.
+            next_manifest = base / "cutover.json"
+            next_manifest.write_text(
+                json.dumps(
+                    [
+                        entry
+                        for entry in json.loads(manifest.read_text())
+                        if entry["key_id"] != former_key
+                    ]
+                )
+            )
+            scope = json.loads(catalog.read_text())
+            scope["applications"][0]["bindings"] = pin(next_manifest)
+            catalog.write_text(json.dumps(scope))
+            cutover_data = base / "cutover-data"
+            subprocess.run(["cp", "-a", str(data), str(cutover_data)], check=True)
+            with server(
+                wrapper,
+                cutover_data,
+                dict(configured, CITADEL_KEM_BINDINGS=str(next_manifest)),
+            ) as recovery_port:
+
+                def recovery_read(fmt, rid, payload):
+                    route = f"/api/v{min(2, fmt)}/records/{rid}/decrypt"
+                    assert request(recovery_port, "POST", route, reader, payload) == (
+                        200,
+                        {"plaintext": message},
+                    )
+
+                def guarded_disable():
+                    with sqlite3.connect(live, timeout=0) as contender:
+                        try:
+                            contender.execute("BEGIN IMMEDIATE")
+                        except sqlite3.OperationalError as error:
+                            assert "locked" in str(error)
+                        else:
+                            raise AssertionError(
+                                "disable ran outside the live writer fence"
+                            )
+                    former_provider[2](disabled=True)
+
+                assert not inspect_inventory(
+                    catalog,
+                    former_key,
+                    former_provider[1],
+                    recovery_read,
+                    guarded_disable,
+                )["dependencies"]
+            # Reopen a fresh copy of the retained DB after disable and restart the reader.
+            recovery_db = base / "restore-after-disable.db"
+            shutil.copyfile(backup, recovery_db)
+            with server(
+                wrapper,
+                cutover_data,
+                dict(configured, CITADEL_KEM_BINDINGS=str(next_manifest)),
+            ) as recovery_port:
+                with sqlite3.connect(recovery_db) as archived:
+                    for rid, raw, aad, context in archived.execute(
+                        "SELECT id,blob,aad,context FROM records"
+                    ):
+                        recovery_read(
+                            3, rid, dict(blob=json.loads(raw), aad=aad, context=context)
+                        )
             post(read, dict(fields, blob=former_blob), reader, 503)
             for store in [live, backup]:
                 with sqlite3.connect(store) as db:

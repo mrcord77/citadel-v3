@@ -64,3 +64,37 @@ VIRTIO_BLK_MODULE=/path/to/virtio_blk.ko bash citadel-kem/interop/guarded_power.
 ```
 
 The fixture uses temporary storage and requires distinct filesystems for the fixture authority and /dev/shm witness. The capacity exercise runs 24 exact-message reads per session in order 1,4,4,1,1,4 concurrent clients. For sustained windows set CITADEL_QUAL_SECONDS to the number of seconds per session. The fixture defaults to 20 rate-limit tokens per second and a burst of 2,000. Set CITADEL_QUAL_RATE_RPS explicitly for a capacity run above that limit and report its value. It records raw latencies and nearest-rank p95. Application read/write/migration logs identify the authenticated credential ID, trusted key/domain/version mapping, operation and result. Provider disable logs include the operator UID, version and acknowledgement result. Provision independent log retention before production use. Local VM and hosted CI outcomes do not establish production service levels or independent human review.
+
+## Catalog-based planned retirement
+
+For retirement across application and key stores use `examples/provider_inventory.py`. Its default operation produces a JSON report. It compares the application's inventory against an independently maintained catalog of retained databases, resolves record keys through the logical hierarchy, and checks actual wrapping key IDs and versions from file-keystore snapshots. Decrypt checks use the trusted HTTPS API and a record-read credential as documented above. Use a fenced, trusted operator host.
+
+Example catalog with paths relative to the catalog file:
+
+```json
+{
+  "format": "citadel-provider-inventory-v1",
+  "applications": [{
+    "name": "billing",
+    "live": "live.sqlite",
+    "retained": ["recovery/nightly.sqlite"],
+    "inventory": "sqlite-inventory.json",
+    "keys": {"path": "global-key-list.json", "sha256": "<digest>"},
+    "bindings": {"path": "active-kem-bindings.json", "sha256": "<digest>"},
+    "key_stores": [
+      {"path": "live-wrapping.json", "sha256": "<digest>"},
+      {"path": "nightly-wrapping.json", "sha256": "<digest>"}
+    ]
+  }]
+}
+```
+
+Use a global administrator to export the public `GET /api/keys` list. For each fenced keystore run `python3 examples/export_wrapping_inventory.py KEY_JSON_DIRECTORY > wrapping.json` on the custody host. The export contains only IDs, versions and wrapping modes. The first pin in key_stores identifies the live export. Include an export of every retained keystore. Build the catalog from the operational retention and application registries. Pin the actual configuration loaded by each service after its cutover. Freeze configuration, membership, restores and external writes through the final disable. The tool cannot prove completeness outside those registries.
+
+```sh
+python3 examples/provider_inventory.py catalog.json "$OLD_LOGICAL_KEY" "$OLD_PROVIDER_VERSION"
+```
+
+Exit 0 means no references in the declared catalog, 1 means dependencies, and 2 means coverage or verification failed. A remaining writer binding blocks planned retirement even after the final record migrates. For an approved cutover, repeat the command with `--disable BINARY AUTHORITY WITNESS`. It rechecks the catalog and holds live SQLite write reservations through the guarded disable. Archive files and keystore exports must remain independently retained and immutable. Rehearse on disposable data first. Keep each API instance's local audit directory exclusive to that instance.
+
+This tool inventories the existing master and Citadel-wrapped key versions. It does not introduce an HQC wrapping format for parent keys. Unsupported key material, missing wrapping versions or undetermined ancestry stop the scan.

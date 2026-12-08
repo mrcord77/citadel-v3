@@ -1,9 +1,9 @@
 name: Versioned KEM interoperability
 on:
   pull_request:
-    paths: ["citadel-kem/**", "citadel-api/**", "citadel-keystore/**", "citadel-envelope/**", "Cargo.lock", "scripts/security/tenant_kem_records.py", "scripts/security/tenant_qualification.py", "examples/*records_sqlite.py", "examples/retire_tenant_provider.py", "scripts/security/replica_revocation.py", ".github/workflows/kem-interop.yml"]
+    paths: ["citadel-kem/**", "citadel-api/**", "citadel-keystore/**", "citadel-envelope/**", "Cargo.lock", "scripts/security/tenant_kem_records.py", "scripts/security/tenant_qualification.py", "examples/*records_sqlite.py", "examples/retire_tenant_provider.py", "examples/provider_inventory.py", "examples/export_wrapping_inventory.py", "scripts/security/replica_revocation.py", ".github/workflows/kem-interop.yml"]
   push:
-    paths: ["citadel-kem/**", "citadel-api/**", "citadel-keystore/**", "citadel-envelope/**", "Cargo.lock", "scripts/security/tenant_kem_records.py", "scripts/security/tenant_qualification.py", "examples/*records_sqlite.py", "examples/retire_tenant_provider.py", "scripts/security/replica_revocation.py", ".github/workflows/kem-interop.yml"]
+    paths: ["citadel-kem/**", "citadel-api/**", "citadel-keystore/**", "citadel-envelope/**", "Cargo.lock", "scripts/security/tenant_kem_records.py", "scripts/security/tenant_qualification.py", "examples/*records_sqlite.py", "examples/retire_tenant_provider.py", "examples/provider_inventory.py", "examples/export_wrapping_inventory.py", "scripts/security/replica_revocation.py", ".github/workflows/kem-interop.yml"]
 permissions:
   contents: read
 jobs:
