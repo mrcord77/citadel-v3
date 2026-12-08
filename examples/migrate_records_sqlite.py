@@ -41,7 +41,9 @@ def identity(blob):
 
 def migrate(db, destination, convert, *, target_format=1, limit=None, verify=None):
     if target_format == 3 and verify is None:
-        raise ValueError("dual-provider migration requires authenticated destination reads")
+        raise ValueError(
+            "dual-provider migration requires authenticated destination reads"
+        )
     if limit is not None and limit < 1:
         raise ValueError("limit must be positive")
     updated = conflicts = 0
@@ -84,7 +86,11 @@ if __name__ == "__main__":
     parser.add_argument("database")
     parser.add_argument("destination")
     profile = parser.add_mutually_exclusive_group()
-    profile.add_argument("--dual-provider", action="store_true", help="require the experimental X-Wing plus HQC destination")
+    profile.add_argument(
+        "--dual-provider",
+        action="store_true",
+        help="require the experimental X-Wing plus HQC destination",
+    )
     profile.add_argument(
         "--tenant-records",
         action="store_true",
@@ -103,7 +109,13 @@ if __name__ == "__main__":
     client = build_opener(NoRedirect)
 
     def call(record, payload, operation):
-        url = origin + f"/api/v{version}/records/" + quote(record, safe="") + "/" + operation
+        url = (
+            origin
+            + f"/api/v{version}/records/"
+            + quote(record, safe="")
+            + "/"
+            + operation
+        )
         req = Request(
             url,
             data=json.dumps(payload).encode(),
@@ -117,8 +129,12 @@ if __name__ == "__main__":
 
     with sqlite3.connect(args.database) as db:
         updated, conflicts = migrate(
-            db, args.destination, lambda r,p: call(r,p,"migrate"), target_format=target_format, limit=args.limit,
-            verify=(lambda r,p: call(r,p,"decrypt")) if args.dual_provider else None
+            db,
+            args.destination,
+            lambda r, p: call(r, p, "migrate"),
+            target_format=target_format,
+            limit=args.limit,
+            verify=(lambda r, p: call(r, p, "decrypt")) if args.dual_provider else None,
         )
     print(f"Updated {updated} records, encountered {conflicts} concurrent changes.")
     raise SystemExit(2 if conflicts else 0)

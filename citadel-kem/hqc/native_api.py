@@ -1,8 +1,12 @@
 """Disposable native tenant API policy rehearsal. Arguments: API HQC_PROVIDER."""
+
+import argparse
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -11,159 +15,335 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 from dual_custody import check, provider
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/security"))
 from replica_revocation import request, server
-sys.path.insert(0,str(Path(__file__).resolve().parents[2] / "examples"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples"))
 from migrate_records_sqlite import migrate as batch
 
 
-def run(base, witnesses, disabled):
+def capacity(port, token, fields, write, read, pairs, output):
+    # Same release binary, request sizes, current key version, tenant and HTTP client.
+    # Collect full round trips, including fresh connection and response parsing.
+    pool = {}
+    for profile, key in pairs:
+        pool[profile] = []
+        for i in range(16):
+            msg = f"{i:02}:" + "x" * 1021
+            blob = write(key, msg)
+            pool[profile].append((dict(fields, blob=blob), msg))
+    with output.open("x") as log:
+        for concurrent in [1, 4]:
+            for session, order in enumerate(
+                [("xwing", "xwing"), ("xwing", "dual"), ("dual", "xwing")]
+            ):
+                for position, profile in enumerate(order):
+
+                    def one(i):
+                        payload, msg = pool[profile][i % 16]
+                        start = time.perf_counter_ns()
+                        code, result = request(port, "POST", read, token, payload)
+                        elapsed = time.perf_counter_ns() - start
+                        return elapsed, code, result == {"plaintext": msg}
+
+                    with ThreadPoolExecutor(max_workers=concurrent) as workers:
+                        warm = list(workers.map(one, range(16)))
+                        assert all(code == 200 and exact for _, code, exact in warm)
+                        start = time.perf_counter_ns()
+                        rows = list(workers.map(one, range(64)))
+                        duration = time.perf_counter_ns() - start
+                    exact = sum(code == 200 and same for _, code, same in rows)
+                    p95 = (
+                        sorted(ns for ns, _, _ in rows)[math.ceil(0.95 * len(rows)) - 1]
+                        / 1e6
+                    )
+                    log.write(
+                        json.dumps(
+                            dict(
+                                concurrency=concurrent,
+                                session=session,
+                                position=position,
+                                profile=profile,
+                                exact=exact,
+                                p95_ms=p95,
+                                reads_per_second=1e9 * exact / duration,
+                                samples=rows,
+                            )
+                        )
+                        + "\n"
+                    )
+                    log.flush()
+                    assert exact == len(rows)
+    print("PASS every timed native HTTP read returned the original 1 KiB message")
+
+
+def run(base, witnesses, disabled, api_binary, service_binary, measurement=None):
     base.chmod(0o711)
     witnesses.chmod(0o711)
-    api = shutil.copy(sys.argv[1], base / "api")
-    service = shutil.copy(sys.argv[2], base / "provider")
+    api = shutil.copy(api_binary, base / "api")
+    service = shutil.copy(service_binary, base / "provider")
     wrapper = base / "start-api"
-    wrapper.write_text(f"#!/bin/sh\nexec /usr/bin/setpriv --reuid={check.APPLICATION} --regid={check.APPLICATION} --clear-groups {api}\n")
+    wrapper.write_text(
+        f"#!/bin/sh\nexec /usr/bin/setpriv --reuid={check.APPLICATION} --regid={check.APPLICATION} --clear-groups {api}\n"
+    )
     wrapper.chmod(0o755)
     data = base / "data"
     data.mkdir(mode=0o700)
     os.chown(data, check.APPLICATION, check.APPLICATION)
     admin, master = secrets.token_hex(24), secrets.token_bytes(32)
-    env = {k:v for k,v in os.environ.items() if not k.startswith("CITADEL_")}
-    env.update(CITADEL_ENV="production", CITADEL_MASTER_KEY=master.hex(), CITADEL_REPLAY_STORE="file",
-               CITADEL_API_KEY_HASH=hmac.new(master,admin.encode(),hashlib.sha256).hexdigest())
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
+    env.update(
+        CITADEL_ENV="production",
+        CITADEL_MASTER_KEY=master.hex(),
+        CITADEL_REPLAY_STORE="file",
+        CITADEL_API_KEY_HASH=hmac.new(
+            master, admin.encode(), hashlib.sha256
+        ).hexdigest(),
+    )
+    # This fixture tests key policy, including bursts of expected denials.
+    env.update(CITADEL_RATE_LIMIT_RPS="1000", CITADEL_RATE_LIMIT_BURST="2000")
+
     def post(route, body, token=admin, expected=200):
-        status, result = request(port,"POST",route,token,body)
+        status, result = request(port, "POST", route, token, body)
         assert status == expected, (route, status, expected)
         return result
+
     def key(kind, parent=None, suite=None):
-        body = dict(name=kind,key_type=kind)
-        if parent: body["parent_id"] = parent
-        if suite: body["record_suite"] = suite
-        kid = post("/api/keys",body,expected=201)["key_id"]
-        post(f"/api/keys/{kid}/activate",{})
+        body = dict(name=kind, key_type=kind)
+        if parent:
+            body["parent_id"] = parent
+        if suite:
+            body["record_suite"] = suite
+        kid = post("/api/keys", body, expected=201)["key_id"]
+        post(f"/api/keys/{kid}/activate", {})
         return kid
+
     def credential(dom, scopes):
-        return post("/api/auth/keys",dict(name="fixture",allowed_domains=[dom],scopes=scopes),expected=201)["api_key"]
-    with server(wrapper,data,env) as port:
+        return post(
+            "/api/auth/keys",
+            dict(name="fixture", allowed_domains=[dom], scopes=scopes),
+            expected=201,
+        )["api_key"]
+
+    with server(wrapper, data, env) as port:
         root = key("Root")
-        domain = key("Domain",root)
-        other = key("Domain",root)
-        kek = key("KeyEncrypting",domain)
-        source = key("DataEncrypting",kek)
-        dual = key("DataEncrypting",kek,"xwing-hqc1-v51-experimental")
-        writer = credential(domain,["record-write","encrypt"])
-        reader = credential(domain,["record-read"])
-        both = credential(domain,["record-read","record-write"])
-        outsider = credential(other,["record-read"])
-    fields = dict(aad="tenant field",context="billing")
+        domain = key("Domain", root)
+        other = key("Domain", root)
+        kek = key("KeyEncrypting", domain)
+        source = key("DataEncrypting", kek)
+        dual = key("DataEncrypting", kek, "xwing-hqc1-v51-experimental")
+        writer = credential(domain, ["record-write", "encrypt"])
+        reader = credential(domain, ["record-read"])
+        both = credential(domain, ["record-read", "record-write"])
+        outsider = credential(other, ["record-read"])
+    fields = dict(aad="tenant field", context="billing")
     message = "invoice\0\u2603"
-    body = dict(fields,plaintext=message)
+    body = dict(fields, plaintext=message)
     v1 = f"/api/v1/keys/{dual}/records/invoice/encrypt"
-    v2 = v1.replace("/v1/","/v2/")
+    v2 = v1.replace("/v1/", "/v2/")
     read = "/api/v2/records/invoice/decrypt"
     migrate = "/api/v2/records/invoice/migrate"
     with contextlib.ExitStack() as stack:
         endpoints = []
-        for name, algo, uid in [("x","xwing",49051),("h","hqc-1-v5.1",49054),("old","xwing",49055)]:
-            endpoints.append(stack.enter_context(provider(base/name,witnesses/name,algo,uid,service)))
-        x,h,old = endpoints
-        row = dict(domain=domain,key_id=dual,version=x[1],socket=str(x[0]),hqc=dict(version=h[1],socket=str(h[0])))
-        oldrow = dict(domain=domain,key_id=source,version=old[1],socket=str(old[0]))
-        manifest = base/"bindings.json"
-        manifest.write_text(json.dumps([row,oldrow]))
-        configured = dict(env,CITADEL_KEM_BINDINGS=str(manifest))
-        with server(wrapper,data,configured) as port:
-            blob = post(v2,body,writer)
-            assert blob["format"]=="citadel-record-xwing-hqc1-v51-exp01" and blob["hqc_version"]==h[1]
-            stored = dict(fields,blob=blob)
-            assert post(read,stored,reader)=={"plaintext":message}
-            post(read,stored,outsider,400)
-            post(read,dict(stored,aad="wrong"),reader,400)
-            post(read.replace("invoice","other"),stored,reader,400)
-            post(read,dict(fields,blob=dict(blob,hqc_version=x[1])),reader,400)
-            post(v1,body,writer,403)
-            post(f"/api/keys/{dual}/encrypt",body,writer,403)
-            old_blob = post(v2.replace(dual,source),body,writer)
-            old_v1 = post(v1.replace(dual,source),body,writer)
-            post(migrate.replace("/v2/","/v1/"),dict(fields,blob=old_v1,destination_key_id=dual),both,400)
-            for original in [old_blob,old_v1]:
-                migration = dict(fields,blob=original,destination_key_id=dual)
-                converted = post(migrate,migration,both)
-                assert post(read,dict(fields,blob=converted),reader)=={"plaintext":message}
-                post(migrate,migration,writer,403)
-            post(migrate,dict(stored,destination_key_id=source),both,403)
+        for name, algo, uid in [
+            ("x", "xwing", 49051),
+            ("h", "hqc-1-v5.1", 49054),
+            ("old", "xwing", 49055),
+        ]:
+            endpoints.append(
+                stack.enter_context(
+                    provider(base / name, witnesses / name, algo, uid, service)
+                )
+            )
+        x, h, old = endpoints
+        row = dict(
+            domain=domain,
+            key_id=dual,
+            version=x[1],
+            socket=str(x[0]),
+            hqc=dict(version=h[1], socket=str(h[0])),
+        )
+        oldrow = dict(domain=domain, key_id=source, version=old[1], socket=str(old[0]))
+        manifest = base / "bindings.json"
+        manifest.write_text(json.dumps([row, oldrow]))
+        configured = dict(env, CITADEL_KEM_BINDINGS=str(manifest))
+        with server(wrapper, data, configured) as port:
+            if measurement is not None:
+
+                def write(kid, text):
+                    return post(
+                        v2.replace(dual, kid), dict(fields, plaintext=text), writer
+                    )
+
+                capacity(
+                    port,
+                    reader,
+                    fields,
+                    write,
+                    read,
+                    [("xwing", source), ("dual", dual)],
+                    measurement,
+                )
+                return
+            blob = post(v2, body, writer)
+            assert (
+                blob["format"] == "citadel-record-xwing-hqc1-v51-exp01"
+                and blob["hqc_version"] == h[1]
+            )
+            stored = dict(fields, blob=blob)
+            assert post(read, stored, reader) == {"plaintext": message}
+            post(read, stored, outsider, 400)
+            post(read, dict(stored, aad="wrong"), reader, 400)
+            post(read.replace("invoice", "other"), stored, reader, 400)
+            post(read, dict(fields, blob=dict(blob, hqc_version=x[1])), reader, 400)
+            post(v1, body, writer, 403)
+            post(f"/api/keys/{dual}/encrypt", body, writer, 403)
+            old_blob = post(v2.replace(dual, source), body, writer)
+            old_v1 = post(v1.replace(dual, source), body, writer)
+            post(
+                migrate.replace("/v2/", "/v1/"),
+                dict(fields, blob=old_v1, destination_key_id=dual),
+                both,
+                400,
+            )
+            for original in [old_blob, old_v1]:
+                migration = dict(fields, blob=original, destination_key_id=dual)
+                converted = post(migrate, migration, both)
+                assert post(read, dict(fields, blob=converted), reader) == {
+                    "plaintext": message
+                }
+                post(migrate, migration, writer, 403)
+            post(migrate, dict(stored, destination_key_id=source), both, 403)
             # Require an authenticated read before skipping an already migrated row.
-            with sqlite3.connect(base/"records.db") as db:
-                db.execute("CREATE TABLE records(id TEXT PRIMARY KEY,revision INTEGER,blob TEXT,aad TEXT,context TEXT)")
+            with sqlite3.connect(base / "records.db") as db:
+                db.execute(
+                    "CREATE TABLE records(id TEXT PRIMARY KEY,revision INTEGER,blob TEXT,aad TEXT,context TEXT)"
+                )
+
                 def source_record(rid, text):
-                    return post(v1.replace(dual,source).replace("invoice",rid),dict(fields,plaintext=text),writer)
-                for rid in ["a","b"]:
-                    db.execute("INSERT INTO records VALUES(?,0,?,?,?)",(rid,json.dumps(source_record(rid,message)),fields["aad"],fields["context"]))
+                    return post(
+                        v1.replace(dual, source).replace("invoice", rid),
+                        dict(fields, plaintext=text),
+                        writer,
+                    )
+
+                for rid in ["a", "b"]:
+                    db.execute(
+                        "INSERT INTO records VALUES(?,0,?,?,?)",
+                        (
+                            rid,
+                            json.dumps(source_record(rid, message)),
+                            fields["aad"],
+                            fields["context"],
+                        ),
+                    )
                 db.commit()
-                def convert(rid,payload):
-                    return post(migrate.replace("invoice",rid),payload,both)
-                def verify(rid,payload):
-                    return post(read.replace("invoice",rid),payload,reader)
-                def execute(convert,limit=None):
-                    return batch(db,dual,convert,target_format=3,verify=verify,limit=limit)
-                assert execute(convert,1)==(1,0)
-            with sqlite3.connect(base/"records.db") as db:
-                def conflict(rid,payload):
-                    result=convert(rid,payload)
-                    assert rid=="b"
-                    with sqlite3.connect(base/"records.db") as writer_db:
-                        writer_db.execute("UPDATE records SET revision=revision+1,blob=? WHERE id=?", (json.dumps(source_record(rid,"edited")),rid))
+
+                def convert(rid, payload):
+                    return post(migrate.replace("invoice", rid), payload, both)
+
+                def verify(rid, payload):
+                    return post(read.replace("invoice", rid), payload, reader)
+
+                def execute(convert, limit=None):
+                    return batch(
+                        db, dual, convert, target_format=3, verify=verify, limit=limit
+                    )
+
+                assert execute(convert, 1) == (1, 0)
+            with sqlite3.connect(base / "records.db") as db:
+
+                def conflict(rid, payload):
+                    result = convert(rid, payload)
+                    assert rid == "b"
+                    with sqlite3.connect(base / "records.db") as writer_db:
+                        writer_db.execute(
+                            "UPDATE records SET revision=revision+1,blob=? WHERE id=?",
+                            (json.dumps(source_record(rid, "edited")), rid),
+                        )
                     return result
-                assert execute(conflict)==(0,1)
-                assert execute(convert)==(1,0)
-                assert execute(convert)==(0,0)
-                raw=db.execute("SELECT blob FROM records WHERE id='b'").fetchone()[0]
-                amended=json.loads(raw)
-                assert verify("b",dict(fields,blob=amended))=={"plaintext":"edited"}
-                altered=dict(amended,payload_hex="00")
-                db.execute("UPDATE records SET revision=revision+1,blob=? WHERE id='b'",(json.dumps(altered),))
+
+                assert execute(conflict) == (0, 1)
+                assert execute(convert) == (1, 0)
+                assert execute(convert) == (0, 0)
+                raw = db.execute("SELECT blob FROM records WHERE id='b'").fetchone()[0]
+                amended = json.loads(raw)
+                assert verify("b", dict(fields, blob=amended)) == {
+                    "plaintext": "edited"
+                }
+                altered = dict(amended, payload_hex="00")
+                db.execute(
+                    "UPDATE records SET revision=revision+1,blob=? WHERE id='b'",
+                    (json.dumps(altered),),
+                )
                 try:
                     execute(convert)
                 except AssertionError as exc:
-                    assert exc.args[0][1:]==(400,200)
+                    assert exc.args[0][1:] == (400, 200)
                 else:
                     raise AssertionError("batch accepted a forged destination")
 
-            post(f"/api/keys/{dual}/rotate",{})
-            newer = post(v2,body,writer)
-            assert newer["protected_key"]["key_version"] > blob["protected_key"]["key_version"]
-        with server(wrapper,data,env) as port:
-            post(v1,body,writer,403)
+            post(f"/api/keys/{dual}/rotate", {})
+            newer = post(v2, body, writer)
+            assert (
+                newer["protected_key"]["key_version"]
+                > blob["protected_key"]["key_version"]
+            )
+        with server(wrapper, data, env) as port:
+            post(v1, body, writer, 403)
         weakened = dict(row)
         del weakened["hqc"]
-        manifest.write_text(json.dumps([weakened,oldrow]))
-        with server(wrapper,data,configured) as port:
-            post(v2,body,writer,400)
-        manifest.write_text(json.dumps([row,oldrow]))
-        for endpoint in [x,h]:
+        manifest.write_text(json.dumps([weakened, oldrow]))
+        with server(wrapper, data, configured) as port:
+            post(v2, body, writer, 400)
+        manifest.write_text(json.dumps([row, oldrow]))
+        for endpoint in [x, h]:
             endpoint[2]()
         restored = base / "restored-data"
-        subprocess.run(["cp","-a",str(data),str(restored)],check=True)
-        with server(wrapper,restored,configured) as port:
-            for item in [blob,newer]:
-                assert post(read,dict(fields,blob=item),reader)=={"plaintext":message}
-            post(f"/api/keys/{source}/revoke",{"reason":"migration trial complete"})
-            post(migrate,dict(fields,blob=old_v1,destination_key_id=dual),both,400)
+        subprocess.run(["cp", "-a", str(data), str(restored)], check=True)
+        with server(wrapper, restored, configured) as port:
+            for item in [blob, newer]:
+                assert post(read, dict(fields, blob=item), reader) == {
+                    "plaintext": message
+                }
+            post(f"/api/keys/{source}/revoke", {"reason": "migration trial complete"})
+            post(migrate, dict(fields, blob=old_v1, destination_key_id=dual), both, 400)
             endpoints[disabled][2](disabled=True)
-            post(read,stored,reader,503)
-            post(v2,body,writer,503)
+            post(read, stored, reader, 503)
+            post(v2, body, writer, 503)
             # Confirm the surviving provider still answers the same authorized workload.
-            surviving=endpoints[1-disabled]
-            assert check.request(surviving[0],surviving[1],"public-key")
-    print(f"PASS native dual-provider API: exact records after rotation and cold restore; interrupted batch and concurrent edit verified; legacy writes and downgrade denied; v1/v2 migration verified; stale restored provider {disabled} denied")
+            surviving = endpoints[1 - disabled]
+            assert check.request(surviving[0], surviving[1], "public-key")
+    print(
+        f"PASS native dual-provider API: exact records after rotation and cold restore; interrupted batch and concurrent edit verified; legacy writes and downgrade denied; v1/v2 migration verified; stale restored provider {disabled} denied"
+    )
 
 
 if __name__ == "__main__":
     os.umask(0o022)
-    for disabled in [0,1]:
-        with tempfile.TemporaryDirectory() as base, tempfile.TemporaryDirectory(dir="/dev/shm") as witness:
-            run(Path(base),Path(witness),disabled)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("api")
+    parser.add_argument("provider")
+    parser.add_argument(
+        "--capacity",
+        type=Path,
+        help="save verified HTTP read measurements to a new JSONL file",
+    )
+    args = parser.parse_args()
+    for disabled in [0] if args.capacity else [0, 1]:
+        with (
+            tempfile.TemporaryDirectory() as base,
+            tempfile.TemporaryDirectory(dir="/dev/shm") as witness,
+        ):
+            run(
+                Path(base),
+                Path(witness),
+                disabled,
+                args.api,
+                args.provider,
+                args.capacity,
+            )
