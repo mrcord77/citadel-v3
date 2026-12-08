@@ -89,6 +89,90 @@ def capacity(port, token, fields, write, read, pairs, output):
     print("PASS every timed native HTTP read returned the original 1 KiB message")
 
 
+def verify_approval(api, wrapper, store, key_file, policy, read, expected):
+    trial = store.with_name("approval-trial")
+    subprocess.run(["cp", "-a", str(store), str(trial)], check=True)
+    live = dict(policy, CITADEL_DATA_DIR=str(trial), CITADEL_REQUIRE_CUSTODY_APPROVAL="1")
+    public = {k: live[k] for k in ("CITADEL_DATA_DIR", "CITADEL_KEK_BINDINGS", "CITADEL_REQUIRE_CUSTODY_APPROVAL")}
+    approvers = (49101, 49102)
+
+    def invoke(uid, args, env, rejection=None):
+        proc = subprocess.run(
+            ["/usr/bin/setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", api, *args],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+        if rejection:
+            assert proc.returncode != 0 and rejection in proc.stderr, (args, proc.stderr)
+        else:
+            assert proc.returncode == 0, (args, proc.stderr)
+        return proc.stdout
+
+    def review(action, env=public):
+        result = json.loads(invoke(approvers[0], ["--custody-proposal", action], env))
+        assert result["store"] == str(trial) and result["action"] == action
+        return result["sha256"]
+
+    def approve(uid, digest):
+        invoke(uid, ["--approve-custody", digest], public)
+
+    service = check.APPLICATION
+    migrate = ["--migrate-live-keks"]
+    denied = "two current matching custody approvals required"
+    original = (trial / "keys" / key_file.name).read_bytes()
+    invoke(service, migrate, live, "required custody enrollment missing")
+    anchor = trial.with_name(trial.name + ".custody")
+    anchor.mkdir(mode=0o755)
+    for name, uid in zip(("first", "second"), approvers):
+        slot = anchor / name
+        slot.touch(mode=0o644)
+        os.chown(slot, uid, uid)
+    for uid, forbidden in ((approvers[0], "second"), (approvers[1], "first"), (service, "first"), (service, "second")):
+        probe = subprocess.run([
+            "/usr/bin/setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups",
+            sys.executable, "-c",
+            "import sys; open(sys.argv[1], 'r+b').close()", str(anchor / forbidden),
+        ], capture_output=True, text=True, timeout=10)
+        assert probe.returncode != 0 and "Permission denied" in probe.stderr
+    migration = review("migrate")
+    serving = review("serve")
+    assert migration != serving
+    invoke(service, ["--approve-custody", migration], public, "not an enrolled custodian")
+    invoke(service, migrate, live, denied)
+    approve(approvers[0], migration)
+    invoke(service, migrate, live, denied)
+    assert (trial / "keys" / key_file.name).read_bytes() == original
+    assert not (anchor / "second").read_bytes()
+    approve(approvers[1], migration)
+    invoke(service, migrate, live)
+    wrapped = json.loads((trial / "keys" / key_file.name).read_bytes())
+    assert all(isinstance(v["secret_key_hex"], dict) for v in wrapped["versions"])
+    invoke(service, [], live, denied)
+    for uid in approvers:
+        approve(uid, serving)
+    with server(wrapper, trial, live) as port:
+        assert read(port) == expected
+    altered = {k: v for k, v in live.items() if k != "CITADEL_KEK_BINDINGS"}
+    altered_public = {k: v for k, v in public.items() if k != "CITADEL_KEK_BINDINGS"}
+    invoke(service, [], altered, denied)
+    approve(approvers[0], review("serve", altered_public))
+    invoke(service, [], altered, denied)
+    invoke(service, [], live, denied)
+    approve(approvers[0], serving)
+    with server(wrapper, trial, live) as port:
+        assert read(port) == expected
+    trial_key = trial / "keys" / key_file.name
+    converted = trial_key.read_bytes()
+    trial_key.write_bytes(original)
+    invoke(service, [], altered, denied)
+    with server(wrapper, trial, live) as port:
+        assert read(port)[0] == 400
+    trial_key.write_bytes(converted)
+    with server(wrapper, trial, live) as port:
+        assert read(port) == expected
+    print("PASS fenced restore: legacy KEK bytes refused under approved live policy; dropping bindings denied at startup; converted bytes restored the exact record")
+    print("PASS two-custodian activation: missing enrollment, zero/one approval, service self-approval, action reuse and unilateral binding removal denied; dual-approved migration wrapped every KEK version and returned exact tenant plaintext after restart")
+
+
 def run(base, witnesses, disabled, api_binary, service_binary, measurement=None):
     base.chmod(0o711)
     witnesses.chmod(0o711)
@@ -707,6 +791,7 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
                 )
 
             expected = (200, {"plaintext": "from the cold KEK backup"})
+            verify_approval(api, wrapper, source_data, key_file, live_env, source_read, expected)
             with server(wrapper, source_data, live_env) as source_port:
                 assert source_read(source_port)[0] == 400
 

@@ -57,6 +57,7 @@ getrandom = "0.2"
 zeroize = "1.7"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 x-wing = { version = "=0.1.1", features = ["zeroize", "getrandom"], optional = true }
 hyper = { version = "1", features = ["client", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }

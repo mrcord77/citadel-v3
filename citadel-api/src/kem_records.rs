@@ -6,7 +6,6 @@ use hyper_util::rt::TokioIo;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::PathBuf,
 };
 use x_wing::kem::Encapsulate;
@@ -48,41 +47,12 @@ fn canonical_hex(value: &str, len: usize) -> bool {
 }
 
 impl Bindings {
-    pub(super) fn configured() -> Result<Self, &'static str> {
-        Self::from_env("CITADEL_KEM_BINDINGS")
-    }
-    pub(super) fn from_env(name: &str) -> Result<Self, &'static str> {
-        let Some(path) = std::env::var_os(name) else {
+    pub(super) fn parse(raw: Option<&[u8]>) -> Result<Self, &'static str> {
+        let Some(bytes) = raw else {
             return Ok(Self::default());
         };
-        // Check from the filesystem root down before opening the manifest. This
-        // prevents a workload from redirecting an operator's mapping on restart.
-        let path = PathBuf::from(path);
-        let mut current = PathBuf::from("/");
-        if !path.is_absolute() || path.file_name().is_none() {
-            return Err("expected absolute manifest path");
-        }
-        for part in path.components().skip(1) {
-            let std::path::Component::Normal(name) = part else {
-                return Err("invalid manifest path");
-            };
-            current.push(name);
-            let meta =
-                std::fs::symlink_metadata(&current).map_err(|_| "unreadable manifest path")?;
-            let mode = meta.permissions().mode();
-            if meta.uid() != 0
-                || if current == path {
-                    !meta.is_file() || mode & 0o022 != 0
-                } else {
-                    !meta.is_dir() || (mode & 0o022 != 0 && mode & 0o1000 == 0)
-                }
-            {
-                return Err("manifest path must be operator-controlled");
-            }
-        }
-        let file = std::fs::File::open(path).map_err(|_| "unreadable bindings")?;
         let rows: Vec<Binding> =
-            serde_json::from_reader(file).map_err(|_| "invalid binding JSON")?;
+            serde_json::from_slice(bytes).map_err(|_| "invalid binding JSON")?;
         if rows.is_empty() {
             return Err("empty bindings");
         }
@@ -116,6 +86,74 @@ impl Bindings {
     }
     pub(super) fn enabled(&self) -> bool {
         !self.0.is_empty()
+    }
+}
+
+pub(super) const MANIFESTS: [&str; 3] = [
+    "CITADEL_KEM_BINDINGS",
+    "CITADEL_KEK_BINDINGS",
+    "CITADEL_KEK_PREVIOUS_BINDINGS",
+];
+pub(super) struct Proposal {
+    raw: [Option<Vec<u8>>; 3],
+    #[cfg_attr(
+        not(all(feature = "hqc-records", not(feature = "fips"))),
+        allow(dead_code)
+    )]
+    pub digest: String,
+}
+
+impl Proposal {
+    pub fn load(store: &std::path::Path, migrate: bool) -> Result<Self, String> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut raw = [None, None, None];
+        let mut hash = Sha256::new();
+        hash.update(b"citadel-custody-approval-v1");
+        hash.update([migrate as u8]);
+        let canonical = store.canonicalize().map_err(|e| e.to_string())?;
+        let path = canonical.as_os_str().as_bytes();
+        hash.update((path.len() as u64).to_be_bytes());
+        hash.update(path);
+        for (i, name) in MANIFESTS.iter().enumerate() {
+            let file = std::env::var_os(name);
+            if let Some(file) = file {
+                if i == 2 && !migrate {
+                    return Err("previous binding is for offline migration only".into());
+                }
+                let path = PathBuf::from(file);
+                super::custody_approval::trusted_path(&path, false)
+                    .map_err(|e| format!("invalid {}: {e}", MANIFESTS[i]))?;
+                let bytes = std::fs::read(path).map_err(|e| format!("read manifest: {e}"))?;
+                hash.update([1]);
+                hash.update((bytes.len() as u64).to_be_bytes());
+                hash.update(&bytes);
+                raw[i] = Some(bytes);
+            } else {
+                hash.update([0]);
+            }
+        }
+        Ok(Self {
+            raw,
+            digest: format!("{:x}", hash.finalize()),
+        })
+    }
+    pub fn bindings(&self, index: usize) -> Result<Bindings, &'static str> {
+        Bindings::parse(self.raw[index].as_deref())
+    }
+    #[cfg(all(feature = "hqc-records", not(feature = "fips")))]
+    pub fn display(&self) -> Result<serde_json::Value, String> {
+        let mut view = serde_json::Map::new();
+        for (i, name) in MANIFESTS.iter().enumerate() {
+            self.bindings(i)?;
+            view.insert(
+                name.to_string(),
+                match &self.raw[i] {
+                    Some(bytes) => serde_json::from_slice(bytes).map_err(|e| e.to_string())?,
+                    None => serde_json::Value::Null,
+                },
+            );
+        }
+        Ok(serde_json::json!({"manifests":view,"sha256":self.digest}))
     }
 }
 

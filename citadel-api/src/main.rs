@@ -389,6 +389,8 @@ impl ApiKeyStore {
 // App state
 // ---------------------------------------------------------------------------
 
+#[cfg(target_os = "linux")]
+mod custody_approval;
 #[cfg(all(target_os = "linux", feature = "kem-records"))]
 mod kem_records;
 
@@ -3703,6 +3705,25 @@ fn bootstrap_api_keys(data_dir: &str) -> (ApiKeyStore, String) {
 #[allow(dead_code)]
 pub async fn build_app() -> Router {
     let data_dir = std::env::var("CITADEL_DATA_DIR").unwrap_or_else(|_| "./citadel-data".into());
+    std::fs::create_dir_all(&data_dir).expect("cannot create data directory");
+    #[cfg(target_os = "linux")]
+    let anchor = custody_approval::anchor(std::path::Path::new(&data_dir))
+        .expect("invalid custody enrollment");
+    #[cfg(all(target_os = "linux", feature = "kem-records"))]
+    let proposal = kem_records::Proposal::load(std::path::Path::new(&data_dir), false)
+        .expect("invalid custody configuration");
+    #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
+    if let Some(path) = &anchor {
+        custody_approval::check(path, &proposal.digest).expect("custody activation denied");
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(all(feature = "hqc-records", not(feature = "fips")))
+    ))]
+    assert!(
+        anchor.is_none(),
+        "enrolled store requires the Linux HQC custody profile"
+    );
     let seed_demo = std::env::var("CITADEL_SEED_DEMO")
         .map(|v| v == "true")
         .unwrap_or(false);
@@ -3716,9 +3737,6 @@ pub async fn build_app() -> Router {
         .unwrap_or(50);
 
     let api_keys_path = {
-        // P144: create data_dir before bootstrap_api_keys() tries to write api-keys.json
-        std::fs::create_dir_all(&data_dir)
-            .unwrap_or_else(|e| tracing::warn!("could not pre-create data dir: {}", e));
         match std::env::var("CITADEL_API_KEYS_PATH") {
             Ok(path) => {
                 // An externally provisioned authority must never bootstrap from a replica's environment.
@@ -3744,8 +3762,7 @@ pub async fn build_app() -> Router {
     let ks = create_keystore(&data_dir);
     #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
     let ks = {
-        let bindings = kem_records::Bindings::from_env("CITADEL_KEK_BINDINGS")
-            .expect("invalid KEK binding manifest");
+        let bindings = proposal.bindings(1).expect("invalid KEK binding manifest");
         for id in bindings.live_keys().expect("invalid live KEK policy") {
             let key = ks.get(&id).await.expect("live KEK missing from store");
             if key.key_type != KeyType::KeyEncrypting
@@ -3808,7 +3825,7 @@ pub async fn build_app() -> Router {
     }
     let state: Shared = Arc::new(AppState {
         #[cfg(all(target_os = "linux", feature = "kem-records"))]
-        kem_bindings: kem_records::Bindings::configured().expect("invalid CITADEL_KEM_BINDINGS"),
+        kem_bindings: proposal.bindings(0).expect("invalid CITADEL_KEM_BINDINGS"),
         authority_deployment,
         external_credentials: std::env::var_os("CITADEL_API_KEYS_PATH").is_some(),
         revocations,
@@ -3991,14 +4008,56 @@ async fn main() {
         tracing_subscriber::fmt().with_env_filter(env_filter).init();
     }
 
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--custody-proposal" | "--approve-custody")
+    ) {
+        #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
+        {
+            assert_eq!(args.len(), 2, "provide one action or digest");
+            let dir = std::env::var("CITADEL_DATA_DIR").expect("set the enrolled store");
+            let store = std::path::Path::new(&dir);
+            let anchor = custody_approval::anchor(store)
+                .expect("invalid enrollment")
+                .expect("store is not enrolled");
+            if args[0] == "--approve-custody" {
+                custody_approval::approve(&anchor, &args[1]).expect("approval denied");
+            } else {
+                let migrate = match args[1].as_str() {
+                    "serve" => false,
+                    "migrate" => true,
+                    _ => panic!("expected serve or migrate"),
+                };
+                let proposal =
+                    kem_records::Proposal::load(store, migrate).expect("invalid proposal");
+                let mut view = proposal.display().expect("invalid manifests");
+                view["store"] = serde_json::json!(store.canonicalize().expect("resolve store"));
+                view["action"] = serde_json::json!(args[1]);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&view).expect("serialize proposal")
+                );
+            }
+            return;
+        }
+        #[cfg(not(all(target_os = "linux", feature = "hqc-records", not(feature = "fips"))))]
+        panic!("custody approval requires the Linux HQC custody profile");
+    }
+
     #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
     if std::env::args().nth(1).as_deref() == Some("--migrate-live-keks") {
         let dir = std::env::var("CITADEL_DATA_DIR").expect("set the fenced source directory");
-        let bindings = kem_records::Bindings::from_env("CITADEL_KEK_BINDINGS")
-            .expect("invalid live KEK manifest");
+        let path = std::path::Path::new(&dir);
+        let proposal = kem_records::Proposal::load(path, true).expect("invalid migration proposal");
+        if let Some(anchor) = custody_approval::anchor(path).expect("invalid custody enrollment") {
+            custody_approval::check(&anchor, &proposal.digest).expect("custody migration denied");
+        }
+        let bindings = proposal.bindings(1).expect("invalid live KEK manifest");
         let ids = bindings.live_keys().expect("invalid live KEK policy");
         assert!(!ids.is_empty(), "missing live KEK manifest");
-        let previous = kem_records::Bindings::from_env("CITADEL_KEK_PREVIOUS_BINDINGS")
+        let previous = proposal
+            .bindings(2)
             .expect("invalid previous live KEK manifest");
         let previous_ids = previous.live_keys().expect("invalid previous pins");
         if std::env::var_os("CITADEL_KEK_PREVIOUS_BINDINGS").is_some() {

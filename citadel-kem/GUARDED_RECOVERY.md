@@ -128,3 +128,27 @@ Conversion pauses on an error. Each KEK is replaced as a unit after verifying ev
 In the retirement catalog, pin the live manifest as `live_kek_bindings` alongside the record bindings. Regenerate all wrapping inventories. Each protected KEK version references both authorities. Include alternate stores and pre-conversion archives in the external retention registry. This profile currently supports project KEKs directly below domains. Root and domain master-key custody use separate mechanisms. Keep the current providers and tested backup material until all dependencies have been accounted for.
 
 To change a converted KEK's provider pair, fence the source again. Supply the destination manifest in `CITADEL_KEK_BINDINGS` and the previous manifest in `CITADEL_KEK_PREVIOUS_BINDINGS`, then run `citadel-api --migrate-live-keks`. Both manifests must cover the same KEK IDs and each migrated version must match a known pair. Conversion requires the previous pair to open each old envelope and the destination pair to verify its replacement. On retry, versions already on the destination are verified using only the destination. The server uses only the destination manifest for ordinary reads. Convert offline copies of every retained source store before withdrawing an authority. Keep the retirement fence until the inventory and a fresh restore confirm the old pins are no longer required.
+
+### Two-person approval for activating custody bindings
+
+On an enrolled Linux file store, the HQC API checks two distinct custodian accounts before server startup or offline live-KEK migration. Both must approve the same SHA-256 digest. The digest covers the canonical store path, the action (`serve` or `migrate`), and the presence and exact bytes of the record, live KEK and previous KEK manifests in that order. The process consumes the manifest bytes it checked. Changing even whitespace requires fresh approval. A migration receipt cannot start the API.
+
+Provision this on a fenced store. Use a fixed absolute store path under a root-owned directory that the service and custodians cannot rename or write. Give the service and both custodians separate, unprivileged Linux identities. Only the service needs the master key or access to store contents. For example, for an existing store at `/srv/citadel/data`, run the following once as the provisioning administrator. The first command must succeed on a fresh directory before creating the slots.
+
+```sh
+(
+  set -eu
+  cd /srv/citadel
+  mkdir -m 0755 data.custody
+  install -m 0644 -o custodian_a /dev/null data.custody/first
+  install -m 0644 -o custodian_b /dev/null data.custody/second
+)
+```
+
+Set `CITADEL_REQUIRE_CUSTODY_APPROVAL=1` in the root-managed service **and offline migration** configuration. This rejects loss of the enrollment directory during restore. Keep the directory and receipts outside backups that can roll the data store back. On an alternate host, provision the directory anew and approve that deployment through the recovery procedure.
+
+1. Fence writers and stop all serving workers before changing policy. Give both custodians the public manifest settings and `CITADEL_DATA_DIR`. Each runs `citadel-api --custody-proposal migrate` independently and reviews the displayed store, action, key and domain IDs, provider versions and endpoints against the intended deployment.
+2. Each custodian runs `citadel-api --approve-custody DIGEST` as their own account with the same store path. The command updates only that account's receipt. A mismatch blocks activation, including while the two updates are in progress.
+3. Run the offline migration under the service identity. Remove the previous manifest setting, then repeat the independent review and approval for `serve`. Start the service and read a retained record with its intended tenant credential. A receipt stays effective for the same configuration until replaced. Retire old workers before treating a withdrawal as effective.
+
+This gate controls binding activation on the enrolled API. It does not enforce two-person control of Linux root, service-unit configuration, backup copying, provider administration or binary deployment. Root can replace the binary or receipts. The receipts are local OS permissions, not signatures or a historical approval journal. A second host under independent administration and a trusted restore process are separate deployment requirements for protection against one infrastructure administrator.
