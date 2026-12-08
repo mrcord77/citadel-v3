@@ -40,3 +40,5 @@ The public JSON contains `format`, `provider_version`, `protected_key` and `payl
 The [two-tenant exercise](../scripts/security/tenant_kem_records.py) uses separate service UIDs, real domain credentials, the shipping HTTP API and two provider processes. Run it on disposable Linux as root with the API and Go service binaries as arguments. In the existing QEMU lab set `CITADEL_KEM_VM_CASE=records` and run `bash citadel-kem/interop/vm.sh PROVIDER_BINARY API_BINARY`.
 
 The guarded profile checks a separate witness before key use after restore. The v2 migration endpoint supports verified same-domain migration from v1 or v2. The original single-authority profile can still be rolled back by a stale authority. See [guarded provisioning, migration, retirement and deployment qualification](GUARDED_RECOVERY.md). Production capacity and independent operator sign-off remain deployment-specific.
+
+For the experimental policy that requires a separate HQC provider as well as X-Wing, see the [native tenant API build and enrollment procedure](hqc/README.md#native-tenant-api).

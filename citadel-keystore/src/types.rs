@@ -364,6 +364,9 @@ pub enum RecordSuite {
     X25519,
     #[serde(rename = "p384-mlkem1024")]
     P384,
+    /// A3 outer key restricted to the authenticated dual-provider record purpose.
+    #[serde(rename = "xwing-hqc1-v51-experimental")]
+    DualProvider,
 }
 
 /// A specific version of a key (created on generation or rotation).

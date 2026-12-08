@@ -89,9 +89,15 @@ pub enum CiphertextPurpose<'a> {
     ReplayProtected,
     StoredRecordV1(&'a str),
     ProviderRecordV2(&'a str),
+    DualProviderRecord(&'a str),
 }
 
 impl CiphertextPurpose<'_> {
+    fn permits(self, suite: Option<RecordSuite>) -> bool {
+        matches!(self, Self::DualProviderRecord(_))
+            == matches!(suite, Some(RecordSuite::DualProvider))
+    }
+
     fn bound_aad(self, domain: &KeyId, key: &KeyId, version: u32, aad: &Aad) -> Aad {
         let mut bytes = Vec::new();
         match self {
@@ -99,11 +105,15 @@ impl CiphertextPurpose<'_> {
                 bytes.extend_from_slice(domain.as_str().as_bytes());
                 bytes.push(b':');
             }
-            Self::StoredRecordV1(record) | Self::ProviderRecordV2(record) => {
+            Self::StoredRecordV1(record)
+            | Self::ProviderRecordV2(record)
+            | Self::DualProviderRecord(record) => {
                 // Legacy AAD starts with a UTF-8 domain. No legacy caller can
                 // construct this prefix, even with arbitrary application AAD.
                 bytes.extend_from_slice(if matches!(self, Self::StoredRecordV1(_)) {
                     b"\xffcitadel-stored-record-v1"
+                } else if matches!(self, Self::DualProviderRecord(_)) {
+                    b"\xffcitadel-record-xwing-hqc1-exp01"
                 } else {
                     b"\xffcitadel-stored-record-v2"
                 });
@@ -426,7 +436,7 @@ impl Keystore {
         let pk =
             hex::decode(&version.public_key_hex).map_err(|e| format!("decode public key: {e}"))?;
         match version.record_suite.unwrap_or_default() {
-            RecordSuite::X25519 => self.envelope.seal(
+            RecordSuite::X25519 | RecordSuite::DualProvider => self.envelope.seal(
                 &PublicKey::from_bytes(&pk).map_err(|_| "invalid public key")?,
                 plaintext,
                 aad,
@@ -452,7 +462,7 @@ impl Keystore {
         context: &Context,
     ) -> Option<Vec<u8>> {
         match version.record_suite.unwrap_or_default() {
-            RecordSuite::X25519 => SecretKey::from_bytes(sk_bytes)
+            RecordSuite::X25519 | RecordSuite::DualProvider => SecretKey::from_bytes(sk_bytes)
                 .ok()
                 .and_then(|sk| self.envelope.open(&sk, ciphertext, aad, context).ok()),
             RecordSuite::P384 => citadel_envelope::P384MlKem1024SecretKey::from_bytes(sk_bytes)
@@ -884,7 +894,7 @@ impl Keystore {
 
     fn encryption_keypair(&self, suite: Option<RecordSuite>) -> (String, Zeroizing<Vec<u8>>) {
         match suite.unwrap_or_default() {
-            RecordSuite::X25519 => {
+            RecordSuite::X25519 | RecordSuite::DualProvider => {
                 let (pk, sk) = self.envelope.generate_keypair();
                 (
                     hex::encode(pk.to_bytes()),
@@ -909,6 +919,13 @@ impl Keystore {
         parent_id: Option<KeyId>,
         record_suite: Option<RecordSuite>,
     ) -> Result<KeyId, GenerateError> {
+        if matches!(record_suite, Some(RecordSuite::DualProvider))
+            && key_type != KeyType::DataEncrypting
+        {
+            return Err(GenerateError(KeystoreError::HierarchyViolation(
+                "dual-provider policy requires a DEK".into(),
+            )));
+        }
         if record_suite.is_some()
             && !matches!(
                 key_type,
@@ -1978,6 +1995,11 @@ impl Keystore {
             .current_key_version()
             .ok_or_else(|| EncryptError("no current version".into()))?;
 
+        if !purpose.permits(version.record_suite) {
+            return Err(EncryptError(
+                "record policy requires the matching provider purpose".into(),
+            ));
+        }
         // P225: Bind domain_id to AAD for cross-domain protection
         // Prepend domain_id to AAD so blob from Domain A cannot be interpreted under Domain B
         let domain_id = self
@@ -2199,6 +2221,9 @@ impl Keystore {
             })?
             .clone(); // Clone to avoid holding a reference into `meta` across await.
 
+        if !purpose.permits(key_version.record_suite) {
+            return Err(DecryptError("operation failed".into()));
+        }
         let ciphertext = hex::decode(&blob.ciphertext_hex).map_err(|e| {
             tracing::warn!(key_id = %key_id, error = %e, "decrypt: hex decode failed");
             DecryptError("operation failed".into())

@@ -11,8 +11,6 @@ import subprocess
 import sys
 import tempfile
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "interop"))
 import check
@@ -72,6 +70,9 @@ def provider(base, witness, algorithm, uid, service):
 
 
 def run(index, service, xwing, hqc):
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/dev/shm") as w, contextlib.ExitStack() as resources:
         base, witness = Path(tmp), Path(w)
         base.chmod(0o711)

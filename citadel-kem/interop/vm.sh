@@ -20,6 +20,15 @@ cp "$server" "$g/bin/service"
 cp "$client" "$g/bin/client"
 case "${CITADEL_KEM_VM_CASE:-interop}" in
   interop) cp "$testfile" "$g/check.py" ;;
+  hqc-api)
+    root=$(realpath "$(dirname "$0")/../..")
+    mkdir -p "$g/citadel-kem/"{hqc,interop} "$g/scripts/security" "$g/examples"
+    cp "$root/citadel-kem/hqc/"{native_api,dual_custody}.py "$g/citadel-kem/hqc/"
+    cp "$testfile" "$g/citadel-kem/interop/"
+    cp "$root/scripts/security/replica_revocation.py" "$g/scripts/security/"
+    cp "$root/examples/migrate_records_sqlite.py" "$g/examples/"
+    touch "$g/hqc-api-test"
+    ;;
   hqc)
     node=$(realpath "${HQC_NODE:?supply a Linux Node executable}")
     cp "$node" "$g/usr/bin/node"
@@ -69,6 +78,11 @@ if [ -e /power-phase ]; then
   mkdir /store /witness
   mount -t ext4 /dev/vda /store && mount -t ext4 /dev/vdb /witness || exit 1
   /usr/bin/python3 /check.py /bin/service /bin/client "$(cat /power-phase)"
+elif [ -e /hqc-api-test ]; then
+  ip link set lo up
+  mkdir -p /dev/shm
+  mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+  /usr/bin/python3 /citadel-kem/hqc/native_api.py /bin/client /bin/service
 elif [ -e /hqc-test ]; then
   /usr/bin/python3 /check.py /bin/service /bin/client --hqc
 elif [ -e /records-test ]; then

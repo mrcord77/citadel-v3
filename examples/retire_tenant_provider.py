@@ -22,6 +22,8 @@ def scan(db, key, version):
     for record, raw in db.execute("SELECT id,blob FROM records"):
         blob = json.loads(raw)
         fmt, logical_key = identity(blob)
+        if fmt == 3:
+            raise ValueError("dual-provider retirement requires a two-authority inventory")
         frame = blob["protected_key"] if fmt == 2 else blob
         if (
             not re.fullmatch(r"[a-f0-9]{32}", logical_key)

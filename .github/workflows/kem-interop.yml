@@ -60,3 +60,9 @@ jobs:
           cargo test --locked -p citadel-envelope --features experimental-hqc-records --lib hqc_record
           cargo build --locked -p citadel-envelope --features experimental-hqc-records --example hqc-wrapping-interop
           sudo env PATH="$PATH" /usr/bin/python3 hqc/migration_trial.py "$work/service" interop/target/debug/citadel-kem-independent-client hqc/client.mjs ../target/debug/citadel-api ../target/debug/examples/hqc-wrapping-interop
+      - name: Check native two-provider policy and stored-record migration
+        run: |
+          export CITADEL_HQC_BUILD="$RUNNER_TEMP/hqc-build"
+          cargo clippy --locked -p citadel-api --features hqc-records --all-targets -- -D warnings
+          cargo build --locked -p citadel-api --features hqc-records
+          sudo /usr/bin/python3 hqc/native_api.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem"

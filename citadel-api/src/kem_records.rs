@@ -13,6 +13,7 @@ use x_wing::kem::Encapsulate;
 use zeroize::Zeroizing;
 
 const FORMAT: &str = "citadel-record-xwing-v2";
+const DUAL_FORMAT: &str = "citadel-record-xwing-hqc1-v51-exp01";
 const CT: usize = 1120;
 const NONCE: usize = 12;
 const KEY: usize = 32;
@@ -24,6 +25,14 @@ const MAX_TEXT: usize = 512 * 1024;
 struct Binding {
     domain: String,
     key_id: String,
+    version: String,
+    socket: PathBuf,
+    hqc: Option<Endpoint>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Endpoint {
     version: String,
     socket: PathBuf,
 }
@@ -85,6 +94,16 @@ impl Bindings {
                     .is_some_and(|h| canonical_hex(h, 64))
                 || !row.socket.is_absolute()
                 || !versions.insert(row.version.clone())
+                || row.hqc.as_ref().is_some_and(|h| {
+                    !cfg!(feature = "hqc-records")
+                        || !h.socket.is_absolute()
+                        || h.socket == row.socket
+                        || !h
+                            .version
+                            .strip_prefix("hqc-1-v5.1-")
+                            .is_some_and(|v| canonical_hex(v, 64))
+                        || !versions.insert(h.version.clone())
+                })
                 || bindings.insert(row.key_id.clone(), row).is_some()
             {
                 return Err("invalid or duplicate KEM binding");
@@ -101,6 +120,47 @@ type Fail = StatusCode;
 const INVALID: Fail = StatusCode::BAD_REQUEST;
 const OFFLINE: Fail = StatusCode::SERVICE_UNAVAILABLE;
 
+async fn provider_request(
+    socket: &std::path::Path,
+    version: &str,
+    op: &str,
+    body: Vec<u8>,
+    size: usize,
+) -> Result<Zeroizing<Vec<u8>>, Fail> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let sock = tokio::net::UnixStream::connect(socket)
+            .await
+            .map_err(|_| OFFLINE)?;
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(sock))
+            .await
+            .map_err(|_| OFFLINE)?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let req = hyper::Request::builder()
+            .method(if body.is_empty() { "GET" } else { "POST" })
+            .uri(format!("/v1/kem/{version}/{op}"))
+            .header("host", "localhost")
+            .body(Full::new(Bytes::from(body)))
+            .map_err(|_| OFFLINE)?;
+        let response = sender.send_request(req).await.map_err(|_| OFFLINE)?;
+        if response.status() != StatusCode::OK {
+            return Err(OFFLINE);
+        }
+        let raw = Limited::new(response.into_body(), size)
+            .collect()
+            .await
+            .map_err(|_| OFFLINE)?
+            .to_bytes();
+        if raw.len() != size {
+            return Err(OFFLINE);
+        }
+        Ok(Zeroizing::new(raw.to_vec()))
+    })
+    .await
+    .map_err(|_| OFFLINE)?
+}
+
 impl Binding {
     async fn request(
         &self,
@@ -108,44 +168,26 @@ impl Binding {
         body: Vec<u8>,
         size: usize,
     ) -> Result<Zeroizing<Vec<u8>>, Fail> {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            let sock = tokio::net::UnixStream::connect(&self.socket)
-                .await
-                .map_err(|_| OFFLINE)?;
-            let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(sock))
-                .await
-                .map_err(|_| OFFLINE)?;
-            tokio::spawn(async move {
-                let _ = conn.await;
-            });
-            let req = hyper::Request::builder()
-                .method(if body.is_empty() { "GET" } else { "POST" })
-                .uri(format!("/v1/kem/{}/{op}", self.version))
-                .header("host", "localhost")
-                .body(Full::new(Bytes::from(body)))
-                .map_err(|_| OFFLINE)?;
-            let response = sender.send_request(req).await.map_err(|_| OFFLINE)?;
-            if response.status() != StatusCode::OK {
-                return Err(OFFLINE);
-            }
-            let raw = Limited::new(response.into_body(), size)
-                .collect()
-                .await
-                .map_err(|_| OFFLINE)?
-                .to_bytes();
-            if raw.len() != size {
-                return Err(OFFLINE);
-            }
-            Ok(Zeroizing::new(raw.to_vec()))
-        })
-        .await
-        .map_err(|_| OFFLINE)?
+        provider_request(&self.socket, &self.version, op, body, size).await
     }
-
+    fn format(&self) -> &'static str {
+        if self.hqc.is_some() {
+            DUAL_FORMAT
+        } else {
+            FORMAT
+        }
+    }
+    fn purpose<'a>(&self, record: &'a str) -> CiphertextPurpose<'a> {
+        if self.hqc.is_some() {
+            CiphertextPurpose::DualProviderRecord(record)
+        } else {
+            CiphertextPurpose::ProviderRecordV2(record)
+        }
+    }
     fn aad(&self, record: &str, aad: &str, context: &str) -> [u8; 32] {
         let mut hash = Sha256::new();
         for field in [
-            FORMAT,
+            self.format(),
             &self.domain,
             &self.key_id,
             &self.version,
@@ -156,6 +198,10 @@ impl Binding {
             hash.update((field.len() as u64).to_be_bytes());
             hash.update(field.as_bytes());
         }
+        if let Some(h) = &self.hqc {
+            hash.update((h.version.len() as u64).to_be_bytes());
+            hash.update(h.version.as_bytes());
+        }
         hash.finalize().into()
     }
 }
@@ -165,6 +211,8 @@ impl Binding {
 pub(super) struct Record {
     format: String,
     provider_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hqc_version: Option<String>,
     protected_key: EncryptedBlob,
     payload_hex: String,
 }
@@ -212,7 +260,7 @@ fn audit(state: &Shared, auth: &AuthContext, operation: &str, key: &str, status:
     let binding = state.kem_bindings.0.get(key);
     tracing::info!(target:"citadel_api::record_audit",credential_id=%auth.key_id,operation,
         logical_key=binding.map(|b|b.key_id.as_str()),domain=binding.map(|b|b.domain.as_str()),
-        provider_version=binding.map(|b|b.version.as_str()),status=status.as_u16(),"tenant record operation");
+        hqc_version=binding.and_then(|b|b.hqc.as_ref()).map(|h|h.version.as_str()),provider_version=binding.map(|b|b.version.as_str()),status=status.as_u16(),"tenant record operation");
 }
 
 fn failure(status: Fail) -> Response {
@@ -272,9 +320,21 @@ async fn write(
     let (ct, mut secret) = public.encapsulate();
     let mut dek = Zeroizing::new([0; KEY]);
     getrandom::getrandom(&mut *dek).map_err(|_| OFFLINE)?;
-    let wrapped = record_aead::seal(secret.as_ref(), &dek[..], &associated).map_err(|_| OFFLINE);
-    secret.zeroize();
     let mut packet = ct.to_vec();
+    let wrapped = if let Some(h) = &b.hqc {
+        #[cfg(feature = "hqc-records")]
+        {
+            dual::wrap(h, &pk, &mut packet, secret.as_ref(), &dek, &associated).await
+        }
+        #[cfg(not(feature = "hqc-records"))]
+        {
+            let _ = h;
+            Err(OFFLINE)
+        }
+    } else {
+        record_aead::seal(secret.as_ref(), &dek[..], &associated).map_err(|_| OFFLINE)
+    };
+    secret.zeroize();
     packet.extend_from_slice(&wrapped?);
     let payload =
         record_aead::seal(&dek, req.plaintext.as_bytes(), &associated).map_err(|_| OFFLINE)?;
@@ -285,12 +345,13 @@ async fn write(
             &packet,
             &Aad::raw(&associated),
             &Context::raw(req.context.as_bytes()),
-            CiphertextPurpose::ProviderRecordV2(record),
+            b.purpose(record),
         )
         .await
         .map_err(|_| INVALID)?;
     Ok(Record {
-        format: FORMAT.into(),
+        format: b.format().into(),
+        hqc_version: b.hqc.as_ref().map(|h| h.version.clone()),
         provider_version: b.version.clone(),
         protected_key,
         payload_hex: hex::encode(payload),
@@ -331,7 +392,8 @@ pub(super) async fn decrypt(
 async fn read(state: &Shared, auth: &AuthContext, record: &str, req: Read) -> Result<String, Fail> {
     let blob = req.blob;
     let b = binding(state, auth, &blob.protected_key.key_id, Operation::Decrypt).await?;
-    if blob.format != FORMAT
+    if blob.format != b.format()
+        || blob.hqc_version.as_deref() != b.hqc.as_ref().map(|h| h.version.as_str())
         || blob.provider_version != b.version
         || blob.payload_hex.len() > 2 * (MAX_TEXT + NONCE + TAG)
     {
@@ -351,22 +413,34 @@ async fn read(state: &Shared, auth: &AuthContext, record: &str, req: Read) -> Re
             &blob.protected_key,
             &Aad::raw(&associated),
             &Context::raw(req.context.as_bytes()),
-            CiphertextPurpose::ProviderRecordV2(record),
+            b.purpose(record),
         )
         .await
         .map_err(|_| INVALID)?;
-    if packet.len() != CT + NONCE + KEY + TAG {
-        return Err(INVALID);
-    }
-    let secret = b.request("decapsulate", packet[..CT].to_vec(), KEY).await?;
-    let dek = Zeroizing::new(
-        record_aead::open(
-            secret.as_slice().try_into().map_err(|_| INVALID)?,
-            &packet[CT..],
-            &associated,
+    let dek = if let Some(h) = &b.hqc {
+        #[cfg(feature = "hqc-records")]
+        {
+            dual::unwrap(b, h, &packet, &associated).await?
+        }
+        #[cfg(not(feature = "hqc-records"))]
+        {
+            let _ = h;
+            return Err(INVALID);
+        }
+    } else {
+        if packet.len() != CT + NONCE + KEY + TAG {
+            return Err(INVALID);
+        }
+        let secret = b.request("decapsulate", packet[..CT].to_vec(), KEY).await?;
+        Zeroizing::new(
+            record_aead::open(
+                secret.as_slice().try_into().map_err(|_| INVALID)?,
+                &packet[CT..],
+                &associated,
+            )
+            .map_err(|_| INVALID)?,
         )
-        .map_err(|_| INVALID)?,
-    );
+    };
     let body = hex::decode(blob.payload_hex).map_err(|_| INVALID)?;
     let plain = record_aead::open(
         dek.as_slice().try_into().map_err(|_| INVALID)?,
@@ -448,6 +522,15 @@ async fn convert(
         SourceRecord::Provider(b) => &b.protected_key.key_id,
         SourceRecord::Legacy(b) => &b.key_id,
     };
+    if dest.hqc.is_none()
+        && state
+            .kem_bindings
+            .0
+            .get(source)
+            .is_some_and(|b| b.hqc.is_some())
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
     if !canonical_hex(source, 32) {
         return Err(INVALID);
     }
@@ -528,3 +611,6 @@ async fn convert(
     }
     Ok(replacement)
 }
+
+#[cfg(feature = "hqc-records")]
+mod dual;

@@ -1854,39 +1854,44 @@ async fn generate_key(
     // P364: KeyType::Signing must use generate_signing_key() — requires a parent (KEK).
     let parent = req.parent_id.map(|p| KeyId::new(&p));
 
-    let id_result: Result<KeyId, String> =
-        if req.record_suite.is_some() && kt != KeyType::DataEncrypting {
-            Err("record_suite requires a data-encrypting key".into())
-        } else if req.wrapping_suite.is_some()
-            && !matches!(kt, KeyType::KeyEncrypting | KeyType::Domain)
-        {
-            Err("wrapping_suite requires a KEK or Domain key".into())
-        } else if kt == KeyType::Signing {
-            // Signing keys require an explicit parent KEK.
-            // generate_signing_key() uses ML-DSA-65; generate() uses X25519+ML-KEM-768.
-            match parent.clone() {
-                None => Err(
-                    "KeyType::Signing requires a parent_id (must be a KeyEncrypting key)".into(),
-                ),
-                Some(parent_kek) => state
-                    .keystore
-                    .generate_signing_key(&req.name, policy, parent_kek)
-                    .await
-                    .map_err(|e| e.to_string()),
+    let id_result: Result<KeyId, String> = if matches!(
+        req.record_suite,
+        Some(citadel_keystore::types::RecordSuite::DualProvider)
+    ) && !cfg!(feature = "hqc-records")
+    {
+        Err("this build does not support dual-provider records".into())
+    } else if req.record_suite.is_some() && kt != KeyType::DataEncrypting {
+        Err("record_suite requires a data-encrypting key".into())
+    } else if req.wrapping_suite.is_some()
+        && !matches!(kt, KeyType::KeyEncrypting | KeyType::Domain)
+    {
+        Err("wrapping_suite requires a KEK or Domain key".into())
+    } else if kt == KeyType::Signing {
+        // Signing keys require an explicit parent KEK.
+        // generate_signing_key() uses ML-DSA-65; generate() uses X25519+ML-KEM-768.
+        match parent.clone() {
+            None => {
+                Err("KeyType::Signing requires a parent_id (must be a KeyEncrypting key)".into())
             }
-        } else {
-            state
+            Some(parent_kek) => state
                 .keystore
-                .generate_for_suite(
-                    &req.name,
-                    kt,
-                    policy,
-                    parent,
-                    req.record_suite.or(req.wrapping_suite),
-                )
+                .generate_signing_key(&req.name, policy, parent_kek)
                 .await
-                .map_err(|e| e.to_string())
-        };
+                .map_err(|e| e.to_string()),
+        }
+    } else {
+        state
+            .keystore
+            .generate_for_suite(
+                &req.name,
+                kt,
+                policy,
+                parent,
+                req.record_suite.or(req.wrapping_suite),
+            )
+            .await
+            .map_err(|e| e.to_string())
+    };
 
     match id_result {
         Ok(id) => {
