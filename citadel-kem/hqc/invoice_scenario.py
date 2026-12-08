@@ -159,6 +159,23 @@ def run_invoice(base, api, service, signers, trial, events):
             hqc=dict(version=endpoints[1][1], socket=str(endpoints[1][0])),
         )]))
         live = dict(env, CITADEL_KEK_BINDINGS=str(manifest))
+        diagnostic = Path(shutil.copy(Path(__file__).resolve().parents[2] / "scripts/ops/provider_health.py", base / "provider-health.py"))
+        def provider_health(failed=None):
+            result = subprocess.run(
+                ["/usr/bin/python3", str(diagnostic), "--bindings", str(manifest)],
+                capture_output=True, text=True, timeout=20)
+            report = json.loads(result.stdout)
+            assert result.returncode == (1 if failed else 0), (result.returncode, result.stderr, report)
+            for item in report["providers"]:
+                assert item["transport_ready"] == (item["provider"] != failed), report
+            events("operator provider health", **report)
+        provider_health()
+        denied_operator = subprocess.run(
+            check.as_uid(check.APPLICATION, "/usr/bin/python3", str(diagnostic),
+                         "--bindings", str(manifest)), capture_output=True)
+        assert denied_operator.returncode == 2 and not denied_operator.stdout
+        assert b"require the operator root account" in denied_operator.stderr
+        events("application UID denied operator diagnostics", denied=True)
         candidate = data / "invoice-project-candidate.json"
 
         def migration(mode, expected=True):
@@ -223,9 +240,11 @@ def run_invoice(base, api, service, signers, trial, events):
             for name in ("x", "h"):
                 assert live_read() == (200, {"plaintext": invoice.decode()})
                 with trial.guest.outage(name):
+                    provider_health("xwing" if name == "x" else "hqc")
                     status, body = live_read()
                     assert status == 400 and body.get("error") == "operation failed" and "plaintext" not in body, (name, status)
                     events("running API withheld invoice during provider outage", role=name, status=status)
+                provider_health()
                 started = time.monotonic()
                 assert live_read() == (200, {"plaintext": invoice.decode()})
                 events("running API recovered exact invoice after provider resumed", role=name,
