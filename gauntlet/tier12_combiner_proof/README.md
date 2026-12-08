@@ -113,9 +113,7 @@ inside Citadel's own model.
 
 ---
 
-## ML-KEM arm
-
-## What is proved (and what is not)
+## Original ML-KEM arm model
 
 **VERIFIED** — `citadel_combiner_mlkem_arm.ocv`:
 
@@ -135,17 +133,7 @@ The advantage is the expected shape: a negligible ROM-collision term
 (`N_kdf / |ml_secret|`, and `ml_secret` is the large ML-KEM shared-secret space)
 plus twice the ML-KEM IND-CCA2 advantage. No `admit`, no `assume`, exit code 0.
 
-**NOT yet proved** (named remaining lemmas, no claim made):
-
-- The **X25519 arm**: `K` secret if ML-KEM breaks but X25519 holds (needs the
-  PRF-ODH / DDH assumption on the X25519 secret).
-- The **dual-binding KDF step**: both shared secrets and both ciphertexts bound
-  by HKDF/SHA3 in one derivation.
-
-So the honest one-line claim is: **"ML-KEM arm of combiner robustness is
-machine-checked (ROM model); full hybrid robustness is not yet."** This is a
-model of the abstract combiner, not the Rust — the model↔code gap is covered by
-the other gauntlet tiers (Wycheproof, proptest, Miri, ctgrind), not by this file.
+This first model covered the ML-KEM arm only. The table above lists the later models for both component arms and their binding assumptions. The proof concerns the mathematical model. Implementation testing and timing evidence have separate coverage in the [validation matrix](../../VALIDATION_MATRIX.md).
 
 ## Tool
 
