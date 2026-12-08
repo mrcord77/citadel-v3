@@ -88,6 +88,7 @@ const HIERARCHY_WRAP_AAD: &[u8] = b"citadel-kek-hierarchy-v2";
 pub enum CiphertextPurpose<'a> {
     ReplayProtected,
     StoredRecordV1(&'a str),
+    ProviderRecordV2(&'a str),
 }
 
 impl CiphertextPurpose<'_> {
@@ -98,10 +99,14 @@ impl CiphertextPurpose<'_> {
                 bytes.extend_from_slice(domain.as_str().as_bytes());
                 bytes.push(b':');
             }
-            Self::StoredRecordV1(record) => {
+            Self::StoredRecordV1(record) | Self::ProviderRecordV2(record) => {
                 // Legacy AAD starts with a UTF-8 domain. No legacy caller can
                 // construct this prefix, even with arbitrary application AAD.
-                bytes.extend_from_slice(b"\xffcitadel-stored-record-v1");
+                bytes.extend_from_slice(if matches!(self, Self::StoredRecordV1(_)) {
+                    b"\xffcitadel-stored-record-v1"
+                } else {
+                    b"\xffcitadel-stored-record-v2"
+                });
                 for field in [domain.as_str(), key.as_str(), record] {
                     bytes.extend_from_slice(&(field.len() as u64).to_be_bytes());
                     bytes.extend_from_slice(field.as_bytes());
@@ -2199,7 +2204,7 @@ impl Keystore {
             DecryptError("operation failed".into())
         })?;
 
-        if matches!(purpose, CiphertextPurpose::StoredRecordV1(_))
+        if !matches!(purpose, CiphertextPurpose::ReplayProtected)
             && !ciphertext.starts_with(citadel_envelope::ENVELOPE_V2_MAGIC)
         {
             return Err(DecryptError("operation failed".into()));

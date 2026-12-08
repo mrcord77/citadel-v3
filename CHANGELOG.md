@@ -7,6 +7,7 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ### Added
 
+- Added experimental Linux v2 tenant records with X-Wing key wrapping, domain-scoped reads and writes, and operator-pinned provider versions. [Integration guide](citadel-kem/TENANT_RECORDS.md)
 - Added an opt-in Linux KEM service for X-Wing, ML-KEM-768 and ML-KEM-1024. A local workload can fetch a versioned public key and request decapsulation. An operator can disable that version. [Implementation and tests in PR #27](https://github.com/mrcord77/citadel-v3/pull/27)
 
 ### Security

@@ -110,10 +110,12 @@ fn required_scope(path: &str, method: &str) -> Option<Scope> {
     if path.starts_with("/api/auth/") {
         return Some(Scope::Admin);
     }
-    if path.starts_with("/api/v1/keys/") && path.ends_with("/encrypt") {
+    if (path.starts_with("/api/v1/keys/") || path.starts_with("/api/v2/keys/"))
+        && path.ends_with("/encrypt")
+    {
         return Some(Scope::RecordWrite);
     }
-    if path.starts_with("/api/v1/records/")
+    if (path.starts_with("/api/v1/records/") || path.starts_with("/api/v2/records/"))
         && (path.ends_with("/decrypt") || path.ends_with("/migrate"))
     {
         return Some(Scope::RecordRead);
@@ -387,7 +389,12 @@ impl ApiKeyStore {
 // App state
 // ---------------------------------------------------------------------------
 
+#[cfg(all(target_os = "linux", feature = "kem-records"))]
+mod kem_records;
+
 struct AppState {
+    #[cfg(all(target_os = "linux", feature = "kem-records"))]
+    kem_bindings: kem_records::Bindings,
     authority_deployment: Option<String>,
     external_credentials: bool,
     revocations: Option<citadel_keystore::revocations::Revocations>,
@@ -3769,7 +3776,13 @@ pub async fn build_app() -> Router {
     let authority_deployment = revocations
         .as_ref()
         .map(|r| r.deployment().expect("invalid revocation authority"));
+    #[cfg(not(all(target_os = "linux", feature = "kem-records", not(feature = "fips"))))]
+    if std::env::var_os("CITADEL_KEM_BINDINGS").is_some() {
+        panic!("provider records require Linux kem-records without fips");
+    }
     let state: Shared = Arc::new(AppState {
+        #[cfg(all(target_os = "linux", feature = "kem-records"))]
+        kem_bindings: kem_records::Bindings::configured().expect("invalid CITADEL_KEM_BINDINGS"),
         authority_deployment,
         external_credentials: std::env::var_os("CITADEL_API_KEYS_PATH").is_some(),
         revocations,
@@ -3849,7 +3862,21 @@ pub async fn build_app() -> Router {
         }
     };
 
-    let app = Router::new()
+    let app = Router::new();
+    #[cfg(all(target_os = "linux", feature = "kem-records"))]
+    let app = if state.kem_bindings.enabled() {
+        app.route(
+            "/api/v2/keys/:id/records/:record_id/encrypt",
+            post(kem_records::encrypt),
+        )
+        .route(
+            "/api/v2/records/:record_id/decrypt",
+            post(kem_records::decrypt),
+        )
+    } else {
+        app
+    };
+    let app = app
         .route("/", get(dashboard))
         .route("/health", get(health))
         .route("/api/status", get(get_status))
