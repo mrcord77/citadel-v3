@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from dual_custody import SERVICE, XWING, HQC, check, combine, provider
+from dual_custody import check, combine, provider
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO / "scripts/security"), str(REPO / "examples")]
@@ -24,7 +24,7 @@ from migrate_records_sqlite import migrate
 
 
 def run(base, witness):
-    api = os.path.abspath(sys.argv[4])
+    service, xwing, hqc, api, native = map(os.path.abspath, sys.argv[1:])
     admin = secrets.token_hex(24)
     master = secrets.token_bytes(32)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
@@ -34,8 +34,8 @@ def run(base, witness):
     witness.chmod(0o711)
     with contextlib.ExitStack() as stack:
         providers = []
-        for name, client, uid in [("xwing", XWING, 49051), ("hqc-1-v5.1", HQC, 49054)]:
-            sock, ver, restore = stack.enter_context(provider(base/name, witness/name, name, uid))
+        for name, client, uid in [("xwing", xwing, 49051), ("hqc-1-v5.1", hqc, 49054)]:
+            sock, ver, restore = stack.enter_context(provider(base/name, witness/name, name, uid, service))
             pk = check.request(sock, ver, "public-key")
             assert ver == name + "-" + hashlib.sha256(pk).hexdigest()
             providers.append((name, client, sock, ver, pk, restore))
@@ -71,7 +71,7 @@ def run(base, witness):
                     cts.append((work/"ciphertext").read_bytes())
                     sender.append((work/"sender-secret").read_bytes())
             m, dek = secrets.token_bytes(12), secrets.token_bytes(32)
-            wrapped = subprocess.check_output([sys.argv[5]], input=b"".join([*sender, *cts, *pks, dek, aad(rid)]))
+            wrapped = subprocess.check_output([native], input=b"".join([*sender, *cts, *pks, dek, aad(rid)]))
             assert len(wrapped) == 60
             payload = AESGCM(dek).encrypt(m, text.encode(), aad(rid))
             return json.dumps([x.hex() for x in [*cts, wrapped, m+payload]])

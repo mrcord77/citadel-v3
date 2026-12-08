@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 
-SERVER, CLIENT = map(os.path.abspath, sys.argv[1:3])
 RUNTIME, APPLICATION, OTHER = 49051, 49052, 49053
 
 
@@ -88,6 +87,7 @@ def exercise(base, algorithm, pk_size, ct_size):
 
 
 if __name__ == "__main__":
+    SERVER, CLIENT = map(os.path.abspath, sys.argv[1:3])
     assert os.geteuid() == 0, "requires distinct Linux uids"
     os.umask(0o022)
     with tempfile.TemporaryDirectory() as temp:

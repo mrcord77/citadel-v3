@@ -17,7 +17,6 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "interop"))
 import check
 
-SERVICE, XWING, HQC = map(os.path.abspath, sys.argv[1:4])
 LABEL = b"citadel-lab/X-Wing+HQC-1-v5.1/SHA3-256/01"
 CONTEXT = b"tenant-a/invoices/key-v1/record-12"
 PLAINTEXT = b"independent custody\0\xff"
@@ -31,16 +30,16 @@ def combine(secrets_, cts, pks):
 
 
 @contextlib.contextmanager
-def provider(base, witness, algorithm, uid):
+def provider(base, witness, algorithm, uid, service):
     base.mkdir(mode=0o755)
     authority, seed = base / "authority", base / "seed"
     authority.mkdir(mode=0o755)
     witness.mkdir(mode=0o755)
-    subprocess.run([SERVICE, "init-witness", witness], check=True)
+    subprocess.run([service, "init-witness", witness], check=True)
     with os.fdopen(os.open(seed, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o400), "wb") as f:
-        subprocess.run([SERVICE, "generate-guarded", algorithm, witness], stdout=f, check=True)
+        subprocess.run([service, "generate-guarded", algorithm, witness], stdout=f, check=True)
     os.chown(seed, uid, uid)
-    version = subprocess.check_output([SERVICE, "enroll-guarded", algorithm, seed, authority, witness], text=True).strip()
+    version = subprocess.check_output([service, "enroll-guarded", algorithm, seed, authority, witness], text=True).strip()
     shutil.copytree(authority, base / "saved-authority")
     shutil.copy2(seed, base / "saved-seed")
     sock = base / "socket"
@@ -48,7 +47,7 @@ def provider(base, witness, algorithm, uid):
         listener.bind(str(sock))
         sock.chmod(0o666)
         listener.listen()
-        cmd = check.as_uid(uid, SERVICE, "serve-guarded", algorithm, seed, authority, str(check.APPLICATION), witness)
+        cmd = check.as_uid(uid, service, "serve-guarded", algorithm, seed, authority, str(check.APPLICATION), witness)
         bootstrap = "import os,sys;os.dup2(int(sys.argv[1]),3,inheritable=True);os.set_inheritable(3,True);os.execvp(sys.argv[2],sys.argv[2:])"
         def start():
             return subprocess.Popen([sys.executable, "-c", bootstrap, str(listener.fileno()), *cmd], pass_fds=(listener.fileno(),))
@@ -56,7 +55,7 @@ def provider(base, witness, algorithm, uid):
         def restore(disabled=False):
             nonlocal proc
             if disabled:
-                subprocess.run([SERVICE, "disable-guarded", authority, version, witness], check=True)
+                subprocess.run([service, "disable-guarded", authority, version, witness], check=True)
             proc.terminate()
             proc.wait(timeout=5)
             authority.rename(base / ("disabled-authority" if disabled else "first-authority"))
@@ -72,14 +71,14 @@ def provider(base, witness, algorithm, uid):
             proc.wait(timeout=5)
 
 
-def run(index):
+def run(index, service, xwing, hqc):
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir="/dev/shm") as w, contextlib.ExitStack() as resources:
         base, witness = Path(tmp), Path(w)
         base.chmod(0o711)
         witness.chmod(0o711)
         endpoints, kem_cts, sender_keys, pks = [], [], [], []
-        for name, client, uid in [("xwing", XWING, 49051), ("hqc-1-v5.1", HQC, 49054)]:
-            endpoint = resources.enter_context(provider(base / name, witness / name, name, uid))
+        for name, client, uid in [("xwing", xwing, 49051), ("hqc-1-v5.1", hqc, 49054)]:
+            endpoint = resources.enter_context(provider(base / name, witness / name, name, uid, service))
             sock, version, _ = endpoint
             pk = check.request(sock, version, "public-key")
             assert version == name + "-" + hashlib.sha256(pk).hexdigest()
@@ -144,4 +143,4 @@ if __name__ == "__main__":
         sys.exit("requires disposable Linux with distinct UIDs")
     os.umask(0o022)
     for i in range(2):
-        run(i)
+        run(i, *map(os.path.abspath, sys.argv[1:]))
