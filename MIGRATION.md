@@ -1,137 +1,52 @@
-# Migration Guide: Python Prototype → Rust Implementation
+# Migration and recovery guide
 
-## Overview
+Use a staged migration with an inventory of live records, retained backups, parent wrapping keys, provider versions and credentials. Keep the source data until the destination is verified and its recovery path has passed. The [historical Python prototype comparison](docs/history/PYTHON_PROTOTYPE_MIGRATION.md) is retained for older data.
 
-This document clarifies the relationship between the Python Citadel prototype and this Rust implementation.
+## Upgrade an existing deployment
 
-**Key Point**: The Rust implementation is a **port of design**, not a byte-compatible implementation. They are different protocols that cannot interoperate.
+1. Stop application writes and take an encrypted metadata backup with the existing custody configuration.
+2. Retain the root wrapping key, credential authority, revocation journal/checkpoint and provider witnesses in their intended independent backup locations.
+3. Build the selected features from the locked revision. The default image supports Redis and local A3/A4 records. Experimental X-Wing/HQC records require the Linux `hqc-records` API feature and separately enrolled providers.
+4. Reopen a copy of the deployment with the new binary and its existing keys. Verify exact stored-record plaintext, the expected key hierarchy and denial for revoked identities.
+5. Perform the appropriate migration below, verify inventory again and rehearse recovery before retiring any source.
 
-## Protocol Comparison
+An executable compiled with a different provider may remain format compatible while having different timing and performance properties. The current ML-KEM provider decision and performance gate are recorded separately. [Timing decision](TIMING.md) | [Provider decision](PROVIDER_DECISION_LOG.md)
 
-| Aspect | Python Citadel v3 | Rust Citadel Envelope v1 |
-|--------|-------------------|--------------------------|
-| **Status** | Reference prototype | Unaudited envelope foundation |
-| **KEM** | Custom RLWE-KEM with FO transform | X25519 + ML-KEM-768 hybrid |
-| **KEM ciphertext size** | 1024 bytes | 1120 bytes (32 + 1088) |
-| **Wire format header** | `kem_len[4]` (LE u32) | `version[1] + suite_kem[1] + suite_aead[1] + flags[1] + kem_ct_len[2]` |
-| **Minimum ciphertext** | ~1056 bytes | 1154 bytes |
-| **Protocol ID** | Various/unspecified | `"citadel-env-v1"` |
-| **AEAD** | AES-256-GCM | AES-256-GCM |
-| **KDF** | HKDF-SHA256 | HKDF-SHA256 |
+## Stored records and suites
 
-## What Was Ported
+`examples/migrate_records_sqlite.py` operates on a SQLite record inventory using Citadel's migration API. It preserves record identity and associated metadata, checks current application revisions and can resume batches. `examples/staged_record_migration.py` retains a candidate for independent review before replacing the live row.
 
-The Rust implementation preserves the **architectural design**:
+The tests include edits during migration, interrupted batches, scope/domain rejection, destination rotation and exact reads after source retirement. Match the script's expected schema and API version to the application inventory before running it on retained records. Use each script's `--help` and the [tenant record guide](citadel-kem/TENANT_RECORDS.md).
 
-1. **KEM → KDF → AEAD pipeline**: Same three-stage hybrid encryption flow
-2. **Domain separation**: Ciphertext hash bound in KDF
-3. **AAD support**: Caller-provided additional authenticated data
-4. **Context binding**: Application context in key derivation
-5. **Uniform errors**: Single opaque error for all decrypt failures
+Migrating a record does not automatically migrate its ancestor wrapping keys or every retained backup. `examples/provider_inventory.py` and `examples/export_wrapping_inventory.py` inventory these dependencies. `examples/retire_tenant_provider.py` gates provider retirement against declared live and retained dependencies. `examples/archive_wrapping_key.py` protects retained wrapping-key material and verifies its recovery.
 
-## What Changed
+## Project KEK conversion
 
-### 1. KEM Implementation
+The experimental Linux API supports conversion of every retained project-key version to X-Wing/HQC protection. Fence all key writers, prepare a candidate, obtain both providers' reviewed release grants and commit it.
 
-**Python**: Custom Ring-LWE KEM with Fujisaki-Okamoto transform
-- Educational implementation
-- Known timing vulnerabilities
-- 1024-byte ciphertexts
-
-**Rust**: Hybrid X25519 + ML-KEM-768
-- X25519 provides classical ECDH security via `x25519-dalek`
-- ML-KEM-768 provides post-quantum security via RustCrypto `ml-kem` (FIPS 203)
-- Security holds if *either* primitive remains secure
-- 1120-byte ciphertexts (32 X25519 ephemeral + 1088 ML-KEM)
-
-### 2. Wire Format
-
-**Python**:
-```
-kem_len[4] || kem_ct[1024] || nonce[12] || aead_ct[16+]
+```sh
+citadel-api --prepare-live-kek PROJECT_KEK_ID /operator/stages/project-kek.json
+citadel-api --commit-live-kek PROJECT_KEK_ID /operator/stages/project-kek.json
 ```
 
-**Rust**:
-```
-version[1] || suite_kem[1] || suite_aead[1] || flags[1] ||
-kem_ct_len[2] || x25519_epk[32] || mlkem_ct[1088] || nonce[12] || aead_ct[16+]
-```
+Set `CITADEL_KEK_BINDINGS` to the destination manifest. When changing an existing provider pair, set `CITADEL_KEK_PREVIOUS_BINDINGS` to the source manifest as documented. Preserve the candidate and receipt. The API's lifetime migration lock and the migration command's exclusive lock coordinate access, and commit rejects stale or altered source state. Retry the same candidate to verify the committed result. [Complete procedure](citadel-kem/STAGED_LIVE_KEK.md) | [Independent request inspection](citadel-kem/INDEPENDENT_PACKET_INSPECTION.md)
 
-The Rust format includes:
-- Version byte for protocol evolution
-- Suite identifiers to prevent algorithm confusion
-- Reserved flags for future extensions
-- Hybrid KEM material (X25519 ephemeral key + ML-KEM ciphertext)
+## Root custody and restore
 
-### 3. KDF Domain Separation
+The local-pilot root file is a 32-byte wrapping key used for at-rest material and encrypted backups. Retain the same file and its owner-only mode. Substituting another file makes the existing encrypted material unreadable. Replacing this custody root requires migration of all dependent state, including credentials and retained backups. [Root custody scope](citadel-keystore/ROOT_CUSTODY_SCOPE.md)
 
-**Python** (various iterations):
-```
-info = "citadel" || role || ct_hash || context
-```
+Restore metadata with the API and all other key writers stopped. Run `citadel backup restore ARCHIVE --overwrite --dry-run` against the intended destination first. Verification authenticates the archive; the deployment's retained authority determines whether a recovered key may still be used.
 
-**Rust**:
-```
-combined_ss = x25519_dh[32] || mlkem_ss[32]
-info = "citadel-env-v1" || "|aes|" || ct_hash || context
-key  = HKDF-SHA256(ikm=combined_ss, salt=None, info=info, len=32)
-```
+On Linux, initialize independent retained revocation directories with `CITADEL_REVOCATION_DIR` and `CITADEL_CHECKPOINT_DIR` plus `citadel backup init-revocations`. Retain both locations with the durability and rollback properties required by the deployment. A rollback or outage of either authority must prevent serving reads. Current credential revocations belong to `CITADEL_API_KEYS_PATH`; provider disable decisions belong to current provider witnesses.
 
-The Rust version:
-- Feeds both shared secrets (64 bytes total) into HKDF
-- Uses a fixed protocol identifier
-- Removes role separation (was half-implemented)
-- Explicitly binds the AEAD algorithm
+## Replay and credential state
 
-### 4. Error Handling
+Preserve unexpired replay claims during Redis or file-store changes. A new empty store cannot reconstruct prior claims. Keep decryption paused for the replay TTL if claims cannot be transferred with their remaining expiry. The file backend supports one writer. Shared Redis claims do not by themselves coordinate the key data and audit writers.
 
-**Python**: Mixed exceptions with varying detail
-**Rust**: Single `DecryptionError` type, uniform message
+Credential migration must preserve the current `api-keys.json` and its stable adjacent lock path. A bootstrap hash configures initial access; later credential changes use the persisted authority. Scoped reader/writer credentials and revocation across restarted API processes are implemented and tested.
 
-## KAT Vector Compatibility
+## Rehearse the complete recovery
 
-**Python KAT vectors do NOT apply to Rust.**
+The invoice rehearsal backs up the application store, SQLite, root custody key, current credentials, both provider primary files/witnesses and both custodian seeds. It stops all test services and boots new provider kernels. Acceptance requires the authorized clerk to recover the original invoice, the revoked contractor to remain denied, a disabled key to remain disabled and fresh signatures from recovered custodians to authorize a new grant.
 
-The Python KAT vectors test:
-- Custom RLWE-KEM encapsulation
-- Python-specific wire format
-- Different domain separation strings
-
-The Rust KAT tests are **envelope-only**:
-- Test header invariants
-- Test roundtrip correctness
-- Test AAD/context binding
-- Test tampering detection
-- Do NOT require deterministic ciphertext bytes
-
-## Migration Strategy
-
-If you have data encrypted with the Python prototype:
-
-1. **Do NOT attempt direct migration** — the formats are incompatible
-2. **Re-encrypt with Rust** — decrypt with Python, re-encrypt with Rust
-3. **Maintain both** — if backward compatibility is required, keep both implementations
-
-## Why This Approach?
-
-The Python prototype was designed for:
-- Educational purposes
-- Protocol exploration
-- Testing concepts
-
-The Rust implementation is designed for:
-- Further hardening and eventual audit
-- Standardized primitives (NIST + IETF)
-- Long-term maintenance
-
-Attempting byte-compatibility would have:
-- Inherited Python's timing vulnerabilities
-- Prevented use of standardized ML-KEM and X25519
-- Created ongoing maintenance burden
-
-## Questions?
-
-If you need help migrating from the Python prototype, please open an issue with:
-- Your use case
-- Volume of existing encrypted data
-- Compatibility requirements
+This completed locally in two fresh sessions. The WSL orchestration kernel remained up, and all guests shared one physical host. A deployment must rehearse its own physical-host loss, independent operators and retained storage. [Replay and acceptance](citadel-kem/hqc/INVOICE_REHEARSAL.md) | [Local deployment results](deploy/VALIDATION.md)
