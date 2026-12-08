@@ -52,17 +52,31 @@ function Must-Fail {
     }
 }
 
+function Invoke-CargoProcess {
+    param([string]$Arguments)
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = (Get-Command cargo).Source
+    $info.Arguments = $Arguments
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $process = [System.Diagnostics.Process]::Start($info)
+    try {
+        # Drain both streams while Cargo runs so full output buffers cannot block it.
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        return @{ Code=$process.ExitCode; Out=$stdout.Result; Err=$stderr.Result }
+    } finally { $process.Dispose() }
+}
+
 function Run-Cargo {
     param([string]$CargoArgs)
-    $outFile = "$logDir\_stdout.tmp"
-    $errFile = "$logDir\_stderr.tmp"
-    $argList = $CargoArgs -split " "
-    $p = Start-Process "cargo" -ArgumentList $argList -Wait -PassThru -NoNewWindow `
-         -RedirectStandardOutput $outFile -RedirectStandardError $errFile
-    if (Test-Path $outFile) { Get-Content $outFile | Out-File -Append -FilePath $cargoLog }
-    if (Test-Path $errFile) { Get-Content $errFile | Out-File -Append -FilePath $cargoLog }
-    Remove-Item $outFile,$errFile -ErrorAction Ignore
-    if ($p.ExitCode -ne 0) { throw "cargo $CargoArgs failed (exit $($p.ExitCode))" }
+    $result = Invoke-CargoProcess $CargoArgs
+    $result.Out | Out-File -Append -FilePath $cargoLog
+    $result.Err | Out-File -Append -FilePath $cargoLog
+    if ($result.Code -ne 0) { throw "cargo $CargoArgs failed (exit $($result.Code))" }
 }
 
 function Start-ApiServer {
@@ -98,26 +112,17 @@ function Wait-Health {
 }
 
 function New-ApiKeys {
-    # P179: hash-apikey --generate prints KEY:<hex> and HASH:<hex> to stdout
-    # so Start-Process can capture both from a single stream.
-    $outFile = "$logDir\_key.tmp"
-    $errFile = "$logDir\_keyerr.tmp"
-    $p = Start-Process "cargo" `
-         -ArgumentList @("run", "-p", "citadel-api", "--bin", "hash-apikey", "--", "--generate") `
-         -Wait -PassThru -NoNewWindow `
-         -RedirectStandardOutput $outFile -RedirectStandardError $errFile
-    $raw = if (Test-Path $outFile) { Get-Content $outFile -Raw } else { "" }
-    Remove-Item $outFile,$errFile -ErrorAction Ignore
-
+    $result = Invoke-CargoProcess "run -p citadel-api --bin hash-apikey -- --generate"
+    $result.Err | Out-File -Append -FilePath $cargoLog
+    if ($result.Code -ne 0) { throw "credential helper failed" }
     $apiKey = ""
-    $hash   = ""
-    foreach ($line in ($raw -split "`n")) {
+    $hash = ""
+    foreach ($line in ($result.Out -split "`n")) {
         $line = $line.Trim()
-        if ($line -match "^KEY:([a-f0-9]{64})$")  { $apiKey = $Matches[1] }
-        if ($line -match "^HASH:([a-f0-9]{64})$") { $hash   = $Matches[1] }
+        if ($line -match "^KEY:([a-f0-9]{64})$") { $apiKey = $Matches[1] }
+        if ($line -match "^HASH:([a-f0-9]{64})$") { $hash = $Matches[1] }
     }
-    if ($apiKey.Length -ne 64) { throw "Failed to parse generated API key" }
-    if ($hash.Length  -ne 64) { throw "Failed to parse generated API hash" }
+    if ($apiKey.Length -ne 64 -or $hash.Length -ne 64) { throw "Failed to parse generated credential" }
     return @{ apiKey=$apiKey; hash=$hash }
 }
 

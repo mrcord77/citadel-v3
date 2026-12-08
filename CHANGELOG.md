@@ -5,6 +5,10 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The Windows validation script now waits on its Cargo process directly, drains both output streams concurrently and checks the exit code before parsing generated credentials.
+
 ### Added
 
 - The experimental HQC branch adds staged live project-key conversion, request-bound release receipts and a provider-link certificate rollover rehearsal. Linux root-key creation now synchronizes the containing directory. [Upgrade register](citadel-kem/UPGRADE_STATUS.md)
