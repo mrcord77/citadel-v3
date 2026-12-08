@@ -1,9 +1,9 @@
 name: Versioned KEM interoperability
 on:
   pull_request:
-    paths: ["citadel-kem/**", ".github/workflows/kem-interop.yml"]
+    paths: ["citadel-kem/**", "citadel-api/**", "citadel-keystore/**", "citadel-envelope/**", "Cargo.lock", "scripts/security/tenant_kem_records.py", "scripts/security/replica_revocation.py", ".github/workflows/kem-interop.yml"]
   push:
-    paths: ["citadel-kem/**", ".github/workflows/kem-interop.yml"]
+    paths: ["citadel-kem/**", "citadel-api/**", "citadel-keystore/**", "citadel-envelope/**", "Cargo.lock", "scripts/security/tenant_kem_records.py", "scripts/security/replica_revocation.py", ".github/workflows/kem-interop.yml"]
 permissions:
   contents: read
 jobs:
@@ -37,3 +37,9 @@ jobs:
           go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
           cargo install cargo-audit --version 0.22.2 --locked
           cargo audit --file interop/Cargo.lock
+      - name: Exercise two tenants through the opt-in Rust HTTP API
+        working-directory: .
+        run: |
+          cargo clippy --locked -p citadel-api --features kem-records --all-targets -- -D warnings
+          cargo build --locked -p citadel-api --features kem-records
+          sudo python3 scripts/security/tenant_kem_records.py target/debug/citadel-api "$RUNNER_TEMP/citadel-versioned-kem"

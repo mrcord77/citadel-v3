@@ -18,7 +18,16 @@ cp -r "/usr/lib/$pyver" "$g/usr/lib/"
 cp /usr/bin/{setpriv,curl} "$g/usr/bin/"
 cp "$server" "$g/bin/service"
 cp "$client" "$g/bin/client"
-cp "$testfile" "$g/check.py"
+case "${CITADEL_KEM_VM_CASE:-interop}" in
+  interop) cp "$testfile" "$g/check.py" ;;
+  records)
+    cases=$(realpath "$(dirname "$0")/../../scripts/security")
+    cp "$cases/replica_revocation.py" "$g/"
+    cp "$cases/tenant_kem_records.py" "$g/check.py"
+    touch "$g/records-test"
+    ;;
+  *) echo "unknown KEM VM case" >&2; exit 2 ;;
+esac
 ldd "$py" /usr/bin/{setpriv,curl} "$client" /usr/lib/"$pyver"/lib-dynload/*.so |
  awk '/=> \//{print $3}' | sort -u | while read -r lib; do
  mkdir -p "$g$(dirname "$lib")"
@@ -31,9 +40,15 @@ export PATH=/usr/bin:/bin
 mount -t devtmpfs dev /dev
 mount -t proc proc /proc
 mount -t sysfs sys /sys
-chmod 1777 /tmp
+mount -t tmpfs -o mode=1777 tmpfs /tmp
 echo GUEST_BOOT=$(cat /proc/sys/kernel/random/boot_id)
-PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 /check.py /bin/service /bin/client
+export PYTHONDONTWRITEBYTECODE=1
+if [ -e /records-test ]; then
+  ip link set lo up
+  /usr/bin/python3 /check.py /bin/client /bin/service
+else
+  /usr/bin/python3 /check.py /bin/service /bin/client
+fi
 echo KEM_GUEST_EXIT=$?
 poweroff -f
 INIT

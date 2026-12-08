@@ -2,6 +2,8 @@
 
 ## Optional Linux KEM service
 
+To use X-Wing for application records, provision an operator-owned binding manifest and enable the Linux API feature. [Tenant record deployment](citadel-kem/TENANT_RECORDS.md#enroll-the-workload)
+
 Deploy one Unix socket and service identity boundary for each workload trust domain. Each process serves one key version and checks the caller's numeric UID. Keep the credential file private, reserve lifecycle-directory writes for the operator, and retain the current disable state independently of seed backups. A stale lifecycle directory can grant access again after a restore. See the [provisioning and disable procedure](citadel-kem/README.md).
 
 ## Linux local-pilot custody profile

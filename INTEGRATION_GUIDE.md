@@ -8,6 +8,8 @@ This document explains how to integrate Citadel V3 into your application or exis
 
 For versioned public-key retrieval and decapsulation, use the [Linux KEM service interface](citadel-kem/README.md). It uses a separate Unix socket and authorizes the local calling workload by UID.
 
+For opt-in records that need both tenant authorization and X-Wing decapsulation, see the [v2 HTTP request and storage contract](citadel-kem/TENANT_RECORDS.md#write-and-read).
+
 ## Current workspace structure
 
 ```

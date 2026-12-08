@@ -52,6 +52,26 @@
 extern crate alloc;
 
 mod aead;
+/// AES-GCM for the opt-in Linux provider record format.
+#[cfg(feature = "record-aead")]
+pub mod record_aead {
+    use crate::backend::{ActiveBackend, CryptoBackend};
+    use crate::error::{DecryptionError, EncodingError};
+    use alloc::vec::Vec;
+
+    /// Generate a fresh nonce and return nonce || ciphertext || tag.
+    pub fn seal(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, EncodingError> {
+        let (iv, ct) = ActiveBackend::aead_seal(key, plaintext, aad)?;
+        Ok([iv.as_slice(), ct.as_slice()].concat())
+    }
+
+    /// Authenticate and decrypt a nonce-prefixed AES-GCM value.
+    pub fn open(key: &[u8; 32], encrypted: &[u8], aad: &[u8]) -> Result<Vec<u8>, DecryptionError> {
+        let iv = encrypted.get(..12).ok_or(DecryptionError)?;
+        let ct = &encrypted[12..];
+        ActiveBackend::aead_open(key, iv.try_into().map_err(|_| DecryptionError)?, ct, aad)
+    }
+}
 mod backend;
 /// The AWS-LC backend (packets 039–043): primitive components + the
 /// `AwsLcBackend`/`0xA4` provider that `backend::ActiveBackend` selects under

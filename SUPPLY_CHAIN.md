@@ -5,6 +5,8 @@ Rust workspace review: 2026-12-03, with the lockfile update below on 2026-12-07.
 
 ## December 7 dependency changes
 
+The opt-in Linux API feature uses RustCrypto X-Wing 0.1.1 on writes, the existing ML-KEM 0.3.3 workspace pin, and the existing Citadel AES-GCM backend. Provider-side decapsulation runs in CIRCL. The root workspace lockfile pins the API dependencies.
+
 PR #27 updated `serde_json` from 1.0.150 to 1.0.157 in the workspace lockfile after CI flagged two parsing advisories. The repository audit passed under its existing FIPS exceptions. [Repository audit](https://github.com/mrcord77/citadel-v3/actions/runs/47944166197/job/147065129130)
 
 The optional Linux KEM service declares Go 1.26.11 and CIRCL 1.6.5. Its independent Rust client has a separate Cargo.lock. The dedicated workflow runs `govulncheck` for the service and `cargo audit` for that client. [Go module](citadel-kem/go.mod) · [Client lockfile](citadel-kem/interop/Cargo.lock) · [Workflow](.github/workflows/kem-interop.yml)

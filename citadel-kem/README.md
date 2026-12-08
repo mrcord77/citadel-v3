@@ -1,6 +1,6 @@
 # Versioned KEM service for Linux
 
-This opt-in component lets a local workload retrieve a public key and decapsulate with the matching private key. It supports X-Wing, ML-KEM-768 and ML-KEM-1024 through Cloudflare CIRCL. Each process serves one immutable version for one authorized Linux UID. The service checks kernel peer credentials on its inherited Unix listener. Use distinct workload UIDs for different trust domains. Existing A3/A4 records continue to use the record API. The component has no automatic connection to its tenant accounts, Vault, backup or revocation journal.
+This opt-in component lets a local workload retrieve a public key and decapsulate with the matching private key. It supports X-Wing, ML-KEM-768 and ML-KEM-1024 through Cloudflare CIRCL. Each process serves one immutable version for one authorized Linux UID. The service checks kernel peer credentials on its inherited Unix listener. Use distinct workload UIDs for different trust domains. Existing A3/A4 records continue to use the record API. The optional [v2 tenant record integration](TENANT_RECORDS.md) binds a Citadel domain and logical key to a specific X-Wing provider. Provider backup and disable state are administered separately.
 
 ## Provision and use one version
 
