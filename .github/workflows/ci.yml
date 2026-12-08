@@ -34,6 +34,9 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace
 
+      - name: Verify offline legacy audit transition controls
+        run: CITADEL_CLI="$PWD/target/debug/citadel" python3 scripts/security/test_transition_legacy_audit.py
+
       - name: Check API workload verifies plaintext with both binary slots
         run: >-
           python3 scripts/security/compare_api_decrypt.py target/debug/citadel-api target/debug/citadel-api

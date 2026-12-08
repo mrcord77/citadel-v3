@@ -47,3 +47,5 @@ sudo python3 interop/check.py /tmp/citadel-kem-service interop/target/debug/cita
 The executable path for the service must be traversable by the test service UID. Run the test on disposable Linux with curl and util-linux setpriv. To repeat in the Citadel QEMU lab, set BASE_INITRD to its clean BusyBox initrd, BUSYBOX to its matching static executable, and KERNEL to its guest kernel. Run `bash interop/vm.sh SERVICE CLIENT` with any required QEMU BIOS arguments. The VM uses no network.
 
 This service provides local software custody. Production qualification still requires protected provisioning, lifecycle recovery, auditing and verification on the intended hosts. No Google Cloud project is contacted in these tests.
+
+The proposed cross-family record and wrapping-key work is described in [HQC design](HQC_DESIGN.md).

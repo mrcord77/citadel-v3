@@ -18,6 +18,12 @@ mod audit_file;
 /// What happened.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum AuditAction {
+    /// Starts a new audit epoch after explicit offline preservation of legacy segments.
+    LegacyAuditTransition {
+        archive_sha256: String,
+        manifest_sha256: String,
+        segments: u64,
+    },
     KeyGenerated,
     KeyActivated,
     KeyRotated {
