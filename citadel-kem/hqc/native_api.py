@@ -216,7 +216,8 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
         manifest = base / "bindings.json"
         manifest.write_text(json.dumps([row, oldrow, previous_row]))
         configured = dict(env, CITADEL_KEM_BINDINGS=str(manifest))
-        with server(wrapper, data, configured) as port:
+        with contextlib.ExitStack() as primary:
+            port = primary.enter_context(server(wrapper, data, configured))
             if measurement is not None:
 
                 def write(kid, text):
@@ -491,6 +492,7 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
             scope = json.loads(catalog.read_text())
             scope["applications"][0]["bindings"] = pin(next_manifest)
             catalog.write_text(json.dumps(scope))
+            primary.close()
             cutover_data = base / "cutover-data"
             subprocess.run(["cp", "-a", str(data), str(cutover_data)], check=True)
             with server(
@@ -543,6 +545,7 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
                         recovery_read(
                             3, rid, dict(blob=json.loads(raw), aad=aad, context=context)
                         )
+            port = primary.enter_context(server(wrapper, data, configured))
             # Restore the source into an empty KEK slot after old provider retirement.
             key_file.unlink()
             recovered_key = recover_backup(key_archive, backup_call)
