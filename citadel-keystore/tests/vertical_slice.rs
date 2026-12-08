@@ -1368,35 +1368,18 @@ fn strict_keystore() -> Keystore {
 
 #[tokio::test]
 async fn p211_root_with_parent_is_rejected() {
-    // Root must have no parent. Giving it any parent is a hierarchy violation.
-    // To create a parent we use flat_override, then try to create Root under it.
-    //
-    // P305: P214 requires BOTH CITADEL_ALLOW_FLAT_DEKS=1 AND CITADEL_ENV=development.
-    // The original test only set ALLOW_FLAT_DEKS, so fake_parent creation failed before
-    // reaching the actual assertion. Also hold ENV_LOCK (P302) for env var safety.
-    // P305/PoisonFix: Drop ENV_LOCK before async generate() — std::sync::Mutex must not
-    // be held across .await. Set vars, drop lock, generate, re-acquire to clean up.
-    {
-        let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("CITADEL_ALLOW_FLAT_DEKS", "1");
-        std::env::set_var("CITADEL_ENV", "development");
-    } // lock released before await points
-
+    // A valid Domain supplies the parent that the new Root must reject.
+    // Build the ordinary hierarchy without process-wide development overrides.
     let (storage, audit) = test_store_and_audit();
     let (ks, _enforcer) = test_keystore_with_enforcer(storage, audit);
-
-    // Create a Domain key that we'll (wrongly) use as a Root parent.
-    let fake_parent = ks
-        .generate("fake-parent", KeyType::Domain, None, None)
+    let root = ks
+        .generate("parent-root", KeyType::Root, None, None)
         .await
         .unwrap();
-
-    // Re-acquire to clean up env vars
-    {
-        let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::remove_var("CITADEL_ALLOW_FLAT_DEKS");
-        std::env::remove_var("CITADEL_ENV");
-    }
+    let fake_parent = ks
+        .generate("fake-parent", KeyType::Domain, None, Some(root))
+        .await
+        .unwrap();
 
     let result = ks
         .generate("bad-root", KeyType::Root, None, Some(fake_parent))
