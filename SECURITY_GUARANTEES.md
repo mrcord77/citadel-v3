@@ -5,7 +5,10 @@ See [SECURITY.md](SECURITY.md) for vulnerability reporting.
 
 ---
 
-The envelope claims below cover the Rust record path. The separate Linux KEM service authorizes use of a private seed by workload UID and returns a shared secret to that workload. Its disable and recovery boundaries are documented in the [KEM threat model](THREAT_MODEL.md#local-kem-service-trust-boundary).
+The default envelope claims below cover the Rust A3/A4 record path. The
+experimental Linux API can protect a record or project key with both X-Wing and
+HQC. That configuration has its own provider, custody and witness requirements.
+See the [upgrade register](citadel-kem/UPGRADE_STATUS.md). The separate Linux KEM service authorizes use of a private seed by workload UID and returns a shared secret to that workload. Its disable and recovery boundaries are documented in the [KEM threat model](THREAT_MODEL.md#local-kem-service-trust-boundary).
 
 ## What Citadel Protects
 
@@ -26,7 +29,11 @@ no consumption tracking. The managed message endpoint `/api/decrypt` enforces re
 ### Key material at rest (production mode)
 The keystore chooses wrapping by parent type. A DEK under a KEK is wrapped with
 the parent's hybrid public key and records the parent version needed for recovery.
-The external master key protects material at the top of the wrapping chain.
+ExternalMaster protects Root and Domain secret material. A logical Root is a
+hierarchy authority; its rotation does not re-encrypt every Domain or rotate
+ExternalMaster. An explicitly enrolled project KEK can use dual-provider
+wrapping. The [root custody scope](citadel-keystore/ROOT_CUSTODY_SCOPE.md) lists
+each recovery dependency.
 Restoring a hierarchy requires the matching master key and required parent versions.
 
 ### Auth failure evidence
@@ -136,13 +143,17 @@ Multiple API instances sharing a load balancer: per-IP rate limiting is per-inst
 
 ---
 
-## Required Operator Actions for Security Model to Hold
+## Required operator actions
 
-1. `CITADEL_MASTER_KEY` must be unique, 32 bytes of OS-CSPRNG entropy, never reused.
-2. `CITADEL_REPLAY_STORE=file` or `=redis` must be set in any non-development deployment.
-3. Key rotation must be performed before policy expiry (see `check_rotation_due()`).
-4. `citadel-audit.jsonl` must be backed up to append-only storage outside the API host.
-5. Master key must be stored in a secrets manager (Vault, AWS KMS, etc.), not in env files.
+1. Provision the root material through the configured custody provider. Keep its separately protected recovery copy and match its owner and permissions to the service identity.
+2. Configure file replay for a single process or Redis for shared replay. Preserve the current credential authority, revocation history/checkpoint and provider witness state independently of application rollback.
+3. Rotate and rewrap before policy expiry and inventory all live and retained references before provider retirement.
+4. Export the audit chain to separately administered retained storage and retain an independent checkpoint.
+5. Test the deployed provider links and an authorized exact-content canary. Require denial for a revoked credential after recovery.
+
+The [invoice rehearsal](citadel-kem/hqc/INVOICE_REHEARSAL.md) checks complete service
+recovery with synthetic data on one physical host. Separate-site and physical
+power-loss claims require their corresponding deployment evidence.
 
 ---
 
@@ -150,7 +161,7 @@ Multiple API instances sharing a load balancer: per-IP rate limiting is per-inst
 
 | Primitive | Algorithm | Standard | Version |
 |-----------|-----------|----------|---------|
-| KEM classical (`0xA3`) | X25519 ECDH | RFC 7748 | x25519-dalek 2.x |
+| KEM classical (`0xA3`) | X25519 ECDH | RFC 7748 | x25519-dalek 3.x |
 | KEM classical (`0xA4`) | P-384 ECDH | NIST SP 800-186 / SEC1 | p384 =0.14.0 |
 | KEM post-quantum (`0xA3`) | ML-KEM-768 | NIST FIPS 203 | ml-kem =0.3.3 |
 | KEM post-quantum (`0xA4`) | ML-KEM-1024 | NIST FIPS 203 | ml-kem =0.3.3 |

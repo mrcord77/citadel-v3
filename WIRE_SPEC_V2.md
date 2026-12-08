@@ -1,5 +1,12 @@
 # Citadel Envelope Wire Format v2
 
+This document specifies the A3/A4 V2 envelope. The HTTP API's V1 and V2 stored
+record route numbers have a separate meaning. Provider-backed X-Wing/HQC
+records wrap their protected metadata with the normal authorized envelope.
+See [tenant records](citadel-kem/TENANT_RECORDS.md) and
+[HQC build/enrollment](citadel-kem/hqc/README.md).
+
+
 **Version:** 2.0.0-draft1  
 **Status:** frozen implementation target  
 **Date:** 2026-07-15

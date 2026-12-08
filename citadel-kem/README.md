@@ -4,6 +4,23 @@ This opt-in component lets a local workload retrieve a public key and decapsulat
 
 Choose [guarded enrollment](GUARDED_RECOVERY.md) when a stale provider authority must remain unable to reactivate a disabled key. The single-authority commands below retain their original semantics.
 
+## Deployment and recovery scope
+
+The experimental hqc-records API and HQC-enabled service add a policy requiring
+both X-Wing and HQC for records or project wrapping. The original A3/A4
+envelope remains separately supported. See the [upgrade register](UPGRADE_STATUS.md)
+for completed migration, custody and deployment work.
+
+Operators can probe configured provider links using [provider_health.py](../scripts/ops/provider_health.py).
+It checks the enrolled public-key identity through the API workload's link.
+An authorized canary that checks exact plaintext tests the required grants and
+record policy as well.
+
+The [invoice VM rehearsal](hqc/INVOICE_REHEARSAL.md) runs one provider per kernel,
+detects individual outages and restores all services from synthetic backups.
+The [deployment record](../deploy/VALIDATION.md) covers separate default-image
+Compose, systemd and Kubernetes checks. All local tests used one physical host.
+
 ## Provision and use one version
 
 Build with `go build -o citadel-kem .` in this directory. The operator owns the version authority on a durable local Linux filesystem supporting flock, fsync and renameat2. Give the runtime traverse/read access to that authority, and reserve write access to the operator. Restrict traversal of its parent to operators and the runtime. Keep the socket under a supervisor-controlled directory. A trusted administrator provisions the version and delivers its algorithm-bound seed to the runtime through a private credential file. Only the operator and isolated service identity should be able to access that seed. Each new version requires a freshly generated seed.

@@ -12,9 +12,12 @@
 
 ### Error responses
 
-All decryption failures return the same opaque error: `{"error":"decryption failed"}`.
-The response does not distinguish wrong key, wrong AAD, wrong context, truncated
-ciphertext, replay rejection, or corrupted data.
+Decryption errors are opaque within each API path. The current HTTP handlers
+use `operation failed` for ordinary failed decrypt operations and may add a request
+identifier. Authentication, scope, overload and provider availability can return
+their documented HTTP statuses. SDK opening returns an opaque OpenError.
+A uniform error body reduces explicit detail; the separate timing measurements
+determine what elapsed-time observations were actually tested.
 
 ### Secret comparisons and API authentication
 
@@ -22,6 +25,15 @@ Envelope secret comparisons use constant-time primitives. API keys are stored as
 HMAC-SHA256 values and `citadel-api/src/main.rs` compares the encoded hashes with
 `subtle::ConstantTimeEq`. The former note that API-key hashes used ordinary `==` was
 stale and is superseded.
+
+### Open private-byte observation
+
+The isolated observation concerns the last byte of an ML-KEM expanded private
+key, part of its rejection secret. A later clean secret-polynomial screen held
+that rejection secret fixed. It therefore leaves this observation open. Local
+code tracing, calibration controls, identical-input tests and stage attribution
+must identify the measurement's cause before a security conclusion is made.
+See [the timing record](TIMING.md).
 
 ### Timing at the API layer
 

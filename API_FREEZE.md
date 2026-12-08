@@ -1,8 +1,13 @@
 # API Stability Contract
 
-**Version:** 0.1.0  
-**Date:** 2026-02-05  
-**Status:** FROZEN
+**Scope:** original A3 SDK and V1 wire compatibility contract, retained December 8, 2026.
+
+The frozen items below concern the original SDK. The supported A4 SDK, managed
+HTTP messages, stored-record API, experimental provider formats and custody
+tools have their own interfaces. See [WIRE_SPEC_V2](WIRE_SPEC_V2.md),
+[tenant records](citadel-kem/TENANT_RECORDS.md) and the [upgrade register](citadel-kem/UPGRADE_STATUS.md).
+Crate versions and deployment qualification follow the current manifests and
+validation record.
 
 This document defines the **stable public interface** of Citadel SDK. Items listed here are guaranteed to remain compatible across minor versions.
 

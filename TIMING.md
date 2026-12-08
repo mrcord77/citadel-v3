@@ -1,6 +1,6 @@
 # Citadel timing validation model
 
-Citadel's timing rule is secret independence, not equal time for every input.
+Citadel evaluates timing against secret independence. Publicly distinguishable input classes can have different costs.
 
 Constant-time discipline means control flow, memory access patterns, and timing must not depend on secrets. It does not mean attacker-chosen malformed public inputs must cost the same as valid ciphertexts. Public-format differences are allowed to differ in timing when the attacker can classify the input without knowing any secret.
 
@@ -50,7 +50,7 @@ open. The earlier whole-key measurements also mixed public and private material.
 An elapsed-time signal alone does not identify its cause, and a clean ctgrind
 trace cannot establish hardware timing independence.
 
-### Observed results
+### Historical observed results
 
 Tested on DigitalOcean Premium Intel vCPU (x86-64), Ubuntu 24.04,
 Rust 1.96/1.97, release profile, 2026-07-09.
@@ -102,77 +102,55 @@ per query. The service layer additionally applies opaque errors and a
 deadline-scheduled response floor. An attacker querying `/api/decrypt` varies
 the ciphertext, and the ciphertext-variation classes pass.
 
-### What this blocks
+### Current decision
 
-- "Constant-time validated" — **cannot claim.**
-- "Side-channel proof" or "side-channel hardened" — **cannot claim.**
-- Certification-style timing claims — **blocked until resolved.**
+The large public-key contribution and the isolated rejection-secret observation
+are different findings. The rejection-secret cause and security impact remain
+unresolved. Historical data and clean controls describe their own input classes.
+Algorithm conformance, current-record functionality and secret-independent
+execution each need their own evidence.
 
-### What this does not block
+The December 8 quiet regression compared bad associated data with tampered
+ciphertext. It passed the repository's existing rule with means of 3.466 and
+3.583 milliseconds, a 3.3% difference. That check changes public failure inputs
+and leaves the private-byte observation open.
 
-- Ordinary networked production use with opaque errors, response floors,
-  and rate limits — **not automatically blocked.**
-- FIPS 203 compliance (the algorithm is correct) — **not affected.**
-- Post-quantum security claims (the cryptographic construction is sound) —
-  **not affected.**
+A failing statistical screen needs investigation. A passing screen cannot
+prove constant time. Keep the existing calibration and equivalence rules when
+comparing the original timing boundary with an instrumented diagnostic.
+Record the acceptable instrumentation drift before collecting confirmation
+data. The B0/B1 investigation uses a signed class gap with its uncertainty and
+a ?1,000-tick drift tolerance. Identical-input controls preserve fixture
+selection and memory access so a surviving gap can identify a setup contribution.
 
-### Production risk assessment
+### Remaining attribution work
 
-Citadel has no validated platform-wide key-timing-independence claim. The
-service response floor applies at the HTTP boundary. Direct SDK calls and
-co-resident observers fall outside that protection.
+1. Reuse a fixed executable pair and original fixtures across sessions to distinguish host variability from rebuild variability.
+2. Run a calibration pilot, select the host configuration and fixed budget, then preregister seeds, order, session count and acceptance rules.
+3. Require both calibration and wrapper-equivalence criteria before assigning a gap to import or decapsulation.
+4. Measure expanded-key import, immediate decapsulation, preloaded-key decapsulation, cleanup and the combined call. Compare expected shared secrets on every fixture.
+5. Vary rejection-secret bytes while holding other key material fixed and retain paired identical-input controls. Separately vary valid ciphertext choice, buffer placement and repeated use.
+6. Demonstrate that changing a suspected cause changes the gap, restoring it restores the effect, and fresh runs confirm the result.
+7. Trace the measured boundary to the authorized production decrypt path and repeat on separate physical hardware for an independent-host claim.
 
-Deployments where caution is warranted:
+Retain all sessions, calibration misses and failed controls. A pair of timing
+FAIL labels does not establish equal effect size or valid stage attribution.
+Use signed gap estimates and uncertainty under the original rules. Changing a
+threshold or adding a minimum effect-size floor requires a separate explicit
+measurement decision.
 
-- hostile-multitenant hosts sharing cores with untrusted code;
-- long-lived high-value static keys serving unbounded decapsulation queries.
+### Deployment precautions
 
-For those deployments, key rotation and dedicated tenancy reduce exposure.
+The response floor and opaque error handling apply at the documented service
+boundary. Direct SDK and provider calls have separate execution boundaries.
+Rate limits and isolated workload identities limit exposure; deployment
+qualification should identify local/co-resident access and the actual callers
+of the measured import/decapsulation path.
 
-### Recommended mitigations
-
-1. Keep remote API response floors and opaque errors.
-2. Rate-limit decrypt attempts (already implemented: three-tier rate limiting).
-3. Avoid exposing raw decapsulation as an attacker-queryable oracle.
-4. Document that local co-resident attackers are out of scope unless hardware
-   isolation is provided.
-5. Prefer hardware isolation (TEE, dedicated tenancy) for high-assurance
-   deployments.
-6. Track provider and CPU behavior over time.
-7. Re-run dudect on multiple CPU families (AMD, ARM) to characterize the
-   effect across microarchitectures.
-8. Consider adding an alternate KEM or fallback once additional NIST standards
-   are available.
-
-### Do not fix by adding delays
-
-Do not add dummy work, artificial delays, or timing equalization inside the
-ML-KEM decapsulation path. Such fixes are optimizer-fragile, drift from the
-real execution path over time, add complexity to security-critical code, and
-do not establish secret-independent execution.
-
-If remote equalization is required, enforce it at the service boundary with
-opaque errors and a response floor — not inside the crypto primitive.
-
-### Follow-up work (priority order)
-
-1. **Effect size (Δ):** Measure the median per-call timing difference between
-   key A and key B in nanoseconds with confidence intervals. Sub-nanosecond
-   Δ materially strengthens the "not practically exploitable" argument.
-2. **CPU frequency pinning:** Re-run with turbo boost disabled and CPU
-   governor set to fixed frequency. If the signal collapses, it localizes
-   to power/frequency response (cleanest possible explanation).
-3. **Multiple key pairs:** Test 20+ random A/B pairs to show the effect is
-   generic, not a quirk of two particular keys.
-4. **Second microarchitecture:** Test on AMD and/or ARM to determine if the
-   effect is Intel-specific.
-5. **Instrumentation-level analysis:** Run one provider through
-   Microwalk/ctgrind/valgrind secret tainting to formally separate "code is
-   CT" from "hardware isn't."
-6. **Gate criterion refinement:** For key-value classes, adopt a compound
-   gate: fail on |t| > 4.5 **and** Δ above a stated floor (a few cycles).
-   Retain |t|-only gating for attacker-controlled-input classes where zero
-   tolerance is correct.
+Adding dummy operations inside ML-KEM does not establish secret independence.
+A proposed implementation repair requires an identified cause, a functional
+regression test and unchanged-format checks, followed by new calibrated
+measurements.
 
 ### Release evidence and independent review
 
@@ -322,7 +300,7 @@ Two control experiments settle how to read the P-384 numbers on this noisy box.
 | ML-KEM same-key controls (×4) | ≤ 1.7 | 65–100K | — | clean |
 
 ML-KEM sits far above threshold, well-powered, controls clean — unambiguous. So the harness and
-box CAN surface a real key-material leak.
+box can surface the observed whole-key difference.
 
 **(b) P-384 ECDH key-material — well-powered, but it STRADDLES the threshold and does not
 persist.** The first 100K screen read ~1.8 (underpowered). Bumped to 1M samples and run four
@@ -395,44 +373,30 @@ to reject* constant-time, so that run is additive evidence, not the authoritativ
 claim. It is worth doing to move the empirical row from *inconclusive* toward *consistent-with-CT*;
 it cannot move the claim past the provider's own ceiling.
 
-### Authoritative resolution — the design guarantee is the ceiling (2026-07-27)
+### Historical source and measurement assessment, July 27, 2026
 
-The framing above treated the dedicated-hardware dudect run as the authoritative determination.
-That is the wrong epistemics and is corrected here. **dudect is a one-sided test: it can detect a
-timing signal (reject the constant-time null), but a clean result never *proves* constant-time — it
-only fails to reject.** So no amount of timing data, on any box, can be the authoritative source for
-a *positive* "is constant-time" claim. The authoritative source is what the provider **designs,
-implements, and documents**, verified by source inspection. Both were checked (facts, not vibes):
+The inspected P-384 ECDH path uses the provider's constant-time formulas and
+subtle primitives for secret multiplication. Its public-point validation
+rejects invalid inputs before multiplication. The provider's design statement
+also leaves generated assembly and independent assessment as open assurance
+questions.
 
-1. **Provider design posture — `p384` 0.14.0 `README.md` "⚠️ Security Warning" (verbatim):**
-   > "This crate has been designed with the goal of ensuring that secret-dependent operations are
-   > performed in constant time (using the `subtle` crate and constant-time formulas). However, it
-   > has not been thoroughly assessed to ensure that generated assembly is constant time on common
-   > CPU architectures. […] This crate has not been independently audited!"
+| Evidence level | Recorded status |
+| --- | --- |
+| Source path | Secret multiplication uses the inspected constant-time formula path |
+| Generated assembly on target CPUs | Separate assessment required |
+| Independent provider audit | No audit was recorded in this campaign |
+| Dudect result | Inconclusive against the tested host's noise floor |
 
-2. **Shipped path — source-inspected.** The `0xA4` ECDH shared secret is computed via
-   `elliptic_curve::ecdh::diffie_hellman` (0.14.1), whose body is
-   `let secret_point = (public_point * secret_key.borrow().as_ref()).to_affine();` — the
-   **constant-time `Mul`** on `ProjectivePoint` (secret scalar × attacker-supplied point). RustCrypto's
-   variable-time routines are the *explicitly named* `*_vartime` / `lincomb_vartime` methods; **none
-   appear on this path.** Point validation (`from_sec1_bytes`) rejects off-curve / identity inputs
-   before the multiply. So the shipped path uses the constant-time formula the README describes.
+A clean screen is supporting evidence for its fixture and host. It cannot prove
+secret-independent execution. The historical whole-key ML-KEM positive control
+detected a difference, with a public-matrix contribution localized later. That
+control does not demonstrate a secret leak.
 
-**Claim resolution (this is the true ceiling for a pure-Rust, unaudited provider):**
-
-| Level | Status | Basis |
-|---|---|---|
-| **Source / algorithm** (secret-dependent ops use constant-time formulas + `subtle`; shipped path is the CT `Mul`, no `_vartime`) | **Established** | `p384` 0.14.0 README + code inspection of `diffie_hellman` (above) |
-| **Generated assembly on specific CPUs** | **Not vendor-assessed** | provider states it explicitly; same status already recorded for `ml-kem 0.3.2` |
-| **Independent audit** | **False** | provider states "not been independently audited" |
-| **Empirical (dudect, this box)** | **Inconclusive, consistent-with-CT** | well-powered 1M×4 shows no signal above the ~2–7 noise floor that resolves ML-KEM's real 27–38 signal; one-sided test, so this is *supporting*, never *proof* |
-
-The dedicated-hardware run remains available and would strengthen the empirical row, but the
-**overall claim cannot advance past "designed and implemented constant-time (source-verified);
-assembly not vendor-assessed; not independently audited"** without a third-party assembly/side-channel
-audit — which is the same audit gate already tracked for the ML-KEM provider and for Citadel overall.
-P6 is therefore resolved to its ceiling: the claim is recorded at exactly what the evidence supports,
-and the open dependency is the audit, not a timing box.
+The current rejection-secret finding remains open. Repeating on a dedicated
+host, inspecting the emitted code and obtaining independent review each provide
+different evidence. Source design intent alone cannot establish the behavior
+of every compiled deployment.
 
 ## Dudect bench policy
 

@@ -1,5 +1,12 @@
 # Independent packet inspection prerequisite
 
+Current implementation and deployment status is recorded in the
+[upgrade register](UPGRADE_STATUS.md). The [invoice recovery rehearsal](hqc/INVOICE_REHEARSAL.md)
+combines provider outages, project migration, restored credentials, signing
+identities and complete service restart. This document retains the detailed
+protocol and command boundary for its workflow.
+
+
 This source review was performed on 2026-12-08 against the experimental dual-provider branch. It distinguishes an existing authorized migration check from an independently administered packet inspector.
 
 ## Implemented checks

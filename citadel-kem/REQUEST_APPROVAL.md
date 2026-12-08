@@ -1,5 +1,12 @@
 # Binding business requests to ciphertext release
 
+Current implementation and deployment status is recorded in the
+[upgrade register](UPGRADE_STATUS.md). The [invoice recovery rehearsal](hqc/INVOICE_REHEARSAL.md)
+combines provider outages, project migration, restored credentials, signing
+identities and complete service restart. This document retains the detailed
+protocol and command boundary for its workflow.
+
+
 The experimental request-bound workflow connects an independently reviewed
 business request to both provider leases. It records the deployment, tenant,
 object ID, source revision and SHA-256, operation, destination, exact provider

@@ -1,5 +1,12 @@
 # Guarded recovery and tenant record migration
 
+Current implementation and deployment status is recorded in the
+[upgrade register](UPGRADE_STATUS.md). The [invoice recovery rehearsal](hqc/INVOICE_REHEARSAL.md)
+combines provider outages, project migration, restored credentials, signing
+identities and complete service restart. This document retains the detailed
+protocol and command boundary for its workflow.
+
+
 ## Provision a guarded X-Wing version
 
 Place the local authority and the witness on distinct durable Linux filesystems supporting directory fsync, flock, hard links and atomic no-replace rename. Keep the witness in a separately administered retention and recovery domain. Restoring two volumes together can roll back both copies of a decision. Protect the paths and their ancestors from workload writes. Give the provider read access to its seed and lifecycle state. Reserve enrollment and disable permissions for an operator.
