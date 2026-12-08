@@ -654,6 +654,14 @@ impl citadel_keystore::keystore::LiveKekCustody for Bindings {
     fn domain(&self, key: &KeyId) -> Option<&str> {
         self.0.get(key.as_str()).map(|b| b.domain.as_str())
     }
+    fn matches_pins(&self, key: &KeyId, sealed: &citadel_keystore::types::LiveKekEnvelope) -> bool {
+        self.0.get(key.as_str()).is_some_and(|b| {
+            b.version == sealed.xwing_version
+                && b.hqc
+                    .as_ref()
+                    .is_some_and(|h| h.version == sealed.hqc_version)
+        })
+    }
     fn protect<'a>(
         &'a self,
         key: &'a KeyId,

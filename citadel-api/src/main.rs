@@ -3998,10 +3998,21 @@ async fn main() {
             .expect("invalid live KEK manifest");
         let ids = bindings.live_keys().expect("invalid live KEK policy");
         assert!(!ids.is_empty(), "missing live KEK manifest");
+        let previous = kem_records::Bindings::from_env("CITADEL_KEK_PREVIOUS_BINDINGS")
+            .expect("invalid previous live KEK manifest");
+        let previous_ids = previous.live_keys().expect("invalid previous pins");
+        if std::env::var_os("CITADEL_KEK_PREVIOUS_BINDINGS").is_some() {
+            assert!(
+                ids == previous_ids,
+                "previous and destination manifests must cover the same KEKs"
+            );
+        }
+        let old = (!previous_ids.is_empty())
+            .then_some(&previous as &dyn citadel_keystore::keystore::LiveKekCustody);
         let store = create_keystore(&dir).with_live_custody(Arc::new(bindings));
         for id in ids {
             store
-                .migrate_live_kek(&id)
+                .migrate_live_kek(&id, old)
                 .await
                 .expect("offline live KEK migration failed");
             tracing::info!(key=%id, "verified live KEK conversion");

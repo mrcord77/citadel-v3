@@ -151,6 +151,7 @@ pub type CustodyResult<'a, T> =
 
 pub trait LiveKekCustody: Send + Sync {
     fn domain(&self, key: &KeyId) -> Option<&str>;
+    fn matches_pins(&self, key: &KeyId, sealed: &LiveKekEnvelope) -> bool;
     fn protect<'a>(
         &'a self,
         key: &'a KeyId,
@@ -220,7 +221,11 @@ impl Keystore {
 
     /// Offline, fenced conversion. Commit the entire key only after verified
     /// recovery of every non-destroyed version. Repeating verifies existing wraps.
-    pub async fn migrate_live_kek(&self, key: &KeyId) -> Result<(), String> {
+    pub async fn migrate_live_kek(
+        &self,
+        key: &KeyId,
+        previous: Option<&dyn LiveKekCustody>,
+    ) -> Result<(), String> {
         let _lock = self.lock_mutation(key).await;
         let provider = self.live_provider(key).ok_or("missing KEK binding")?;
         let mut meta = self.get(key).await.map_err(|e| e.to_string())?;
@@ -239,8 +244,24 @@ impl Keystore {
             if kv.wrapping_key_id.as_deref() != Some(parent.as_str()) {
                 return Err("unexpected wrapping parent".into());
             }
-            if let SecretKeyMaterial::CitadelWrapped(inner) = &kv.secret_key_material {
-                let pv = kv.wrapping_key_version.ok_or("missing parent version")?;
+            let pv = kv.wrapping_key_version.ok_or("missing parent version")?;
+            let recovered;
+            let inner = match &kv.secret_key_material {
+                SecretKeyMaterial::CitadelWrapped(inner) if previous.is_none() => {
+                    Some(inner.as_str())
+                }
+                SecretKeyMaterial::LiveKek(sealed) if provider.matches_pins(key, sealed) => None,
+                SecretKeyMaterial::LiveKek(sealed) => {
+                    let old = previous.ok_or("previous live KEK pins required for change")?;
+                    if old.domain(key) != Some(parent.as_str()) || !old.matches_pins(key, sealed) {
+                        return Err("previous live KEK binding mismatch".into());
+                    }
+                    recovered = old.recover(key, kv.version, parent, pv, sealed).await?;
+                    Some(recovered.as_str())
+                }
+                _ => return Err("unexpected KEK material".into()),
+            };
+            if let Some(inner) = inner {
                 let sealed = provider.protect(key, kv.version, parent, pv, inner).await?;
                 if provider
                     .recover(key, kv.version, parent, pv, &sealed)
@@ -252,8 +273,6 @@ impl Keystore {
                 }
                 kv.secret_key_material = SecretKeyMaterial::LiveKek(sealed);
                 changed = true;
-            } else if !matches!(kv.secret_key_material, SecretKeyMaterial::LiveKek(_)) {
-                return Err("unexpected KEK material".into());
             }
             self.unwrap_key_version(key, kv, 0).await?;
         }

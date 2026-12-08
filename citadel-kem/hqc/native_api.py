@@ -669,9 +669,31 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
             post(f"/api/keys/{source}/revoke", {"reason": "migration trial complete"})
             post(migrate, dict(fields, blob=old_v1, destination_key_id=dual), both, 400)
             # Convert the fenced source KEK, preserving its original domain envelope.
+            before_pair = [
+                stack.enter_context(
+                    provider(base / name, witnesses / name, algorithm, uid, service)
+                )
+                for name, algorithm, uid in [
+                    ("kek-x", "xwing", 49058),
+                    ("kek-h", "hqc-1-v5.1", 49059),
+                ]
+            ]
             live_manifest = base / "live-parent.json"
             live_manifest.write_text(
-                json.dumps([dict(row, key_id=archived_kek, domain=separate_domain)])
+                json.dumps(
+                    [
+                        dict(
+                            row,
+                            key_id=archived_kek,
+                            domain=separate_domain,
+                            version=before_pair[0][1],
+                            socket=str(before_pair[0][0]),
+                            hqc=dict(
+                                version=before_pair[1][1], socket=str(before_pair[1][0])
+                            ),
+                        )
+                    ]
+                )
             )
             live_env = dict(source_env, CITADEL_KEK_BINDINGS=str(live_manifest))
 
@@ -688,7 +710,7 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
             with server(wrapper, source_data, live_env) as source_port:
                 assert source_read(source_port)[0] == 400
 
-            def convert_parent():
+            def convert_parent(store=source_data, policy=None):
                 subprocess.run(
                     [
                         "/usr/bin/setpriv",
@@ -698,7 +720,10 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
                         api,
                         "--migrate-live-keks",
                     ],
-                    env=dict(live_env, CITADEL_DATA_DIR=str(source_data)),
+                    env=dict(
+                        live_env if policy is None else policy,
+                        CITADEL_DATA_DIR=str(store),
+                    ),
                     check=True,
                     timeout=30,
                 )
@@ -723,7 +748,7 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
             convert_parent()
             assert key_file.read_bytes() == converted
             live_rows = export(key_file.parent)
-            for endpoint in (x, h):
+            for endpoint in before_pair:
                 _, refs = wrapping_dependencies(
                     live_rows, archived_dek, "source-keys", endpoint[1]
                 )
@@ -775,6 +800,50 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
                 isinstance(v["secret_key_hex"], dict)
                 for v in json.loads(key_file.read_bytes())["versions"]
             )
+            retained_store = base / "retained-source"
+            subprocess.run(
+                ["cp", "-a", str(source_data), str(retained_store)], check=True
+            )
+            replacement_manifest = base / "next-live-parent.json"
+            replacement_manifest.write_text(
+                json.dumps([dict(row, key_id=archived_kek, domain=separate_domain)])
+            )
+            new_policy = dict(
+                source_env, CITADEL_KEK_BINDINGS=str(replacement_manifest)
+            )
+            rebinding = dict(
+                new_policy, CITADEL_KEK_PREVIOUS_BINDINGS=str(live_manifest)
+            )
+            for store in [source_data, retained_store]:
+                prior = (store / "keys" / (archived_kek + ".json")).read_bytes()
+                try:
+                    convert_parent(store, new_policy)
+                except subprocess.CalledProcessError:
+                    assert (
+                        store / "keys" / (archived_kek + ".json")
+                    ).read_bytes() == prior
+                else:
+                    raise AssertionError(
+                        "changed pins accepted without the previous authority"
+                    )
+                convert_parent(store, rebinding)
+                exported = export(store / "keys")
+                for old_endpoint in before_pair:
+                    _, refs = wrapping_dependencies(
+                        exported, archived_dek, "after-rebind", old_endpoint[1]
+                    )
+                    assert not any("live_kek" in r for r in refs)
+            before_pair[disabled][2](disabled=True)
+            live_env = new_policy
+            convert_parent(retained_store, rebinding)
+            with server(wrapper, retained_store, live_env) as source_port:
+                assert (
+                    source_read(source_port) == expected
+                    and source_read(source_port, second) == expected
+                )
+            print(
+                "PASS changed live KEK provider pair in current and retained stores; restored both generations after former authority disable"
+            )
             with server(wrapper, source_data, live_env) as source_port:
                 assert (
                     source_read(source_port) == expected
@@ -790,6 +859,16 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
                     source_read(source_port)[0] == 400
                     and source_read(source_port, second)[0] == 400
                 )
+                status, _ = request(
+                    source_port,
+                    "POST",
+                    f"/api/keys/{archived_kek}/revoke",
+                    admin,
+                    {"reason": "retired during provider outage"},
+                )
+                assert status == 200
+            assert json.loads(key_file.read_text())["state"] == "Revoked"
+            print("PASS operator revoked the migrated KEK during an authority outage")
             print(
                 f"PASS live KEK migration and retry, old and rotated records recovered after restart; provider {disabled} disabled, both records denied warm and after restart"
             )
