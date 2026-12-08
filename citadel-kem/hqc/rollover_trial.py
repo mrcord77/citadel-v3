@@ -3,6 +3,7 @@ import argparse
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -85,7 +86,8 @@ def main():
             base, witness = Path(temp), Path(retained)
             base.chmod(0o711)
             witness.chmod(0o711)
-            trial(service, base, witness, algorithm, size, sender.resolve(strict=True))
+            executable = shutil.copy(service, base / "provider-service")
+            trial(executable, base, witness, algorithm, size, sender.resolve(strict=True))
 
 
 if __name__ == "__main__":

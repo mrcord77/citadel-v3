@@ -80,6 +80,9 @@ process exits, retries, exact reads after API and provider restarts, lease
 withdrawal, a second staged conversion to a different provider pair, denial when
 either source or destination authorization is missing, destination-only retries,
 exact reads after the source pair is disabled, credential revocation and project
-KEK revocation. Local UIDs share
+KEK revocation. It also authenticates a dual record's component hashes through an
+already protected live project KEK, exercises local and external custody approvals,
+rejects missing hierarchy leases and witness outage, and verifies exact reads only
+after the record's own leases are published. Local UIDs share
 the host administrator. Independent deployment qualification remains a separate
 exercise on independently administered hosts.

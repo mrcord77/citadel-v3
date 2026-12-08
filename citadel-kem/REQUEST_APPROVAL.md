@@ -123,3 +123,67 @@ context substitutions, denies reads with no leases and with one provider lease,
 recovers the exact original plaintext after both request-bound publications, and
 rejects a receipt with altered tenant context. Fixture identities and the source
 snapshot are synthetic and the writer is trusted in this rehearsal.
+
+## Inspection through an already enrolled local custody profile
+
+For a destination hierarchy that already uses live dual-provider project KEKs,
+the API's offline inspection command can use its existing provider configuration.
+Run under the existing custody service identity and the deployment's existing
+LocalPilotConfig environment, including its root key file, checkpoint authority,
+binding manifests and currently valid project-key leases. Fence the writer and
+use an absolute existing custody data directory.
+
+The exporter invokes the API binary directly:
+
+```sh
+python3 examples/create_release_request.py app.sqlite invoice-17 DESTINATION_KEY \
+  DEPLOYMENT_SHA256 TENANT XWING_WITNESS_ID HQC_WITNESS_ID START END \
+  --api-inspector /opt/citadel/citadel-api \
+  --data-dir /srv/citadel/data --domain TRUSTED_DOMAIN > request.json
+```
+
+The command uses `citadel-api --inspect-record` with the trusted inspection input
+on stdin. It reuses existing root and provider authority, authenticates the outer
+candidate packet and returns the same report schema as the standalone inspector.
+It needs the leases of the already protected project KEK to unwrap the destination
+record key. It computes the candidate record's component hashes before publishing
+that candidate's own leases. Missing custody approval, provider binding, project
+key lease or provider availability prevents the report.
+
+Use the standalone `--inspector` option for an offline snapshot with a locally
+recoverable hierarchy. Use `--api-inspector` for the already enrolled live-provider
+profile. Both modes require the same report checks and produce the signed
+`authenticated-candidate-components-v1` evidence label and candidate hash.
+Neither mode automatically grants the inspection identity additional authority.
+
+For the existing external interactive enrollment, add `--custody-input-fd 3
+--custody-output-fd 4` with two already-open local operator channels. Descriptor 4
+receives the unchanged public `CITADEL_CUSTODY_CHALLENGE` line. Descriptor 3 supplies
+the existing two ML-DSA-65 response lines, one per enrolled custodian. Connect
+these streams to the deployment's existing trusted operator relay. The exporter
+does not generate responses or issue approvals. Each existing offline signer must
+continue to check its independently approved deployment and custody proposal.
+
+This mode writes the catalog inspection input to a private mode-0600 temporary
+file and invokes `citadel-api --inspect-record TRUSTED_INPUT_FILE`. The API reads
+the bounded input once before issuing its fresh challenge. The relay keeps that
+input separate from the challenge/response streams, forwards two syntactically
+valid signature lines, and requires the existing API custody checks to accept
+them. The relay has a 315-second total deadline, while the existing API response
+deadline also applies. Missing, malformed or closed response streams abort
+inspection. No verified request is emitted until a successful inspection report
+passes all catalog checks. Its stdout remains the final request JSON.
+
+The standalone snapshot mode uses `--inspector` and needs no external activation
+relay. The API mode can use local enrolled accounts or the explicit external
+descriptor pair. The exporter does not accept caller-supplied report files as
+independently authenticated inspection.
+
+The fresh real-provider rehearsal on 2026-12-08 exercised the external relay with
+the existing two fixture signer identities and five distinct API challenges.
+Two independently approved responses produced an authenticated report. Replayed
+responses, one signer's response duplicated, and a missing second response each
+produced no report. A final new two-signer response succeeded. The fixture retained
+the public challenges, response signatures, authority public keys, inspection
+inputs and process outcomes. These are local process tests using existing
+enrollment. They do not establish independent physical administration.

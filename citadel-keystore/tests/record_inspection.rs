@@ -18,15 +18,29 @@ use std::{
 use tokio::sync::RwLock;
 
 fn invoke(root: &std::path::Path, keys: &std::path::Path, input: &Value) -> std::process::Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_citadel-inspect-record"))
+    invoke_with_authority(root, keys, input, None)
+}
+
+fn invoke_with_authority(
+    root: &std::path::Path,
+    keys: &std::path::Path,
+    input: &Value,
+    authority: Option<(&std::path::Path, &std::path::Path)>,
+) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_citadel-inspect-record"));
+    command
         .args([root, keys])
         .env_remove("CITADEL_REVOCATION_DIR")
         .env_remove("CITADEL_CHECKPOINT_DIR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    if let Some((journal, checkpoint)) = authority {
+        command
+            .env("CITADEL_REVOCATION_DIR", journal)
+            .env("CITADEL_CHECKPOINT_DIR", checkpoint);
+    }
+    let mut child = command.spawn().unwrap();
     child
         .stdin
         .take()
@@ -224,4 +238,43 @@ async fn inspector_authenticates_real_packet_and_rejects_changed_context_and_rev
     fs::write(&key_path, active).unwrap();
     fs::write(keys.join(".revocation-authority"), "history-deployment").unwrap();
     assert!(!invoke(&root_path, &keys, &input).status.success());
+    let journal = dir.path().join("revocations");
+    let checkpoint = dir.path().join("checkpoint");
+    fs::create_dir(&journal).unwrap();
+    fs::create_dir(&checkpoint).unwrap();
+    // This integration-test process has one test. Only authority construction
+    // reads these settings; child invocations receive explicit environments.
+    let old_journal = std::env::var_os("CITADEL_REVOCATION_DIR");
+    let old_checkpoint = std::env::var_os("CITADEL_CHECKPOINT_DIR");
+    std::env::set_var("CITADEL_REVOCATION_DIR", &journal);
+    std::env::set_var("CITADEL_CHECKPOINT_DIR", &checkpoint);
+    let authority = citadel_keystore::revocations::Revocations::configured()
+        .unwrap()
+        .unwrap();
+    match old_journal {
+        Some(value) => std::env::set_var("CITADEL_REVOCATION_DIR", value),
+        None => std::env::remove_var("CITADEL_REVOCATION_DIR"),
+    }
+    match old_checkpoint {
+        Some(value) => std::env::set_var("CITADEL_CHECKPOINT_DIR", value),
+        None => std::env::remove_var("CITADEL_CHECKPOINT_DIR"),
+    }
+    authority.initialize(&storage.list().unwrap()).unwrap();
+    let deployment = authority.deployment().unwrap();
+    fs::write(keys.join(".revocation-authority"), &deployment).unwrap();
+    let before = snapshot_bytes(&keys);
+    let result = invoke_with_authority(&root_path, &keys, &input, Some((&journal, &checkpoint)));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(before, snapshot_bytes(&keys));
+    // A retained revoke request is authoritative even if the offline metadata
+    // still contains the previously active destination key.
+    authority.request(&deployment, data.as_str()).unwrap();
+    let result = invoke_with_authority(&root_path, &keys, &input, Some((&journal, &checkpoint)));
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert_eq!(before, snapshot_bytes(&keys));
 }

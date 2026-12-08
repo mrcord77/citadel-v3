@@ -395,6 +395,8 @@ impl ApiKeyStore {
 mod custody_approval;
 #[cfg(all(target_os = "linux", feature = "kem-records"))]
 mod kem_records;
+#[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
+mod record_inspector;
 
 struct AppState {
     #[cfg(all(target_os = "linux", feature = "kem-records"))]
@@ -4057,6 +4059,20 @@ async fn main() {
         }
         #[cfg(not(all(target_os = "linux", feature = "hqc-records", not(feature = "fips"))))]
         panic!("custody approval requires the Linux HQC custody profile");
+    }
+
+    if args.first().map(String::as_str) == Some("--inspect-record") {
+        assert!(
+            args.len() == 1 || args.len() == 2,
+            "provide an optional trusted input JSON file"
+        );
+        #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
+        record_inspector::run(args.get(1).map(std::path::Path::new))
+            .await
+            .expect("authenticated packet inspection denied");
+        #[cfg(not(all(target_os = "linux", feature = "hqc-records", not(feature = "fips"))))]
+        panic!("live-custody packet inspection requires Linux hqc-records without fips");
+        return;
     }
 
     // Keep the descriptor alive through service shutdown or offline completion.

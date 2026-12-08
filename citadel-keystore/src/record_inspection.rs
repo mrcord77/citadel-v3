@@ -1,8 +1,9 @@
 //! Read-only inspection of an authenticated dual-provider record packet.
 //!
 //! The caller supplies an independently trusted catalog snapshot and an existing
-//! authorized custody context. This module neither decapsulates provider keys
-//! nor establishes the business meaning of the encrypted application payload.
+//! authorized custody context. Hierarchy recovery uses the supplied keystore's
+//! existing custody adapters. The result authenticates component hashes, while
+//! the trusted application catalog supplies business meaning.
 use crate::{keystore::CiphertextPurpose, EncryptedBlob, KeyId, Keystore};
 use crate::{InMemoryBackend, KeyMetadata, StorageBackend};
 use citadel_core::AuthorizedContext;

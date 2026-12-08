@@ -16,9 +16,11 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.request
 
 from dual_custody import check, provider
 from external_approval import LocalSigner
+from external_inspection_trial import external_inspect_trial
 from native_api import request, server
 from release_lease import update
 from bound_release import publish as bound_publish
@@ -48,8 +50,12 @@ def run(api, service, signer, request_signer, evidence=None):
         data.mkdir(mode=0o700)
         os.chown(data, check.APPLICATION, check.APPLICATION)
         master, admin = secrets.token_bytes(32), secrets.token_hex(24)
+        root_file = base / "root.key"
+        root_file.write_bytes(master)
+        root_file.chmod(0o400)
+        os.chown(root_file, check.APPLICATION, check.APPLICATION)
         env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
-        env.update(CITADEL_ENV="production", CITADEL_MASTER_KEY=master.hex(),
+        env.update(CITADEL_ENV="production", CITADEL_PROFILE="local-pilot", CITADEL_ROOT_KEY_FILE=str(root_file),
                    CITADEL_REPLAY_STORE="file", RUST_LOG="off", CITADEL_RATE_LIMIT_RPS="1000",
                    CITADEL_RATE_LIMIT_BURST="2000",
                    CITADEL_API_KEY_HASH=hmac.new(master, admin.encode(), hashlib.sha256).hexdigest())
@@ -134,7 +140,7 @@ def run(api, service, signer, request_signer, evidence=None):
         assert key_file.read_bytes() == original
         emit("commit without leases", denied=True, source_unchanged=True)
 
-        def approval_requests(receipt, prefix, roots):
+        def approval_requests(receipt, prefix, roots, object_id=kek, operation="live-kek-migrate", inspection=None):
             now = int(time.time())
             requests = []
             for i, root in enumerate(roots):
@@ -142,11 +148,13 @@ def run(api, service, signer, request_signer, evidence=None):
                 (root / version / "release-keys.json").write_text(json.dumps(dict(public_keys=[s.public for s in signers])))
             for v in receipt["versions"]:
                 approved = dict(format="citadel-release-request-v1", deployment="11" * 32,
-                    tenant=domain, object_id=kek, revision=v["key_version"],
-                    source_sha256=receipt["source_sha256"], operation="live-kek-migrate",
+                    tenant=domain, object_id=object_id, revision=v["key_version"],
+                    source_sha256=receipt["source_sha256"], operation=operation,
                     destination="dual-provider-project-kek", start=now-5, end=now+600,
                     targets=[dict(target, witness=(root / "witness-id").read_text())
                         for target, root in zip(v["targets"], roots)])
+                if inspection is not None:
+                    approved.update(target_evidence=inspection["verification"], candidate_sha256=inspection["candidate_sha256"])
                 approved_path = base / f"{prefix}-approved-{v['key_version']}.json"
                 approved_path.write_text(json.dumps(approved))
                 receipts = []
@@ -260,7 +268,7 @@ def run(api, service, signer, request_signer, evidence=None):
         command("--commit-live-kek", next_candidate, expected=False)
         assert key_file.read_bytes() == committed
         next_now, next_requests = approval_requests(next_receipt, "rebind", next_roots)
-        publish_requests(next_requests, next_roots)
+        next_grants = publish_requests(next_requests, next_roots)
         witness, version, digest, grant = grants[0]
         update(witness, version, digest, None)
         command("--commit-live-kek", next_candidate, expected=False)
@@ -280,6 +288,122 @@ def run(api, service, signer, request_signer, evidence=None):
                 verified_unix=int(time.time()), start=next_now-5, end=next_now+600), indent=2))
         emit("staged provider-pair change", missing_destination_denied=True, missing_source_denied=True,
              exact_records=2, destination_only_retry=True, retired_source_pair_exact_records=2)
+        # Existing project-key leases authorize inspection of the outer envelope.
+        # The new record's own component leases remain withheld until inspection.
+        with server(wrapper, data, live) as port:
+            dual_key = post(port, "/api/keys", dict(name="inspection-key", key_type="DataEncrypting",
+                parent_id=kek, record_suite="xwing-hqc1-v51-experimental"), 201)["key_id"]
+            post(port, f"/api/keys/{dual_key}/activate", {})
+        record_manifest = base / "inspection-record-bindings.json"
+        row = json.loads(next_manifest.read_text())[0]
+        record_manifest.write_text(json.dumps([dict(row, key_id=dual_key)]))
+        live["CITADEL_KEM_BINDINGS"] = str(record_manifest)
+        inspection_record = "inspection-record"
+        with server(wrapper, data, live) as port:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/v2/keys/{dual_key}/records/{inspection_record}/encrypt",
+                data=json.dumps(dict(fields, plaintext="record inspected through a protected project key")).encode(),
+                headers={"Authorization": f"Bearer {admin}", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as response:
+                expected_digests = [response.headers[f"citadel-{kind}-ciphertext-sha256"] for kind in ("xwing", "hqc")]
+                record_blob = json.load(response)
+            assert request(port, "POST", f"/api/v2/records/{inspection_record}/decrypt", admin,
+                           dict(fields, blob=record_blob))[0] == 503
+        snapshot = base / "inspection-snapshot"
+        snapshot.mkdir(mode=0o755)
+        shutil.copytree(data / "keys", snapshot / "keys")
+        for path in (snapshot / "keys").iterdir():
+            os.chown(path, 0, 0)
+            path.chmod(0o444)
+        os.chown(snapshot / "keys", 0, 0)
+        (snapshot / "keys").chmod(0o755)
+        shutil.copy(data / "live-kek-migration.lock", snapshot / "live-kek-migration.lock")
+        (snapshot / "live-kek-migration.lock").chmod(0o444)
+        inspection_input = dict(deployment="11"*32, tenant=domain, record_id=inspection_record,
+            revision=1, source_sha256=hashlib.sha256(original).hexdigest(), destination_key_id=dual_key,
+            domain=domain, aad=fields["aad"], context=fields["context"], candidate=record_blob)
+        inspection_env = dict(live, CITADEL_DATA_DIR=str(snapshot), CITADEL_REQUIRE_CUSTODY_APPROVAL="1")
+        custody_anchor = snapshot.with_name(snapshot.name + ".custody")
+        custody_anchor.mkdir(mode=0o755)
+        for i, name in enumerate(("first", "second")):
+            slot = custody_anchor / name
+            slot.write_text("")
+            slot.chmod(0o644)
+            os.chown(slot, 49201+i, 49201+i)
+        run_as_service = ["/usr/bin/setpriv", f"--reuid={check.APPLICATION}",
+                          f"--regid={check.APPLICATION}", "--clear-groups", api]
+        proposal = json.loads(subprocess.check_output(run_as_service + ["--custody-proposal", "serve"],
+                              env=inspection_env, text=True))["sha256"]
+        before_snapshot = {str(path.relative_to(snapshot)): hashlib.sha256(path.read_bytes()).hexdigest()
+                           for path in snapshot.rglob("*") if path.is_file()}
+
+        def inspect(expected=True):
+            result = subprocess.run(["/usr/bin/setpriv", f"--reuid={check.APPLICATION}",
+                f"--regid={check.APPLICATION}", "--clear-groups", api, "--inspect-record"],
+                env=inspection_env, input=json.dumps(inspection_input), capture_output=True,
+                text=True, timeout=30)
+            assert (result.returncode == 0) == expected, (result.returncode, result.stderr)
+            if expected:
+                report = json.loads(result.stdout)
+                assert report["verification"] == "authenticated-candidate-components-v1"
+                assert [target["sha256"] for target in report["targets"]] == expected_digests
+                return report
+            assert "authenticated-candidate-components-v1" not in result.stdout
+
+        inspect(False)
+        for i in range(2):
+            subprocess.run(["/usr/bin/setpriv", f"--reuid={49201+i}", f"--regid={49201+i}",
+                            "--clear-groups", api, "--approve-custody", proposal], env=inspection_env,
+                           check=True, capture_output=True, text=True)
+        report = inspect()
+        writable = snapshot / "keys" / (dual_key + ".json")
+        writable.chmod(0o666)
+        inspect(False)
+        writable.chmod(0o444)
+        os.chown(writable, check.APPLICATION, check.APPLICATION)
+        inspect(False)
+        os.chown(writable, 0, 0)
+        inspect()
+        missing = [grant for grant in next_grants if grant[0] == next_roots[0]]
+        for witness, version, digest, grant in missing:
+            update(witness, version, digest, None)
+        inspect(False)
+        for witness, version, digest, grant in missing:
+            update(witness, version, digest, grant)
+        inspect()
+        unavailable = next_roots[0].with_name("unavailable-next-x")
+        next_roots[0].rename(unavailable)
+        try:
+            inspect(False)
+        finally:
+            unavailable.rename(next_roots[0])
+        inspect()
+        (custody_anchor / "external.json").write_text(json.dumps(dict(deployment="11"*32,
+            public_keys=[signer.public for signer in signers])))
+        external_env = dict(inspection_env, CITADEL_REQUIRE_CUSTODY_APPROVAL="external")
+        external_report = external_inspect_trial(Path(api), snapshot, inspection_input, external_env,
+                                                signers, "11"*32, proposal,
+                                                evidence=evidence / "external-inspector" if evidence else None)
+        assert external_report == report
+        after_snapshot = {str(path.relative_to(snapshot)): hashlib.sha256(path.read_bytes()).hexdigest()
+                          for path in snapshot.rglob("*") if path.is_file()}
+        assert before_snapshot == after_snapshot
+        if evidence:
+            (evidence / "live-kek-inspection-input.json").write_text(json.dumps(inspection_input, indent=2))
+            (evidence / "live-kek-inspection-report.json").write_text(json.dumps(report, indent=2))
+        record_receipt = dict(source_sha256=inspection_input["source_sha256"],
+                              versions=[dict(key_version=1, targets=report["targets"])])
+        _, record_requests = approval_requests(record_receipt, "inspected-record", next_roots,
+                                               inspection_record, "record-create", report)
+        publish_requests(record_requests, next_roots)
+        with server(wrapper, data, live) as port:
+            assert post(port, f"/api/v2/records/{inspection_record}/decrypt", dict(fields, blob=record_blob)) == {
+                "plaintext": "record inspected through a protected project key"}
+        emit("inspection through existing live project KEK custody", component_hashes_exact=2,
+             missing_project_lease_denied=True, project_witness_outage_denied=True,
+             record_without_its_own_leases_denied=True, inspected_record_after_approval_exact=True,
+             snapshot_unchanged=True, missing_custody_approvals_denied=True,
+             writable_snapshot_metadata_denied=True, service_owned_snapshot_metadata_denied=True)
         reads(token=credential["api_key"])
         with server(wrapper, data, live) as port:
             code, _ = request(port, "DELETE", f"/api/auth/keys/{credential['key_id']}", admin, None)

@@ -2,6 +2,8 @@
 import hashlib
 import importlib.util
 import json
+import os
+import time
 from pathlib import Path
 import sqlite3
 
@@ -78,10 +80,36 @@ def main():
         else:
             raise AssertionError(f"{mutate} accepted")
         db.deserialize(saved)
+    # Two prewritten response lines must remain separate, and a missing response
+    # must honor the deadline while its writer remains connected.
+    reader, writer = os.pipe()
+    try:
+        module.write_stream(writer, b"first\nsecond\n", time.monotonic()+1)
+        assert module.read_line(reader,time.monotonic()+1,6) == b"first"
+        assert module.read_line(reader,time.monotonic()+1,6) == b"second"
+        try:
+            module.read_line(reader,time.monotonic()+0.02,6)
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("custody response deadline ignored")
+        os.close(writer)
+        writer = None
+        try:
+            module.read_line(reader,time.monotonic()+1,6)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("closed custody response stream accepted")
+    finally:
+        os.close(reader)
+        if writer is not None:
+            os.close(writer)
     print(json.dumps(dict(result="PASS", exact_source_hash=True, ordered_targets=True,
                           destination_mismatch_denied=True, stale_revision_denied=True,
                           missing_stage_denied=True, malformed_digest_denied=True,
-                          inspected_candidate_bound=True, inspector_substitutions_denied=9)))
+                          inspected_candidate_bound=True, inspector_substitutions_denied=9,
+                          custody_response_order_preserved=True, custody_deadline_and_eof_denied=True)))
 
 
 if __name__ == "__main__":
