@@ -3742,6 +3742,27 @@ pub async fn build_app() -> Router {
             .map(|mut d| d.next().is_none())
             .unwrap_or(true);
     let ks = create_keystore(&data_dir);
+    #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
+    let ks = {
+        let bindings = kem_records::Bindings::from_env("CITADEL_KEK_BINDINGS")
+            .expect("invalid KEK binding manifest");
+        for id in bindings.live_keys().expect("invalid live KEK policy") {
+            let key = ks.get(&id).await.expect("live KEK missing from store");
+            if key.key_type != KeyType::KeyEncrypting
+                || key.parent_id.as_ref().map(KeyId::as_str)
+                    != citadel_keystore::keystore::LiveKekCustody::domain(&bindings, &id)
+            {
+                panic!("live KEK binding does not match stored KEK and domain");
+            }
+        }
+        ks.with_live_custody(Arc::new(bindings))
+    };
+    #[cfg(not(all(target_os = "linux", feature = "hqc-records", not(feature = "fips"))))]
+    if std::env::var_os("CITADEL_KEK_BINDINGS").is_some()
+        || std::env::args().nth(1).as_deref() == Some("--migrate-live-keks")
+    {
+        panic!("live KEK custody requires Linux hqc-records without fips");
+    }
 
     if seed_demo && is_fresh {
         tracing::info!("Fresh data directory - seeding demo keys");
@@ -3968,6 +3989,24 @@ async fn main() {
             .init();
     } else {
         tracing_subscriber::fmt().with_env_filter(env_filter).init();
+    }
+
+    #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
+    if std::env::args().nth(1).as_deref() == Some("--migrate-live-keks") {
+        let dir = std::env::var("CITADEL_DATA_DIR").expect("set the fenced source directory");
+        let bindings = kem_records::Bindings::from_env("CITADEL_KEK_BINDINGS")
+            .expect("invalid live KEK manifest");
+        let ids = bindings.live_keys().expect("invalid live KEK policy");
+        assert!(!ids.is_empty(), "missing live KEK manifest");
+        let store = create_keystore(&dir).with_live_custody(Arc::new(bindings));
+        for id in ids {
+            store
+                .migrate_live_kek(&id)
+                .await
+                .expect("offline live KEK migration failed");
+            tracing::info!(key=%id, "verified live KEK conversion");
+        }
+        return;
     }
 
     let port: u16 = std::env::var("CITADEL_PORT")

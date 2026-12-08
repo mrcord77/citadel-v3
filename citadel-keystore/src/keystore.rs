@@ -146,7 +146,31 @@ pub struct EncryptedBlob {
 // Keystore
 // ---------------------------------------------------------------------------
 
+pub type CustodyResult<'a, T> =
+    Pin<Box<dyn std::future::Future<Output = Result<T, String>> + Send + 'a>>;
+
+pub trait LiveKekCustody: Send + Sync {
+    fn domain(&self, key: &KeyId) -> Option<&str>;
+    fn protect<'a>(
+        &'a self,
+        key: &'a KeyId,
+        version: u32,
+        parent: &'a KeyId,
+        parent_version: u32,
+        inner: &'a str,
+    ) -> CustodyResult<'a, LiveKekEnvelope>;
+    fn recover<'a>(
+        &'a self,
+        key: &'a KeyId,
+        version: u32,
+        parent: &'a KeyId,
+        parent_version: u32,
+        sealed: &'a LiveKekEnvelope,
+    ) -> CustodyResult<'a, Zeroizing<String>>;
+}
+
 pub struct Keystore {
+    live_custody: Option<Arc<dyn LiveKekCustody>>,
     // Bound memory while serializing read-modify-write operations for the same key.
     mutation_locks: [tokio::sync::Mutex<()>; 64],
     storage: Arc<dyn StorageBackend>,
@@ -183,6 +207,62 @@ pub struct Keystore {
 pub const AUTHORITY_SCOPE: &str = "crypto-role-key-state-replay-execution";
 
 impl Keystore {
+    pub fn with_live_custody(mut self, custody: Arc<dyn LiveKekCustody>) -> Self {
+        self.live_custody = Some(custody);
+        self
+    }
+
+    fn live_provider(&self, key: &KeyId) -> Option<&dyn LiveKekCustody> {
+        self.live_custody
+            .as_deref()
+            .filter(|p| p.domain(key).is_some())
+    }
+
+    /// Offline, fenced conversion. Commit the entire key only after verified
+    /// recovery of every non-destroyed version. Repeating verifies existing wraps.
+    pub async fn migrate_live_kek(&self, key: &KeyId) -> Result<(), String> {
+        let _lock = self.lock_mutation(key).await;
+        let provider = self.live_provider(key).ok_or("missing KEK binding")?;
+        let mut meta = self.get(key).await.map_err(|e| e.to_string())?;
+        if meta.key_type != KeyType::KeyEncrypting
+            || !matches!(meta.state, KeyState::Active | KeyState::Rotated)
+            || meta.parent_id.as_ref().map(KeyId::as_str) != provider.domain(key)
+        {
+            return Err("expected a KEK under the bound domain".into());
+        }
+        let mut changed = false;
+        for kv in &mut meta.versions {
+            if kv.secret_key_material.is_destroyed() {
+                continue;
+            }
+            let parent = meta.parent_id.as_ref().ok_or("missing domain")?;
+            if kv.wrapping_key_id.as_deref() != Some(parent.as_str()) {
+                return Err("unexpected wrapping parent".into());
+            }
+            if let SecretKeyMaterial::CitadelWrapped(inner) = &kv.secret_key_material {
+                let pv = kv.wrapping_key_version.ok_or("missing parent version")?;
+                let sealed = provider.protect(key, kv.version, parent, pv, inner).await?;
+                if provider
+                    .recover(key, kv.version, parent, pv, &sealed)
+                    .await?
+                    .as_str()
+                    != inner
+                {
+                    return Err("KEK conversion readback failed".into());
+                }
+                kv.secret_key_material = SecretKeyMaterial::LiveKek(sealed);
+                changed = true;
+            } else if !matches!(kv.secret_key_material, SecretKeyMaterial::LiveKek(_)) {
+                return Err("unexpected KEK material".into());
+            }
+            self.unwrap_key_version(key, kv, 0).await?;
+        }
+        if changed {
+            self.storage.put(&meta).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     async fn lock_mutation(&self, key: &KeyId) -> tokio::sync::MutexGuard<'_, ()> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();
@@ -195,6 +275,7 @@ impl Keystore {
     pub fn new(storage: Arc<dyn StorageBackend>, audit: Arc<dyn AuditSinkSync>) -> Self {
         let master_key = Self::load_master_key_from_env();
         let ks = Self {
+            live_custody: None,
             mutation_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             storage,
             audit: audit.clone(),
@@ -224,6 +305,7 @@ impl Keystore {
         let mut mk = Zeroizing::new([0u8; 32]);
         mk.copy_from_slice(&master_key);
         let ks = Self {
+            live_custody: None,
             mutation_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             storage,
             audit: audit.clone(),
@@ -271,6 +353,7 @@ impl Keystore {
     ) -> Self {
         let master_key = Self::load_master_key_from_env();
         Self {
+            live_custody: None,
             mutation_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             storage,
             audit: audit.clone(),
@@ -551,6 +634,21 @@ impl Keystore {
                     let material =
                         self.wrap_with_citadel_key(key_id, version, pid, parent_version, sk_bytes)?;
 
+                    let material = if let Some(provider) = self.live_provider(key_id) {
+                        if provider.domain(key_id) != Some(pid.as_str()) {
+                            return Err("wrong live KEK domain".into());
+                        }
+                        let SecretKeyMaterial::CitadelWrapped(inner) = &material else {
+                            return Err("expected parent envelope".into());
+                        };
+                        SecretKeyMaterial::LiveKek(
+                            provider
+                                .protect(key_id, version, pid, parent_ver_num, inner)
+                                .await?,
+                        )
+                    } else {
+                        material
+                    };
                     return Ok((
                         material,
                         Some(pid.as_str().to_string()),
@@ -562,6 +660,9 @@ impl Keystore {
             }
         }
 
+        if self.live_provider(key_id).is_some() {
+            return Err("bound KEK requires a wrapping domain".into());
+        }
         // No parent or parent is Root/DataEncrypting — use CITADEL_MASTER_KEY.
         let material = self.wrap_with_master_key(key_id, version, sk_bytes)?;
         Ok((material, None, None))
@@ -637,7 +738,41 @@ impl Keystore {
                 ));
             }
 
-            match &kv.secret_key_material {
+            let recovered;
+            let material = match (&kv.secret_key_material, self.live_provider(key_id)) {
+                (SecretKeyMaterial::LiveKek(sealed), Some(provider)) => {
+                    let parent = KeyId::new(
+                        kv.wrapping_key_id
+                            .clone()
+                            .ok_or("missing KEK wrapping parent")?,
+                    );
+                    if provider.domain(key_id) != Some(parent.as_str()) {
+                        return Err("wrong live KEK domain".into());
+                    }
+                    let inner = provider
+                        .recover(
+                            key_id,
+                            kv.version,
+                            &parent,
+                            kv.wrapping_key_version
+                                .ok_or("missing KEK parent version")?,
+                            sealed,
+                        )
+                        .await?;
+                    if !inner.starts_with("ckw:") {
+                        return Err("invalid inner KEK envelope".into());
+                    }
+                    recovered = SecretKeyMaterial::CitadelWrapped(inner.to_string());
+                    &recovered
+                }
+                (SecretKeyMaterial::LiveKek(_), None) => {
+                    return Err("live KEK custody unavailable".into())
+                }
+                (_, Some(_)) => return Err("bound KEK requires dual protection".into()),
+                (plain, None) => plain,
+            };
+            match material {
+                SecretKeyMaterial::LiveKek(_) => Err("invalid nested guard".into()),
                 SecretKeyMaterial::Destroyed => {
                     Err("key material has been destroyed and cannot be recovered".into())
                 }
@@ -1208,6 +1343,19 @@ impl Keystore {
             }
         }
 
+        if self.live_provider(id).is_some()
+            || meta
+                .versions
+                .iter()
+                .any(|v| matches!(v.secret_key_material, SecretKeyMaterial::LiveKek(_)))
+        {
+            let current = meta.current_key_version().ok_or_else(|| {
+                RotateError(KeystoreError::StorageError("missing KEK version".into()))
+            })?;
+            self.unwrap_key_version(id, current, 0)
+                .await
+                .map_err(|e| RotateError(KeystoreError::StorageError(e)))?;
+        }
         let record_suite = meta
             .current_key_version()
             .ok_or_else(|| {

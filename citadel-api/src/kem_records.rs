@@ -49,7 +49,10 @@ fn canonical_hex(value: &str, len: usize) -> bool {
 
 impl Bindings {
     pub(super) fn configured() -> Result<Self, &'static str> {
-        let Some(path) = std::env::var_os("CITADEL_KEM_BINDINGS") else {
+        Self::from_env("CITADEL_KEM_BINDINGS")
+    }
+    pub(super) fn from_env(name: &str) -> Result<Self, &'static str> {
+        let Some(path) = std::env::var_os(name) else {
             return Ok(Self::default());
         };
         // Check from the filesystem root down before opening the manifest. This
@@ -169,6 +172,17 @@ impl Binding {
         size: usize,
     ) -> Result<Zeroizing<Vec<u8>>, Fail> {
         provider_request(&self.socket, &self.version, op, body, size).await
+    }
+    #[cfg(feature = "hqc-records")]
+    fn live_aad(&self, version: u32, parent: &KeyId, parent_version: u32) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"citadel-live-parent-xwing-hqc1-v51-exp01");
+        hash.update(self.aad(
+            parent.as_str(),
+            &version.to_string(),
+            &parent_version.to_string(),
+        ));
+        hash.finalize().into()
     }
     fn format(&self) -> &'static str {
         if self.hqc.is_some() {
@@ -294,6 +308,39 @@ pub(super) async fn encrypt(
     }
 }
 
+async fn seal_payload(
+    b: &Binding,
+    plaintext: &[u8],
+    associated: &[u8],
+) -> Result<(Vec<u8>, Vec<u8>), Fail> {
+    let pk = b.request("public-key", Vec::new(), 1216).await?;
+    if format!("xwing-{:x}", Sha256::digest(&*pk)) != b.version {
+        return Err(OFFLINE);
+    }
+    let public = x_wing::EncapsulationKey::try_from(pk.as_slice()).map_err(|_| OFFLINE)?;
+    let mut dek = Zeroizing::new([0; KEY]);
+    getrandom::getrandom(&mut *dek).map_err(|_| OFFLINE)?;
+    let (ct, mut secret) = public.encapsulate();
+    let mut packet = ct.to_vec();
+    let wrapped = if let Some(h) = &b.hqc {
+        #[cfg(feature = "hqc-records")]
+        {
+            dual::wrap(h, &pk, &mut packet, secret.as_ref(), &dek, associated).await
+        }
+        #[cfg(not(feature = "hqc-records"))]
+        {
+            let _ = h;
+            Err(OFFLINE)
+        }
+    } else {
+        record_aead::seal(secret.as_ref(), &dek[..], associated).map_err(|_| OFFLINE)
+    };
+    secret.zeroize();
+    packet.extend_from_slice(&wrapped?);
+    let payload = record_aead::seal(&dek, plaintext, associated).map_err(|_| OFFLINE)?;
+    Ok((packet, payload))
+}
+
 async fn write(
     state: &Shared,
     auth: &AuthContext,
@@ -312,32 +359,7 @@ async fn write(
         .authorize_encrypt(id, Some(&b.domain), None)
         .map_err(|_| StatusCode::FORBIDDEN)?;
     let associated = b.aad(record, &req.aad, &req.context);
-    let pk = b.request("public-key", Vec::new(), 1216).await?;
-    if format!("xwing-{:x}", Sha256::digest(&*pk)) != b.version {
-        return Err(OFFLINE);
-    }
-    let public = x_wing::EncapsulationKey::try_from(pk.as_slice()).map_err(|_| OFFLINE)?;
-    let (ct, mut secret) = public.encapsulate();
-    let mut dek = Zeroizing::new([0; KEY]);
-    getrandom::getrandom(&mut *dek).map_err(|_| OFFLINE)?;
-    let mut packet = ct.to_vec();
-    let wrapped = if let Some(h) = &b.hqc {
-        #[cfg(feature = "hqc-records")]
-        {
-            dual::wrap(h, &pk, &mut packet, secret.as_ref(), &dek, &associated).await
-        }
-        #[cfg(not(feature = "hqc-records"))]
-        {
-            let _ = h;
-            Err(OFFLINE)
-        }
-    } else {
-        record_aead::seal(secret.as_ref(), &dek[..], &associated).map_err(|_| OFFLINE)
-    };
-    secret.zeroize();
-    packet.extend_from_slice(&wrapped?);
-    let payload =
-        record_aead::seal(&dek, req.plaintext.as_bytes(), &associated).map_err(|_| OFFLINE)?;
+    let (packet, payload) = seal_payload(b, req.plaintext.as_bytes(), &associated).await?;
     let protected_key = state
         .keystore
         .encrypt_authorized_for(
@@ -614,3 +636,78 @@ async fn convert(
 
 #[cfg(feature = "hqc-records")]
 mod dual;
+
+#[cfg(feature = "hqc-records")]
+impl Bindings {
+    pub(super) fn live_keys(&self) -> Result<Vec<KeyId>, &'static str> {
+        if self.0.values().any(|b| b.hqc.is_none()) {
+            return Err("live KEK binding requires both providers");
+        }
+        let mut ids: Vec<_> = self.0.keys().cloned().collect();
+        ids.sort();
+        Ok(ids.into_iter().map(KeyId::new).collect())
+    }
+}
+
+#[cfg(feature = "hqc-records")]
+impl citadel_keystore::keystore::LiveKekCustody for Bindings {
+    fn domain(&self, key: &KeyId) -> Option<&str> {
+        self.0.get(key.as_str()).map(|b| b.domain.as_str())
+    }
+    fn protect<'a>(
+        &'a self,
+        key: &'a KeyId,
+        v: u32,
+        parent: &'a KeyId,
+        pv: u32,
+        inner: &'a str,
+    ) -> citadel_keystore::keystore::CustodyResult<'a, citadel_keystore::types::LiveKekEnvelope>
+    {
+        Box::pin(async move {
+            let b = self.0.get(key.as_str()).ok_or("missing live KEK binding")?;
+            let h = b.hqc.as_ref().ok_or("missing HQC")?;
+            let aad = b.live_aad(v, parent, pv);
+            let (packet, payload) = seal_payload(b, inner.as_bytes(), &aad)
+                .await
+                .map_err(|_| "live KEK protection failed")?;
+            Ok(citadel_keystore::types::LiveKekEnvelope {
+                xwing_version: b.version.clone(),
+                hqc_version: h.version.clone(),
+                packet_hex: hex::encode(packet),
+                payload_hex: hex::encode(payload),
+            })
+        })
+    }
+    fn recover<'a>(
+        &'a self,
+        key: &'a KeyId,
+        v: u32,
+        parent: &'a KeyId,
+        pv: u32,
+        sealed: &'a citadel_keystore::types::LiveKekEnvelope,
+    ) -> citadel_keystore::keystore::CustodyResult<'a, Zeroizing<String>> {
+        Box::pin(async move {
+            let b = self.0.get(key.as_str()).ok_or("missing live KEK binding")?;
+            let h = b.hqc.as_ref().ok_or("missing HQC")?;
+            if b.version != sealed.xwing_version || h.version != sealed.hqc_version {
+                return Err("wrong live KEK pins".into());
+            }
+            let aad = b.live_aad(v, parent, pv);
+            let packet = hex::decode(&sealed.packet_hex).map_err(|_| "invalid live KEK packet")?;
+            let dek = dual::unwrap(b, h, &packet, &aad)
+                .await
+                .map_err(|_| "live KEK custody refused")?;
+            let dek_ref: &[u8; 32] = dek
+                .as_slice()
+                .try_into()
+                .map_err(|_| "invalid live KEK data key")?;
+            let payload =
+                hex::decode(&sealed.payload_hex).map_err(|_| "invalid live KEK payload")?;
+            let bytes = record_aead::open(dek_ref, &payload, &aad)
+                .map_err(|_| "live KEK authentication failed")?;
+            Ok(Zeroizing::new(
+                String::from_utf8(bytes).map_err(|_| "invalid inner envelope")?,
+            ))
+        })
+    }
+}

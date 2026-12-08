@@ -98,7 +98,7 @@ python3 examples/provider_inventory.py catalog.json "$OLD_LOGICAL_KEY" "$OLD_PRO
 
 Exit 0 means no references in the declared catalog, 1 means dependencies, and 2 means coverage or verification failed. A remaining writer binding blocks planned retirement even after the final record migrates. For an approved cutover, repeat the command with `--disable BINARY AUTHORITY WITNESS`. It rechecks the catalog and holds live SQLite write reservations through the guarded disable. Archive files and keystore exports must remain independently retained and immutable. Rehearse on disposable data first. Keep each API instance's local audit directory exclusive to that instance.
 
-This tool inventories the existing master and Citadel-wrapped key versions. It does not introduce an HQC wrapping format for parent keys. Unsupported key material, missing wrapping versions or undetermined ancestry stop the scan.
+The tool inventories master-wrapped versions, Citadel parent envelopes, and converted live KEKs with both provider pins. Unsupported key material, missing wrapping versions or undetermined ancestry stop the scan.
 
 ### Dual-provider cold KEK archives
 
@@ -112,3 +112,17 @@ python3 examples/archive_wrapping_key.py restore "$TRUSTED_ARCHIVE_SHA256" "$NEW
 Retain the printed SHA-256 through a separate trusted channel. Use a private operator-controlled output directory. Restore creates a fresh owner-private file. Install it offline with the original service ownership and keep the source master, parent hierarchy, current revocation state and witnesses available for the normal service restart. Catalog each archive under the recovery application in `cold_key_archives` using its path and SHA-256. Include the source wrapping inventory for transitive ancestors. The catalog opens and checks every archived chunk and accounts for both recovery providers.
 
 This procedure adds dual control to registered cold copies. Existing online KEKs, original files, independent snapshots and alternate copies retain their previous protection. Only previously wrapped or destroyed KEK material is accepted. A verified archive is published atomically under a new name. The operation does not erase or replace originals.
+
+### Live custody of a project KEK
+
+The opt-in Linux x86-64 `hqc-records` API can require two pinned providers each time the keystore unwraps a project KEK. The on-disk object contains the two version identifiers and authenticated encrypted material. Its payload protects the original Citadel domain-wrapped envelope. The authenticated context binds the suite, domain, KEK ID and version, domain wrapping key and version, and both provider versions. Public key operations have different availability requirements from private unwraps.
+
+Prepare an operator-owned absolute manifest in the same JSON array format as `CITADEL_KEM_BINDINGS`, using the **project KEK ID** as `key_id`, its domain parent as `domain`, and both provider endpoints. Set `CITADEL_KEK_BINDINGS` to this file. The two manifests serve distinct purposes. Retain the KEK manifest independently of the source store. Take a trusted offline snapshot, fence every writer, stop the source API, and run the following with the service identity and its ordinary store, master and revocation configuration:
+
+```sh
+citadel-api --migrate-live-keks
+```
+
+Conversion pauses on an error. Each KEK is replaced as a unit after verifying every surviving historical version. Rerun the same command after fixing the cause. Restart the API with the same live KEK policy. Test reads of old and new records and verify the expected denial with either provider disabled on a disposable copy. A missing binding cannot open an already converted parent. Keep the independently retained binding enabled when restoring older stores so legacy material under that ID is refused. Restoring both old data and old policy would revert the protection.
+
+In the retirement catalog, pin the live manifest as `live_kek_bindings` alongside the record bindings. Regenerate all wrapping inventories. Each protected KEK version references both authorities. Include alternate stores and pre-conversion archives in the external retention registry. This profile currently supports project KEKs directly below domains. Root and domain master-key custody and changing the provider pair of an already converted KEK need separate procedures. Keep the current providers and tested backup material until all dependencies have been accounted for.

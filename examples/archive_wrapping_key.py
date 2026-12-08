@@ -12,6 +12,7 @@ import tempfile
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
 
+from export_wrapping_inventory import live_pins
 from migrate_records_sqlite import DUAL_FORMAT, NoRedirect
 
 CHUNK = 96 * 1024
@@ -26,7 +27,8 @@ def metadata_id(raw):
     ):
         raise ValueError("expected a Citadel KEK file")
     if not all(
-        v["secret_key_hex"].startswith(("ckw:", "enc:"))
+        live_pins(v["secret_key_hex"])
+        or v["secret_key_hex"].startswith(("ckw:", "enc:"))
         or v["secret_key_hex"] == "DESTROYED"
         for v in row["versions"]
     ):

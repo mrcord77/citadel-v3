@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from archive_wrapping_key import recover
+from export_wrapping_inventory import live_pins
 from retire_tenant_provider import HQC, XWING, api_verifier, scan
 
 
@@ -52,11 +53,12 @@ def ancestry(keys):
     return chains
 
 
-def wrapping_dependencies(rows, target, scope_name):
+def wrapping_dependencies(rows, target, scope_name, version):
     if not isinstance(rows, list) or not rows:
         raise ValueError("empty or malformed wrapping inventory: " + scope_name)
     parents = {}
     destroyed = set()
+    references = []
     for row in rows:
         node = (row["id"], row["version"])
         if (
@@ -66,7 +68,16 @@ def wrapping_dependencies(rows, target, scope_name):
             or node in parents
         ):
             raise ValueError("invalid wrapping node in " + scope_name)
-        if row["mode"] == "parent":
+        if row["mode"] == "dual-parent":
+            if not re.fullmatch(XWING, row["xwing_version"]) or not re.fullmatch(
+                HQC, row["hqc_version"]
+            ):
+                raise ValueError("invalid live KEK provider pins")
+            if version in (row["xwing_version"], row["hqc_version"]):
+                references.append(
+                    dict(key_store=scope_name, live_kek=node, provider_version=version)
+                )
+        if row["mode"] in ("parent", "dual-parent"):
             parent = (row["wrapping_key_id"], row["wrapping_key_version"])
             if (
                 not re.fullmatch("[0-9a-f]{32}", parent[0])
@@ -81,7 +92,6 @@ def wrapping_dependencies(rows, target, scope_name):
         if row["mode"] == "destroyed":
             destroyed.add(node)
         parents[node] = parent
-    references = []
     for node in parents:
         chain = [node]
         parent = parents[node]
@@ -131,7 +141,7 @@ def inspect(catalog, target, version, verify, disable=None):
                 raise ValueError("missing wrapping inventory")
             for i, snapshot in enumerate(snapshots):
                 nodes, deps = wrapping_dependencies(
-                    checked_json(root, snapshot), target, snapshot["path"]
+                    checked_json(root, snapshot), target, snapshot["path"], version
                 )
                 if i == 0:
                     versions = nodes
@@ -143,6 +153,8 @@ def inspect(catalog, target, version, verify, disable=None):
             bindings = checked_json(root, app["bindings"])
             if not isinstance(bindings, list):
                 raise ValueError("invalid binding manifest")
+            if "live_kek_bindings" in app:
+                bindings = bindings + checked_json(root, app["live_kek_bindings"])
             for row in bindings:
                 kid = row["key_id"]
                 if kid not in chains or row["domain"] not in chains[kid]:
@@ -186,7 +198,9 @@ def inspect(catalog, target, version, verify, disable=None):
 
                 restored = json.loads(recover(archive, read_chunk))
                 if target in (restored["id"], restored["parent_id"]) or any(
-                    v.get("wrapping_key_id") == target for v in restored["versions"]
+                    v.get("wrapping_key_id") == target
+                    or version in (live_pins(v["secret_key_hex"]) or ())
+                    for v in restored["versions"]
                 ):
                     references.append(
                         dict(

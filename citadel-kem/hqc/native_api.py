@@ -25,7 +25,7 @@ from replica_revocation import request, server
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples"))
 from migrate_records_sqlite import migrate as batch
 from retire_tenant_provider import retire
-from provider_inventory import inspect as inspect_inventory
+from provider_inventory import inspect as inspect_inventory, wrapping_dependencies
 from export_wrapping_inventory import export
 from archive_wrapping_key import (
     protect as protect_backup,
@@ -174,6 +174,7 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
             dict(plaintext="from the cold KEK backup", aad="a", context="restore"),
             source_token,
         )
+        post(f"/api/keys/{archived_kek}/rotate", {})
     key_file = source_data / "keys" / (archived_kek + ".json")
     backup_bytes = key_file.read_bytes()
     fields = dict(aad="tenant field", context="billing")
@@ -667,7 +668,131 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
                 }
             post(f"/api/keys/{source}/revoke", {"reason": "migration trial complete"})
             post(migrate, dict(fields, blob=old_v1, destination_key_id=dual), both, 400)
-            endpoints[disabled][2](disabled=True)
+            # Convert the fenced source KEK, preserving its original domain envelope.
+            live_manifest = base / "live-parent.json"
+            live_manifest.write_text(
+                json.dumps([dict(row, key_id=archived_kek, domain=separate_domain)])
+            )
+            live_env = dict(source_env, CITADEL_KEK_BINDINGS=str(live_manifest))
+
+            def source_read(source_port, blob=sample):
+                return request(
+                    source_port,
+                    "POST",
+                    "/api/v1/records/cold/decrypt",
+                    source_token,
+                    dict(blob=blob, aad="a", context="restore"),
+                )
+
+            expected = (200, {"plaintext": "from the cold KEK backup"})
+            with server(wrapper, source_data, live_env) as source_port:
+                assert source_read(source_port)[0] == 400
+
+            def convert_parent():
+                subprocess.run(
+                    [
+                        "/usr/bin/setpriv",
+                        f"--reuid={check.APPLICATION}",
+                        f"--regid={check.APPLICATION}",
+                        "--clear-groups",
+                        api,
+                        "--migrate-live-keks",
+                    ],
+                    env=dict(live_env, CITADEL_DATA_DIR=str(source_data)),
+                    check=True,
+                    timeout=30,
+                )
+
+            corrupt = json.loads(backup_bytes)
+            assert len(corrupt["versions"]) == 2
+            corrupt["versions"][1]["secret_key_hex"] = "ckw:00"
+            key_file.write_text(json.dumps(corrupt))
+            before = key_file.read_bytes()
+            try:
+                convert_parent()
+            except subprocess.CalledProcessError:
+                assert key_file.read_bytes() == before
+            else:
+                raise AssertionError("damaged second KEK version committed")
+            key_file.write_bytes(backup_bytes)
+            convert_parent()
+            converted = key_file.read_bytes()
+            assert isinstance(
+                json.loads(converted)["versions"][0]["secret_key_hex"], dict
+            )
+            convert_parent()
+            assert key_file.read_bytes() == converted
+            live_rows = export(key_file.parent)
+            for endpoint in (x, h):
+                _, refs = wrapping_dependencies(
+                    live_rows, archived_dek, "source-keys", endpoint[1]
+                )
+                assert any(ref.get("live_kek") == (archived_kek, 1) for ref in refs)
+            sealed_archive = protect_backup(converted, dual, backup_call)
+            assert recover_backup(sealed_archive, backup_call) == converted
+            damaged = json.loads(converted)
+            sealed = damaged["versions"][0]["secret_key_hex"]
+            sealed["payload_hex"] = (
+                "00" if sealed["payload_hex"][:2] != "00" else "01"
+            ) + sealed["payload_hex"][2:]
+            key_file.write_text(json.dumps(damaged))
+            with server(wrapper, source_data, live_env) as source_port:
+                assert source_read(source_port)[0] == 400
+            key_file.write_bytes(converted)
+            with server(wrapper, source_data, source_env) as source_port:
+                assert source_read(source_port)[0] == 400
+                assert (
+                    request(
+                        source_port,
+                        "POST",
+                        f"/api/keys/{archived_kek}/rotate",
+                        admin,
+                        {},
+                    )[0]
+                    != 200
+                )
+            assert key_file.read_bytes() == converted
+            with server(wrapper, source_data, live_env) as source_port:
+                assert source_read(source_port) == expected
+                for kid in [archived_kek, archived_dek]:
+                    assert (
+                        request(
+                            source_port, "POST", f"/api/keys/{kid}/rotate", admin, {}
+                        )[0]
+                        == 200
+                    )
+                code, second = request(
+                    source_port,
+                    "POST",
+                    f"/api/v1/keys/{archived_dek}/records/cold/encrypt",
+                    source_token,
+                    dict(
+                        plaintext=expected[1]["plaintext"], aad="a", context="restore"
+                    ),
+                )
+                assert code == 200 and second["key_version"] != sample["key_version"]
+            assert all(
+                isinstance(v["secret_key_hex"], dict)
+                for v in json.loads(key_file.read_bytes())["versions"]
+            )
+            with server(wrapper, source_data, live_env) as source_port:
+                assert (
+                    source_read(source_port) == expected
+                    and source_read(source_port, second) == expected
+                )
+                endpoints[disabled][2](disabled=True)
+                assert (
+                    source_read(source_port)[0] == 400
+                    and source_read(source_port, second)[0] == 400
+                )
+            with server(wrapper, source_data, live_env) as source_port:
+                assert (
+                    source_read(source_port)[0] == 400
+                    and source_read(source_port, second)[0] == 400
+                )
+            print(
+                f"PASS live KEK migration and retry, old and rotated records recovered after restart; provider {disabled} disabled, both records denied warm and after restart"
+            )
             try:
                 recover_backup(key_archive, backup_call)
             except AssertionError as error:

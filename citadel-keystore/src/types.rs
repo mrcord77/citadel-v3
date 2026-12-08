@@ -248,6 +248,8 @@ pub enum SecretKeyMaterial {
     /// Format: `"ckw:" + hex(full_citadel_ciphertext)`.
     /// Unwrap requires online parent key access and recursive decryption.
     CitadelWrapped(String),
+    /// Dual-provider sealed ciphertext of the original parent envelope.
+    LiveKek(LiveKekEnvelope),
     /// Plain hex-encoded secret key bytes.
     /// **Development and test use only.**
     Plaintext(String),
@@ -255,9 +257,19 @@ pub enum SecretKeyMaterial {
     Destroyed,
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveKekEnvelope {
+    pub xwing_version: String,
+    pub hqc_version: String,
+    pub packet_hex: String,
+    pub payload_hex: String,
+}
+
 impl fmt::Debug for SecretKeyMaterial {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::LiveKek(_) => f.write_str("LiveKek([REDACTED])"),
             Self::Encrypted(_) => f.write_str("Encrypted([REDACTED])"),
             Self::CitadelWrapped(_) => f.write_str("CitadelWrapped([REDACTED])"),
             Self::Plaintext(_) => f.write_str("Plaintext([REDACTED])"),
@@ -271,7 +283,7 @@ impl Drop for SecretKeyMaterial {
         use zeroize::Zeroize;
         match self {
             Self::Encrypted(s) | Self::CitadelWrapped(s) | Self::Plaintext(s) => s.zeroize(),
-            Self::Destroyed => {}
+            Self::LiveKek(_) | Self::Destroyed => {}
         }
     }
 }
@@ -283,7 +295,7 @@ impl SecretKeyMaterial {
     }
     /// Returns `true` if the material is wrapped by a Citadel parent key (V2 hierarchy).
     pub fn is_citadel_wrapped(&self) -> bool {
-        matches!(self, Self::CitadelWrapped(_))
+        matches!(self, Self::CitadelWrapped(_) | Self::LiveKek(_))
     }
     /// Returns `true` if the material is wrapped by any method (AES or Citadel).
     pub fn is_wrapped(&self) -> bool {
@@ -303,7 +315,7 @@ impl SecretKeyMaterial {
         use zeroize::Zeroize;
         match self {
             Self::Encrypted(s) | Self::CitadelWrapped(s) | Self::Plaintext(s) => s.zeroize(),
-            Self::Destroyed => {}
+            Self::LiveKek(_) | Self::Destroyed => {}
         }
         *self = Self::Destroyed;
     }
@@ -313,6 +325,7 @@ impl serde::Serialize for SecretKeyMaterial {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Encrypted(v) | Self::CitadelWrapped(v) | Self::Plaintext(v) => s.serialize_str(v),
+            Self::LiveKek(v) => v.serialize(s),
             Self::Destroyed => s.serialize_str("DESTROYED"),
         }
     }
@@ -320,7 +333,16 @@ impl serde::Serialize for SecretKeyMaterial {
 
 impl<'de> serde::Deserialize<'de> for SecretKeyMaterial {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(d)?;
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Legacy(String),
+            Live(LiveKekEnvelope),
+        }
+        let raw = match Stored::deserialize(d)? {
+            Stored::Legacy(raw) => raw,
+            Stored::Live(value) => return Ok(Self::LiveKek(value)),
+        };
         if raw == "DESTROYED" {
             Ok(Self::Destroyed)
         } else if raw.starts_with("enc:") {
@@ -473,7 +495,7 @@ impl KeyVersion {
                     ));
                 }
             }
-            SecretKeyMaterial::CitadelWrapped(_) => {
+            SecretKeyMaterial::CitadelWrapped(_) | SecretKeyMaterial::LiveKek(_) => {
                 if self.wrapping_key_id.is_none() {
                     return Err(format!(
                         "key version {} is CitadelWrapped but wrapping_key_id is missing",

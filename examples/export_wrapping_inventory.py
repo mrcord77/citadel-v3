@@ -6,6 +6,21 @@ from pathlib import Path
 import re
 
 
+def live_pins(material):
+    if not isinstance(material, dict):
+        return None
+    if (
+        set(material) != {"xwing_version", "hqc_version", "packet_hex", "payload_hex"}
+        or not re.fullmatch(r"xwing-[0-9a-f]{64}", material["xwing_version"])
+        or not re.fullmatch(r"hqc-1-v5\.1-[0-9a-f]{64}", material["hqc_version"])
+        or len(material["packet_hex"]) != 2 * (1120 + 4433 + 60)
+        or not re.fullmatch("[0-9a-f]+", material["packet_hex"])
+        or not re.fullmatch("(?:[0-9a-f]{2}){28,}", material["payload_hex"])
+    ):
+        raise ValueError("invalid live KEK envelope")
+    return material["xwing_version"], material["hqc_version"]
+
+
 def export(directory):
     if not directory.is_dir():
         raise ValueError("unavailable keystore directory")
@@ -20,7 +35,8 @@ def export(directory):
             material = kv["secret_key_hex"]
             parent = kv.get("wrapping_key_id")
             number = kv.get("wrapping_key_version")
-            if material.startswith("ckw:"):
+            pins = live_pins(material)
+            if pins or material.startswith("ckw:"):
                 mode = "parent"
             elif material == "DESTROYED":
                 mode = "destroyed"
@@ -31,6 +47,10 @@ def export(directory):
             row = dict(id=path.stem, version=kv["version"], mode=mode)
             if mode == "parent":
                 row.update(wrapping_key_id=parent, wrapping_key_version=number)
+            if pins:
+                row.update(
+                    mode="dual-parent", xwing_version=pins[0], hqc_version=pins[1]
+                )
             rows.append(row)
     if not rows:
         raise ValueError("no managed keys found")
