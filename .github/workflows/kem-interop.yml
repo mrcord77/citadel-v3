@@ -57,4 +57,6 @@ jobs:
           install -m 755 "$RUNNER_TEMP/hqc-build/citadel-kem" "$work/service"
           sudo env PATH="$PATH" python3 interop/check.py "$work/service" hqc/client.mjs --hqc
           sudo env PATH="$PATH" /usr/bin/python3 hqc/dual_custody.py "$work/service" interop/target/debug/citadel-kem-independent-client hqc/client.mjs
-          sudo env PATH="$PATH" /usr/bin/python3 hqc/migration_trial.py "$work/service" interop/target/debug/citadel-kem-independent-client hqc/client.mjs ../target/debug/citadel-api
+          cargo test --locked -p citadel-envelope --features experimental-hqc-records --lib hqc_record
+          cargo build --locked -p citadel-envelope --features experimental-hqc-records --example hqc-wrapping-interop
+          sudo env PATH="$PATH" /usr/bin/python3 hqc/migration_trial.py "$work/service" interop/target/debug/citadel-kem-independent-client hqc/client.mjs ../target/debug/citadel-api ../target/debug/examples/hqc-wrapping-interop

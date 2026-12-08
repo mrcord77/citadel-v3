@@ -97,6 +97,7 @@ serde_json = "1"
 
 [features]
 record-aead = []
+experimental-hqc-records = ["record-aead"]
 mlkem-native = ["dep:citadel-mlkem-native"]
 default = []
 # Deterministic mode for Known Answer Tests - NEVER use in production
@@ -190,3 +191,8 @@ required-features = ["timing-diagnostics"]
 [[example]]
 name = "decap_workload"
 required-features = ["kat"]
+
+[[example]]
+name = "hqc-wrapping-interop"
+path = "examples/hqc_wrapping_interop.rs"
+required-features = ["experimental-hqc-records"]

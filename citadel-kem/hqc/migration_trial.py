@@ -1,5 +1,5 @@
 """Exercise application-layer dual custody on real Citadel stored records in a disposable DB.
-Arguments: SERVICE XWING_CLIENT HQC_CLIENT API. This is a lab migration fixture.
+Arguments: SERVICE XWING_CLIENT HQC_CLIENT API NATIVE_WRAPPER. This is a lab migration fixture.
 """
 import contextlib
 import hashlib
@@ -70,10 +70,11 @@ def run(base, witness):
                     subprocess.run([client, name, work], check=True)
                     cts.append((work/"ciphertext").read_bytes())
                     sender.append((work/"sender-secret").read_bytes())
-            n, m, dek = secrets.token_bytes(12), secrets.token_bytes(12), secrets.token_bytes(32)
-            wrapped = AESGCM(combine(sender, cts, pks)).encrypt(n, dek, aad(rid))
+            m, dek = secrets.token_bytes(12), secrets.token_bytes(32)
+            wrapped = subprocess.check_output([sys.argv[5]], input=b"".join([*sender, *cts, *pks, dek, aad(rid)]))
+            assert len(wrapped) == 60
             payload = AESGCM(dek).encrypt(m, text.encode(), aad(rid))
-            return json.dumps([x.hex() for x in [*cts, n+wrapped, m+payload]])
+            return json.dumps([x.hex() for x in [*cts, wrapped, m+payload]])
         def recover(rid, blob, token):
             ct1, ct2, wrapped, payload = map(bytes.fromhex, json.loads(read(rid, blob, token)["plaintext"]))
             cts = [ct1, ct2]
@@ -103,6 +104,8 @@ def run(base, witness):
                 original = write(source, rid, "original revision" if rid=="b" else text, both)
                 db.execute("INSERT INTO records VALUES(?,0,?,?,?)", (rid,json.dumps(original),*fields.values()))
             db.commit()
+            with sqlite3.connect(base/"pre-migration.db") as historical:
+                db.backup(historical)
             assert migrate(db, dest, convert, limit=1) == (1,0)
         # Both application and service close between batches.
         with server(api, data, env) as port, sqlite3.connect(base/"records.db") as db:
@@ -116,6 +119,31 @@ def run(base, witness):
             assert migrate(db, dest, race, limit=1) == (0,1)
             assert migrate(db, dest, convert) == (2,0)
             assert migrate(db, dest, convert) == (0,0)
+            # A destination ID alone says nothing about the inner protection.
+            # Exercise a native-only row that the existing worker would skip.
+            saved = db.execute("SELECT blob FROM records WHERE id='a'").fetchone()[0]
+            unprotected = write(dest, "a", "native-only negative control", both)
+            with db:
+                db.execute("UPDATE records SET blob=?, revision=revision+1 WHERE id='a'", (json.dumps(unprotected),))
+            assert migrate(db, dest, convert) == (0,0)
+            try:
+                recover("a", unprotected, reader)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("accepted a destination row without a combined envelope")
+            with db:
+                db.execute("UPDATE records SET blob=?, revision=revision+1 WHERE id='a'", (saved,))
+            # Historical copies still require the former key. The live DB
+            # alone cannot authorize its retirement.
+            from retire_tenant_provider import scan
+            with sqlite3.connect(base/"pre-migration.db") as historical:
+                try:
+                    scan(historical, source, providers[0][3])
+                except ValueError as err:
+                    assert "record still depends" in str(err)
+                else:
+                    raise AssertionError("expected the old backup to block retirement")
             post(f"/api/keys/{dest}/rotate", {})
             retired = write(source, "retired", "denied after retirement", both)
             post(f"/api/keys/{source}/revoke", {"reason":"lab migration complete"})
@@ -130,7 +158,7 @@ def run(base, witness):
                 assert recover(rid, blob, reader) == final[rid]
                 read(rid, blob, other, 400)
                 read(rid+"wrong", blob, reader, 400)
-        print("PASS actual v1 API and SQLite application-layer trial: 3 exact restored records after rotation, 1 interrupted batch, 1 preserved concurrent edit, idempotent retry, wrong domain and record denied")
+        print("PASS actual v1 API and SQLite application-layer trial: 3 exact restored records after rotation, 1 interrupted batch, 1 preserved concurrent edit, idempotent retry, wrong domain and record denied; native-only destination rejected; pre-migration backup still depends on old key")
 
 
 if __name__ == "__main__":

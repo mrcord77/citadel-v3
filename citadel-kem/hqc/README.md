@@ -8,10 +8,11 @@ From `citadel-kem`:
 hqc/build.sh /tmp/hqc-build
 cargo build --locked --manifest-path interop/Cargo.toml
 cargo build --locked --manifest-path ../Cargo.toml -p citadel-api
+cargo build --locked --manifest-path ../Cargo.toml -p citadel-envelope --features experimental-hqc-records --example hqc-wrapping-interop
 npm --prefix hqc ci --ignore-scripts
 sudo env PATH="$PATH" python3 interop/check.py /tmp/hqc-build/citadel-kem hqc/client.mjs --hqc
 sudo env PATH="$PATH" python3 hqc/dual_custody.py /tmp/hqc-build/citadel-kem interop/target/debug/citadel-kem-independent-client hqc/client.mjs
-sudo env PATH="$PATH" python3 hqc/migration_trial.py /tmp/hqc-build/citadel-kem interop/target/debug/citadel-kem-independent-client hqc/client.mjs ../target/debug/citadel-api
+sudo env PATH="$PATH" python3 hqc/migration_trial.py /tmp/hqc-build/citadel-kem interop/target/debug/citadel-kem-independent-client hqc/client.mjs ../target/debug/citadel-api ../target/debug/examples/hqc-wrapping-interop
 ```
 
 Use a disposable Linux host with curl, setpriv, Python cryptography, Node 22 and a traversable path to the service binary. The root fixtures create synthetic credentials, make test requests as separate numeric UIDs, and write ephemeral sender secrets under temporary private directories. For the offline VM trial, set the documented initrd, kernel and BusyBox variables, select `CITADEL_KEM_VM_CASE=hqc` and set `HQC_NODE` to the Linux Node binary. Supply the installed JS client as the second vm.sh argument. The network-free guest runs the independent client against the socket service.
@@ -22,7 +23,7 @@ The native service derives the public key from the 32-byte private seed using th
 
 The application-layer trial follows the two-KEM construction in NIST SP 800-227, sections 4.6.1 and 4.6.3, equation 15. In the experimental profile, SHA3-256 takes the two shared secrets, both ciphertexts, both full public keys and a final fixed suite label, in that order, X-Wing first. All fields have fixed lengths for this exact profile. The two provider processes use different UIDs, seeds, version IDs and authorities. Each guarded authority has a witness on a different filesystem from the primary. This test profile has no assigned production suite ID. The NIST construction provides a basis for review. Its approval conditions and the security of this particular composition require separate assessment. [NIST SP 800-227](https://doi.org/10.6028/NIST.SP.800-227).
 
-The combined secret wraps a random data key using AES-256-GCM. The data key encrypts the record under a separate nonce. The migration fixture binds domain, destination key, record ID, AAD, context and both trusted provider versions to both AEAD operations. The outer envelope goes through Citadel's existing scoped v1 stored-record API. The test uses the existing SQLite compare-and-swap worker and verifies exact destination plaintext before replacement. The plaintext is visible to the authorized migration process. Production tenant clients cannot currently request this profile through Citadel's native record API.
+The opt-in Rust envelope library implements the combined key derivation and authenticated data-key wrap/unwrap. Its deterministic regression fixture comes from an independent Python SHA3 and AES-GCM calculation. During migration the Rust adapter wraps each new data key; Python independently derives the key from the two provider responses and opens that same wrapper. The combined secret wraps a random data key using AES-256-GCM. The data key encrypts the record under a separate nonce. The migration fixture binds domain, destination key, record ID, AAD, context and both trusted provider versions to both AEAD operations. The outer envelope goes through Citadel's existing scoped v1 stored-record API. The test uses the existing SQLite compare-and-swap worker and verifies exact destination plaintext before replacement. The plaintext is visible to the authorized migration process. Production tenant clients cannot currently request this profile through Citadel's native record API.
 
 ## Custody and release boundaries
 
