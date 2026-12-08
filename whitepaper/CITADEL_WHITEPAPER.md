@@ -3,6 +3,8 @@
 **Author:** Andre Cordero  
 **Status:** Draft, 2026-08-05. Beta-stage. Validated through the known-answer tests, adversarial suite, and machine-checked combiner proofs described in Section 6; not third-party audited or CMVP-validated as a deployment.
 
+For current implementation and deployment guidance, use the [December 2026 edition](../docs/releases/2026-12-08.md). This paper records the August design.
+
 ## Abstract
 
 Citadel is a key-management and envelope-encryption system that combines a classical

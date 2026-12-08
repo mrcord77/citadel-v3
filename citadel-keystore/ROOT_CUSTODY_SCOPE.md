@@ -1,6 +1,6 @@
 # Root and domain custody scope
 
-This document describes the implemented custody boundary and the recovery checks run on 2026-12-08. It applies to the Linux local pilot and experimental dual-provider branch.
+This document describes the implemented custody boundary and the recovery checks run on 2026-12-08. It applies to the Linux local pilot and experimental dual-provider profile.
 
 ## Key hierarchy and custody
 

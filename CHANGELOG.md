@@ -5,13 +5,17 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- The [December 8 documentation edition](docs/releases/2026-12-08.md) replaces the earlier deployment, integration and migration instructions. It covers provider health, cold recovery, fresh release grants and separate deployment profiles.
+- The operator probe checks ownership and permissions on its manifest. The cold rehearsal verifies which executable each guest actually runs. The persistence test checks that it started the service answering its requests.
+- The FIPS-feature health response reports module identity and operating mode and distinguishes those observations from deployment validation.
+
 ### Fixed
 
 - The Windows validation script now waits on its Cargo process directly, drains both output streams concurrently and checks the exit code before parsing generated credentials.
 
 ### Added
 
-- The experimental HQC branch adds staged live project-key conversion, request-bound release receipts and a provider-link certificate rollover rehearsal. Linux root-key creation now synchronizes the containing directory. [Upgrade register](citadel-kem/UPGRADE_STATUS.md)
+- The optional experimental HQC profile adds staged live project-key conversion, request-bound release receipts and a provider-link certificate rollover rehearsal. Linux root-key creation now synchronizes the containing directory. [Upgrade register](citadel-kem/UPGRADE_STATUS.md)
 
 - Added experimental Linux v2 tenant records with X-Wing key wrapping, domain-scoped reads and writes, and operator-pinned provider versions. [Integration guide](citadel-kem/TENANT_RECORDS.md)
 - Added an opt-in Linux KEM service for X-Wing, ML-KEM-768 and ML-KEM-1024. A local workload can fetch a versioned public key and request decapsulation. An operator can disable that version. [Implementation and tests in PR #27](https://github.com/mrcord77/citadel-v3/pull/27)
