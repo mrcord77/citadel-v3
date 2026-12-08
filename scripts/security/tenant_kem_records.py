@@ -125,6 +125,7 @@ def run(api, kem, root, witness=None):
         CITADEL_ENV="production",
         CITADEL_REPLAY_STORE="file",
         CITADEL_RATE_LIMIT_BURST="2000",
+        CITADEL_RATE_LIMIT_RPS=os.getenv("CITADEL_QUAL_RATE_RPS", "20"),
         CITADEL_API_KEY_HASH=hmac.new(
             master, admin.encode(), hashlib.sha256
         ).hexdigest(),

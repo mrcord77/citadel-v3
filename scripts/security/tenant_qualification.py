@@ -181,7 +181,10 @@ def measure(port, body, record, token, expected):
         code, res = request(
             port, "POST", f"/api/v2/records/{record}/decrypt", token, body
         )
-        assert code == 200 and res == {"plaintext": expected}
+        if code != 200:
+            raise RuntimeError(f"capacity read returned HTTP {code}")
+        if res != {"plaintext": expected}:
+            raise ValueError("capacity read returned unexpected plaintext")
         return (time.monotonic() - start) * 1000
 
     duration = float(os.environ.get("CITADEL_QUAL_SECONDS", "0"))
