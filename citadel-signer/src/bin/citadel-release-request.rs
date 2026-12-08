@@ -9,8 +9,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         time::{SystemTime, UNIX_EPOCH},
     };
     use zeroize::Zeroizing;
-    fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, Box<dyn std::error::Error>> {
-        let raw = fs::read(path)?;
+    fn read<T: serde::de::DeserializeOwned>(
+        input: impl Read,
+    ) -> Result<T, Box<dyn std::error::Error>> {
+        let mut raw = Vec::new();
+        input.take(65537).read_to_end(&mut raw)?;
         if raw.len() > 65536 {
             return Err("oversize public request data".into());
         }
@@ -19,11 +22,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["sign", seed, approved] => {
-            let approved: Request = read(approved)?;
-            let mut proposal = Vec::new();
-            std::io::stdin().take(65537).read_to_end(&mut proposal)?;
-            if proposal.len() > 65536 { return Err("oversize proposal".into()); }
-            let proposal: Request = serde_json::from_slice(&proposal)?;
+            let approved: Request = read(fs::File::open(approved)?)?;
+            let proposal: Request = read(std::io::stdin().lock())?;
             let mut file = fs::File::open(seed)?;
             let meta = file.metadata()?;
             if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 || meta.len() != 32 {
@@ -38,10 +38,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Pins { public_keys: [String; 2] }
-            let request: Request = read(approved)?;
-            let pins: Pins = read(pins)?;
+            let request: Request = read(fs::File::open(approved)?)?;
+            let pins: Pins = read(fs::File::open(pins)?)?;
             let keys = [hex::decode(&pins.public_keys[0])?, hex::decode(&pins.public_keys[1])?];
-            let receipts: [Receipt; 2] = [read(first)?, read(second)?];
+            let receipts: [Receipt; 2] = [read(fs::File::open(first)?)?, read(fs::File::open(second)?)?];
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs().try_into()?;
             release_request::verify(&request, &receipts, &keys, now)?;
             let leases: Vec<_> = request.targets.iter().enumerate().map(|(i,t)| serde_json::json!({

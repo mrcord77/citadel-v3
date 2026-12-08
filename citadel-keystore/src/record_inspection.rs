@@ -172,7 +172,7 @@ pub fn load_snapshot(directory: &Path) -> Result<Arc<InMemoryBackend>, Box<dyn s
             if !fs::symlink_metadata(Path::new(&checkpoint).join("authority.lock"))?.is_file() {
                 return Err("expected an existing authority lock".into());
             }
-            let authority = citadel_keystore::revocations::Revocations::configured()?
+            let authority = crate::revocations::Revocations::configured()?
                 .ok_or("history-bound snapshot requires current retained authority")?;
             let history = authority.snapshot()?;
             if history.deployment() != deployment {
