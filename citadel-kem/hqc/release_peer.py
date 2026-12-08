@@ -1,0 +1,88 @@
+"""Serial controller for disposable, network-disabled provider VM tests only."""
+
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import tty
+
+from release_lease import update
+from dual_custody import provider, check
+
+
+def main():
+    tty.setraw(0)
+    store = Path("/tmp/providers")
+    store.mkdir(mode=0o755)
+    root = Path("/dev/shm")
+    with ExitStack() as stack:
+        eps = {}
+        for name, algo, uid in (("x", "xwing", 49051), ("h", "hqc-1-v5.1", 49054)):
+            eps[name] = stack.enter_context(
+                provider(
+                    store / name, root / name, algo, uid, "/bin/service", release=True
+                )
+            )
+        print(
+            "READY " + Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            flush=True,
+        )
+        for line in sys.stdin:
+            try:
+                op, name, *args = json.loads(line)
+                sock, version, restore = eps[name]
+                if op == "version":
+                    result = version
+                elif op == "clock":
+                    result = time.time()
+                elif op == "identity":
+                    result = (root / name / "witness-id").read_text()
+                elif op == "restore":
+                    restore(*args)
+                    result = True
+                elif op == "publish":
+                    kind, digest, value = args
+                    folder = root / name / version
+                    if kind == "pins":
+                        path = folder / "release-keys.json"
+                    else:
+                        assert kind == "lease" and re.fullmatch("[0-9a-f]{64}", digest)
+                        update(root / name, version, digest, value)
+                    if kind == "pins":
+                        temp = path.with_suffix(".new")
+                        temp.write_text(json.dumps(value))
+                        temp.replace(path)
+                    result = True
+                elif op == "use":
+                    api, body = args
+                    assert api in ("public-key", "decapsulate")
+                    cmd = check.as_uid(
+                        check.APPLICATION,
+                        "curl",
+                        "-sS",
+                        "--max-time",
+                        "4",
+                        "--unix-socket",
+                        str(sock),
+                        "-w",
+                        "%{http_code}",
+                    )
+                    if api == "decapsulate":
+                        cmd += ["--data-binary", "@-"]
+                    raw = subprocess.check_output(
+                        cmd + [f"http://localhost/v1/kem/{version}/{api}"],
+                        input=bytes.fromhex(body),
+                    )
+                    result = [int(raw[-3:]), raw[:-3].hex()]
+                else:
+                    raise ValueError("unsupported fixture command")
+                print("RESULT " + json.dumps(result), flush=True)
+            except Exception as e:
+                print("ERROR " + str(e), flush=True)
+
+
+if __name__ == "__main__":
+    main()

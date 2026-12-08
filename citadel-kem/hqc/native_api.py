@@ -176,7 +176,7 @@ def verify_approval(api, wrapper, store, key_file, policy, read, expected, exter
     print("PASS two-custodian activation: missing enrollment, zero/one approval, service self-approval, action reuse and unilateral binding removal denied; dual-approved migration wrapped every KEK version and returned exact tenant plaintext after restart")
 
 
-def run(base, witnesses, disabled, api_binary, service_binary, measurement=None, external=None):
+def run(base, witnesses, disabled, api_binary, service_binary, measurement=None, external=None, release_trial=None):
     base.chmod(0o711)
     witnesses.chmod(0o711)
     api = shutil.copy(api_binary, base / "api")
@@ -280,11 +280,8 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None,
             ("previous-hqc", "hqc-1-v5.1", 49056),
             ("previous-xwing", "xwing", 49057),
         ]:
-            endpoints.append(
-                stack.enter_context(
-                    provider(base / name, witnesses / name, algo, uid, service)
-                )
-            )
+            factory = release_trial.provider if release_trial is not None and name in ("x", "h") else provider
+            endpoints.append(stack.enter_context(factory(base / name, witnesses / name, algo, uid, service)))
         x, h, old, previous_hqc, previous_x = endpoints
         row = dict(
             domain=domain,
@@ -306,6 +303,10 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None,
         configured = dict(env, CITADEL_KEM_BINDINGS=str(manifest))
         with contextlib.ExitStack() as primary:
             port = primary.enter_context(server(wrapper, data, configured))
+            if release_trial is not None:
+                release_trial(base, witnesses, service, (x,h), port, v2, body,
+                              writer, read, fields, reader, outsider, message, data, configured, wrapper, primary)
+                return
             if measurement is not None:
 
                 def write(kid, text):

@@ -28,16 +28,17 @@ def combine(secrets_, cts, pks):
 
 
 @contextlib.contextmanager
-def provider(base, witness, algorithm, uid, service):
+def provider(base, witness, algorithm, uid, service, release=False):
+    profile = "release" if release else "guarded"
     base.mkdir(mode=0o755)
     authority, seed = base / "authority", base / "seed"
     authority.mkdir(mode=0o755)
     witness.mkdir(mode=0o755)
     subprocess.run([service, "init-witness", witness], check=True)
     with os.fdopen(os.open(seed, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o400), "wb") as f:
-        subprocess.run([service, "generate-guarded", algorithm, witness], stdout=f, check=True)
+        subprocess.run([service, f"generate-{profile}", algorithm, witness], stdout=f, check=True)
     os.chown(seed, uid, uid)
-    version = subprocess.check_output([service, "enroll-guarded", algorithm, seed, authority, witness], text=True).strip()
+    version = subprocess.check_output([service, f"enroll-{profile}", algorithm, seed, authority, witness], text=True).strip()
     shutil.copytree(authority, base / "saved-authority")
     shutil.copy2(seed, base / "saved-seed")
     sock = base / "socket"
@@ -45,7 +46,7 @@ def provider(base, witness, algorithm, uid, service):
         listener.bind(str(sock))
         sock.chmod(0o666)
         listener.listen()
-        cmd = check.as_uid(uid, service, "serve-guarded", algorithm, seed, authority, str(check.APPLICATION), witness)
+        cmd = check.as_uid(uid, service, f"serve-{profile}", algorithm, seed, authority, str(check.APPLICATION), witness)
         bootstrap = "import os,sys;os.dup2(int(sys.argv[1]),3,inheritable=True);os.set_inheritable(3,True);os.execvp(sys.argv[2],sys.argv[2:])"
         def start():
             return subprocess.Popen([sys.executable, "-c", bootstrap, str(listener.fileno()), *cmd], pass_fds=(listener.fileno(),))

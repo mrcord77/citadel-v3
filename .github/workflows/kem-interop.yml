@@ -68,3 +68,4 @@ jobs:
           sudo /usr/bin/python3 hqc/native_api.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem"
           cargo build --locked -p citadel-signer --bin citadel-custodian
           sudo /usr/bin/python3 hqc/external_approval.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian
+          sudo /usr/bin/python3 hqc/release_trial.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian

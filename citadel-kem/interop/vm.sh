@@ -20,6 +20,12 @@ cp "$server" "$g/bin/service"
 cp "$client" "$g/bin/client"
 case "${CITADEL_KEM_VM_CASE:-interop}" in
   interop) cp "$testfile" "$g/check.py" ;;
+  release-peer)
+    mkdir -p "$g/citadel-kem/"{hqc,interop}
+    cp "$(dirname "$testfile")/../hqc/"{release_peer,release_lease,dual_custody}.py "$g/citadel-kem/hqc/"
+    cp "$testfile" "$g/citadel-kem/interop/"
+    touch "$g/release-peer"
+    ;;
   hqc-api)
     root=$(realpath "$(dirname "$0")/../..")
     mkdir -p "$g/citadel-kem/"{hqc,interop} "$g/scripts/security" "$g/examples"
@@ -78,6 +84,10 @@ if [ -e /power-phase ]; then
   mkdir /store /witness
   mount -t ext4 /dev/vda /store && mount -t ext4 /dev/vdb /witness || exit 1
   /usr/bin/python3 /check.py /bin/service /bin/client "$(cat /power-phase)"
+elif [ -e /release-peer ]; then
+  mkdir -p /dev/shm
+  mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+  /usr/bin/python3 /citadel-kem/hqc/release_peer.py
 elif [ -e /hqc-api-test ]; then
   ip link set lo up
   mkdir -p /dev/shm
@@ -103,6 +113,10 @@ INIT
 chmod 755 "$g/init"
 (cd "$g"; find . | "$BUSYBOX" cpio -o -H newc 2>/dev/null | gzip -1) > "$t/overlay"
 cat "$BASE_INITRD" "$t/overlay" > "$t/initrd"
+if [[ ${CITADEL_KEM_VM_CASE:-} == release-peer ]]; then
+  cp "$t/initrd" "${CITADEL_RELEASE_IMAGE:?provide disposable image path}"
+  exit 0
+fi
 timeout 240 "${QEMU:-qemu-system-x86_64}" -machine pc,accel=tcg -cpu max -smp 2 -m 768M \
  "${@:3}" -nodefaults -nic none -display none -serial stdio -monitor none -no-reboot \
  -kernel "$KERNEL" -initrd "$t/initrd" -append 'console=ttyS0 rdinit=/init panic=1 quiet' | tee "$t/serial"

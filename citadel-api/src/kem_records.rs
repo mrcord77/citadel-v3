@@ -261,12 +261,34 @@ impl Binding {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
+    #[serde(skip)]
+    release_hashes: Option<(String, Option<String>)>,
     format: String,
     provider_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hqc_version: Option<String>,
     protected_key: EncryptedBlob,
     payload_hex: String,
+}
+
+impl Record {
+    fn write_response(self) -> Response {
+        let hashes = self.release_hashes.clone();
+        let mut response = Json(self).into_response();
+        if let Some((x, h)) = hashes {
+            response.headers_mut().insert(
+                "citadel-xwing-ciphertext-sha256",
+                x.parse().expect("hex header"),
+            );
+            if let Some(h) = h {
+                response.headers_mut().insert(
+                    "citadel-hqc-ciphertext-sha256",
+                    h.parse().expect("hex header"),
+                );
+            }
+        }
+        response
+    }
 }
 
 #[derive(Deserialize)]
@@ -341,7 +363,7 @@ pub(super) async fn encrypt(
         result.as_ref().err().copied().unwrap_or(StatusCode::OK),
     );
     match result {
-        Ok(blob) => Json(blob).into_response(),
+        Ok(blob) => blob.write_response(),
         Err(e) => failure(e),
     }
 }
@@ -409,7 +431,13 @@ async fn write(
         )
         .await
         .map_err(|_| INVALID)?;
+    let xwing = hex::encode(Sha256::digest(&packet[..CT]));
+    let hqc = b
+        .hqc
+        .as_ref()
+        .map(|_| hex::encode(Sha256::digest(&packet[CT..CT + 4433])));
     Ok(Record {
+        release_hashes: Some((xwing, hqc)),
         format: b.format().into(),
         hqc_version: b.hqc.as_ref().map(|h| h.version.clone()),
         provider_version: b.version.clone(),
@@ -562,7 +590,7 @@ pub(super) async fn migrate(
     state.timing_dummy.burn();
     tokio::time::sleep_until(deadline).await;
     match result {
-        Ok(blob) => Json(blob).into_response(),
+        Ok(blob) => blob.write_response(),
         Err(status) => failure(status),
     }
 }
