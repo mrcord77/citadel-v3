@@ -23,16 +23,33 @@ APP = 49052
 
 
 @contextlib.contextmanager
-def provider(binary, root, uid):
+def provider(binary, root, uid, witness=None):
     root.mkdir(mode=0o755)
     seed = root / "seed"
     with os.fdopen(
         os.open(seed, os.O_EXCL | os.O_CREAT | os.O_WRONLY, 0o400), "wb"
     ) as out:
-        subprocess.run([binary, "generate", "xwing"], stdout=out, check=True)
+        subprocess.run(
+            [
+                binary,
+                "generate-guarded" if witness else "generate",
+                "xwing",
+                *([witness] if witness else []),
+            ],
+            stdout=out,
+            check=True,
+        )
     os.chown(seed, uid, uid)
     version = subprocess.check_output(
-        [binary, "enroll", "xwing", seed, root], text=True
+        [
+            binary,
+            "enroll-guarded" if witness else "enroll",
+            "xwing",
+            seed,
+            root,
+            *([witness] if witness else []),
+        ],
+        text=True,
     ).strip()
     assert (
         subprocess.run(
@@ -40,6 +57,13 @@ def provider(binary, root, uid):
         ).returncode
         != 0
     )
+    with serve_provider(binary, root, uid, witness) as sock:
+        yield dict(version=version, socket=sock)
+
+
+@contextlib.contextmanager
+def serve_provider(binary, root, uid, witness=None):
+    seed = root / "seed"
     path = root / "socket"
     with socket.socket(socket.AF_UNIX) as sock:
         sock.bind(str(path))
@@ -57,11 +81,12 @@ def provider(binary, root, uid):
                 launch,
                 str(sock.fileno()),
                 binary,
-                "serve",
+                "serve-guarded" if witness else "serve",
                 "xwing",
                 seed,
                 root,
                 str(APP),
+                *([witness] if witness else []),
             ],
             pass_fds=(sock.fileno(),),
             user=uid,
@@ -69,20 +94,24 @@ def provider(binary, root, uid):
             extra_groups=[],
         ) as child:
             try:
-                yield dict(version=version, socket=str(path))
+                yield str(path)
             finally:
                 child.terminate()
+    path.unlink()
 
 
-def run(api, kem, root):
+def run(api, kem, root, witness=None):
     assert os.geteuid() == 0, "use disposable Linux with permission to switch UIDs"
     root.chmod(0o711)
     # Copy into a traversable directory independently of the caller's home/target permissions.
     api = shutil.copy(api, root / "api")
     kem = shutil.copy(kem, root / "kem")
     wrapper = root / "start-api"
+    audit = root / "operator-audit.jsonl"
+    # The operator opens the append destination before dropping the API process privileges.
+    redirect = " >>" + shlex.quote(str(audit)) if witness else ""
     wrapper.write_text(
-        f"#!/bin/sh\nexec /usr/bin/setpriv --reuid={APP} --regid={APP} --clear-groups {shlex.quote(str(api))}\n"
+        f"#!/bin/sh\nexec /usr/bin/setpriv --reuid={APP} --regid={APP} --clear-groups {shlex.quote(str(api))}{redirect}\n"
     )
     wrapper.chmod(0o755)
     data = root / "data"
@@ -91,6 +120,7 @@ def run(api, kem, root):
     master, admin = secrets.token_bytes(32), secrets.token_hex(24)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
     env.update(
+        CITADEL_LOG_FORMAT="json",
         CITADEL_MASTER_KEY=master.hex(),
         CITADEL_ENV="production",
         CITADEL_REPLAY_STORE="file",
@@ -147,9 +177,19 @@ def run(api, kem, root):
                 )
             originals.append(post(write(kid, 1), record, writers[-1]))
         post(write(keys[0]), record, writers[0], 404)
+        if witness:
+            destination = key("DataEncrypting", key("KeyEncrypting", domains[0]))
 
-    with provider(kem, root / "A", 49051) as a, provider(kem, root / "B", 49053) as b:
+    if witness:
+        witness.chmod(0o755)
+        subprocess.run([kem, "init-witness", witness], check=True)
+    with contextlib.ExitStack() as group:
+        a = group.enter_context(provider(kem, root / "A", 49051, witness))
+        b = group.enter_context(provider(kem, root / "B", 49053, witness))
         rows = [dict(p, key_id=k, domain=d) for p, k, d in zip((a, b), keys, domains)]
+        if witness:
+            c = group.enter_context(provider(kem, root / "C", 49054, witness))
+            rows.append(dict(c, key_id=destination, domain=domains[0]))
         manifest = root / "bindings.json"
         manifest.write_text(json.dumps(rows))
         manifest.chmod(0o644)
@@ -242,17 +282,84 @@ def run(api, kem, root):
                 assert post(read(), dict(blob=blobs[i], **data_fields), readers[i]) == {
                     "plaintext": message
                 }
-            subprocess.run([kem, "disable", root / "A", a["version"]], check=True)
+            if witness:
+                from tenant_qualification import qualify
+
+                shutil.copytree(root / "A" / a["version"], root / "stale")
+                qualify(
+                    root,
+                    witness,
+                    kem,
+                    port,
+                    post,
+                    rows,
+                    readers,
+                    writers,
+                    originals,
+                    admin,
+                )
+                assert (
+                    subprocess.run(
+                        [kem, "disable", root / "A", a["version"]]
+                    ).returncode
+                    != 0
+                )
+                subprocess.run(
+                    [kem, "disable-guarded", root / "A", a["version"], witness],
+                    check=True,
+                )
+            else:
+                subprocess.run([kem, "disable", root / "A", a["version"]], check=True)
             post(read(), dict(blob=blobs[0], **data_fields), readers[0], 503)
             post(write(keys[0]), record, writers[0], 503)
             assert post(read(), dict(blob=blobs[1], **data_fields), readers[1]) == {
                 "plaintext": message
             }
-            post(f"/api/keys/{keys[1]}/revoke", {"reason": "qualification"})
-            status, body = request(
-                port, "POST", read(), readers[1], dict(blob=blobs[1], **data_fields)
+            if witness:
+                # Keep B active as the positive control during a cold restore.
+                cold = (blobs, rows, env, wrapper, data, readers, data_fields, message)
+            else:
+                post(f"/api/keys/{keys[1]}/revoke", {"reason": "qualification"})
+                status, body = request(
+                    port, "POST", read(), readers[1], dict(blob=blobs[1], **data_fields)
+                )
+                assert status in (400, 403) and "plaintext" not in body
+    if witness:
+        from tenant_qualification import restore
+
+        restore(root, witness, kem, serve_provider, cold)
+    if witness:
+        events = [json.loads(line) for line in audit.read_text().splitlines()]
+        records = [
+            e["fields"]
+            for e in events
+            if e.get("target") == "citadel_api::record_audit"
+        ]
+        for op in ("read", "write", "migrate-source", "migrate-destination"):
+            assert any(
+                e.get("operation") == op
+                and e.get("status") == 200
+                and e.get("credential_id")
+                and e.get("provider_version")
+                and e.get("domain")
+                for e in records
             )
-            assert status in (400, 403) and "plaintext" not in body
+        assert any(
+            e.get("operation") == "read"
+            and e.get("status") == 503
+            and e.get("provider_version") == rows[0]["version"]
+            for e in records
+        )
+        lines = json.dumps(records)
+        assert all(token not in lines for token in [admin, *readers, *writers])
+        assert "plaintext" not in lines
+        if os.environ.get("CITADEL_QUAL_AUDIT"):
+            Path(os.environ["CITADEL_QUAL_AUDIT"]).write_text(
+                json.dumps(records, indent=2)
+            )
+        print(
+            "PASS operator-collected credential, domain, version, operation and result audit events"
+        )
     print(
         "PASS exact records for two domains; distinct UIDs; cross-tenant and scope denial; binding tamper "
         "denied; legacy A3/A4 readable; API restart; key rotation; provider disable; Citadel revocation"
@@ -261,4 +368,11 @@ def run(api, kem, root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        run(*[str(Path(p).resolve()) for p in sys.argv[1:]], Path(tmp))
+        args = [str(Path(p).resolve()) for p in sys.argv[1:3]]
+        if sys.argv[3:] == ["--guarded"]:
+            with tempfile.TemporaryDirectory(dir="/dev/shm") as external:
+                run(*args, Path(tmp), Path(external))
+        elif not sys.argv[3:]:
+            run(*args, Path(tmp))
+        else:
+            raise SystemExit("expected API PROVIDER [--guarded]")

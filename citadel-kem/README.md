@@ -2,6 +2,8 @@
 
 This opt-in component lets a local workload retrieve a public key and decapsulate with the matching private key. It supports X-Wing, ML-KEM-768 and ML-KEM-1024 through Cloudflare CIRCL. Each process serves one immutable version for one authorized Linux UID. The service checks kernel peer credentials on its inherited Unix listener. Use distinct workload UIDs for different trust domains. Existing A3/A4 records continue to use the record API. The optional [v2 tenant record integration](TENANT_RECORDS.md) binds a Citadel domain and logical key to a specific X-Wing provider. Provider backup and disable state are administered separately.
 
+Choose [guarded enrollment](GUARDED_RECOVERY.md) when a stale provider authority must remain unable to reactivate a disabled key. The single-authority commands below retain their original semantics.
+
 ## Provision and use one version
 
 Build with `go build -o citadel-kem .` in this directory. The operator owns the version authority on a durable local Linux filesystem supporting flock, fsync and renameat2. Give the runtime traverse/read access to that authority, and reserve write access to the operator. Restrict traversal of its parent to operators and the runtime. Keep the socket under a supervisor-controlled directory. A trusted administrator provisions the version and delivers its algorithm-bound seed to the runtime through a private credential file. Only the operator and isolated service identity should be able to access that seed. Each new version requires a freshly generated seed.

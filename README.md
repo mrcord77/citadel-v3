@@ -37,6 +37,8 @@ citadel-api         HTTP server, scoped API key auth, rate limiting, real-time d
 
 For applications that need a shared secret, the optional `citadel-kem` Linux service exposes a public key and decapsulation over a Unix socket. Its authorized client receives the 32-byte secret. The A3/A4 record API runs independently. [Versioned KEM operating guide](citadel-kem/README.md) The optional v2 tenant record endpoints now use X-Wing plus the existing Citadel key hierarchy. [Configuration and record format](citadel-kem/TENANT_RECORDS.md)
 
+The [guarded recovery and migration guide](citadel-kem/GUARDED_RECOVERY.md) covers provider rollback protection, batch migration and planned retirement.
+
 ## Quick Start
 
 ### Docker (recommended)
