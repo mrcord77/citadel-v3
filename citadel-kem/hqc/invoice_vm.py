@@ -57,6 +57,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("api", "service", "signer", "image", "evidence"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--cold-restore", action="store_true")
     parser.add_argument("--boot-check", action="store_true")
     args = parser.parse_args()
     if os.getuid() != 0 or not __debug__:
@@ -67,6 +68,7 @@ def main():
         def events(event, **fields):
             print(json.dumps(dict(event=event, monotonic=time.monotonic(), **fields)), file=out, flush=True)
         guests = ProviderFleet(stack, args.image, events)
+        stack.callback(lambda: [g.__exit__() for g in guests.guests.values()])
         if args.boot_check:
             for role in guests.guests:
                 events("reachable", role=role, version=guests.call("version", role))
@@ -77,6 +79,7 @@ def main():
         binary = shutil.copy(args.signer, base / "custodian")
         signers = [LocalSigner(binary, base / f"custodian-{i}", 49201 + i) for i in range(2)]
         trial = NetworkTrial(signers, base, guests)
+        trial.cold_restore = args.cold_restore
         service = shutil.copy(args.service, base / "provider-service")
         run_invoice(base, str(args.api), service, signers, trial, events)
         events("completed")

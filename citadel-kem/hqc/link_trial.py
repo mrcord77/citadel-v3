@@ -162,8 +162,10 @@ class NetworkTrial(Trial):
 
             out = pki / "api.sock"
             launch(stack, out, cli, fingerprint(server_cert), hostname)
-            pk = check.request(out, version, "public-key")
-            assert len(pk) == (1216 if index == 0 else 2241)
+            disabled = name in getattr(self, "disabled_roles", ())
+            pk = check.request(out, version, "public-key", status=403 if disabled else 200)
+            if not disabled:
+                assert len(pk) == (1216 if index == 0 else 2241)
             if index == 0:
                 alternate = pki / "other"
                 self.issue(
@@ -209,7 +211,8 @@ class NetworkTrial(Trial):
                 json.dumps(
                     dict(
                         provider_link=name,
-                        exact_public_key=True,
+                        exact_public_key=not disabled,
+                        disabled_version_denied=disabled,
                         peer=fingerprint(server_cert),
                     )
                 ),

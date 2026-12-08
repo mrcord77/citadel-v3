@@ -169,6 +169,8 @@ class Guest:
                 thread.join()
 
     def __exit__(self, *_):
+        if self.p.poll() is not None:
+            return
         self.p.terminate()
         try:
             self.p.wait(5)

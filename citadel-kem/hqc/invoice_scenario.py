@@ -277,10 +277,28 @@ def run_invoice(base, api, service, signers, trial, events):
         read_invoice(live, recovered_store, token=old_reader["api_key"], expected=401,
                      label="stale application backup cannot restore contractor access")
 
+        if getattr(trial, "cold_restore", False):
+            from invoice_cold import restore_services
+            endpoints = restore_services(trial, resources, base, manifest, endpoints,
+                                         recovered_store, database, root_file, credential_store,
+                                         signers, service, events)
+            read_invoice(live, recovered_store, token=replacement_reader["api_key"],
+                         label="cold restored services return exact original invoice")
+            read_invoice(live, recovered_store, token=old_reader["api_key"], expected=401,
+                         label="cold restored credential authority keeps revoked contractor denied")
+
         # Restore provider primary material while retaining the current witness.
         endpoints[0][2](disabled=True)
         read_invoice(live, recovered_store, expected=400,
                      label="disabled provider stays denied after stale provider restore")
+        if getattr(trial, "cold_restore", False):
+            endpoints = restore_services(trial, resources, base, manifest, endpoints,
+                                         recovered_store, database, root_file, credential_store,
+                                         signers, service, events, disabled_roles=("x",))
+            read_invoice(live, recovered_store, token=replacement_reader["api_key"], expected=400,
+                         label="cold restored provider witness preserves disable denial")
+            read_invoice(live, recovered_store, token=old_reader["api_key"], expected=401,
+                         label="second cold restore preserves credential revocation")
         events("invoice business scenario completed", original_sha256=source_hash,
                source_bytes=len(invoice), invoice_id=invoice_id,
                authorized_restore_exact=True, revoked_identity_stays_denied=True)
