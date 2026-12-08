@@ -29,11 +29,13 @@ assertions actually check.
 
 ## Versioned KEM service
 
-The optional v2 record integration has a separate [two-tenant functional test](scripts/security/tenant_kem_records.py). It checks exact plaintext, scope isolation, record and provider substitution, denied re-use through v1, API restart, existing A3/A4 reads, Citadel rotation and revocation, and provider disable with the other tenant still readable. The [VM harness](citadel-kem/interop/vm.sh) can run it with a separate guest kernel. Stale-backup recovery of the provider authority remains open.
+The optional v2 record integration has a separate [two-tenant functional test](scripts/security/tenant_kem_records.py). It checks exact plaintext, scope isolation, record and provider substitution, denied re-use through v1, API restart, existing A3/A4 reads, Citadel rotation and revocation, and provider disable with the other tenant still readable. The [VM harness](citadel-kem/interop/vm.sh) can run it with a separate guest kernel. This test covers the single-authority profile. The guarded recovery gate is described below.
 
 At the PR #27 candidate `7cfa4dc`, a RustCrypto client encapsulated to public keys served by Cloudflare CIRCL. For each of X-Wing, ML-KEM-768 and ML-KEM-1024, four exchanges per environment produced matching 32-byte secrets and recovered the exact binary message. The local Linux run, a network-isolated QEMU guest on the same physical host, and a GitHub-hosted Linux runner exercised the same test. [Test driver](citadel-kem/interop/check.py) · [Hosted job and results](https://github.com/mrcord77/citadel-v3/actions/runs/47944166271/job/147065130091)
 
 The test also checked denial for a different UID, refusal of unauthorized disable, and denial of a fresh ciphertext after operator disable and service restart. The client used published libraries independently of the service. Hosted Google API interoperability, stale-authority restore protection, production qualification and the earlier private-byte timing question remain unverified by this test. [Replay instructions](citadel-kem/README.md#reproduce-the-qualification)
+
+The [guarded qualification](scripts/security/tenant_qualification.py) verifies exact records after interrupted migration and prevents retirement while a registered source dependency remains. The [three-boot QEMU rehearsal](citadel-kem/interop/guarded_power.sh) tests an acknowledged disable followed by a hard guest cut and rollback of the provider disk with a current witness on a separate virtual disk. The deployment host and independent human restore remain open.
 
 ## Core Cryptographic Guarantees
 

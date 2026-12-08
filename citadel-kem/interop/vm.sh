@@ -20,10 +20,21 @@ cp "$server" "$g/bin/service"
 cp "$client" "$g/bin/client"
 case "${CITADEL_KEM_VM_CASE:-interop}" in
   interop) cp "$testfile" "$g/check.py" ;;
-  records)
+  power)
+    cases=$(realpath "$(dirname "$0")/../../scripts/security")
+    cp "$cases/"{tenant_kem_records,replica_revocation}.py "$g/"
+    cp "$(dirname "$testfile")/power_guest.py" "$g/check.py"
+    cp "${VIRTIO_BLK_MODULE:?provide the matching guest driver}" "$g/bin/virtio_blk.ko"
+    echo "${CITADEL_POWER_PHASE:?}" > "$g/power-phase"
+    ;;
+  records|guarded)
     cases=$(realpath "$(dirname "$0")/../../scripts/security")
     cp "$cases/replica_revocation.py" "$g/"
     cp "$cases/tenant_kem_records.py" "$g/check.py"
+    if [ "${CITADEL_KEM_VM_CASE}" = guarded ]; then
+      cp "$cases/tenant_qualification.py" "$cases/../../examples/"{migrate_records_sqlite,retire_tenant_provider}.py "$g/"
+      touch "$g/guarded"
+    fi
     touch "$g/records-test"
     ;;
   *) echo "unknown KEM VM case" >&2; exit 2 ;;
@@ -43,9 +54,21 @@ mount -t sysfs sys /sys
 mount -t tmpfs -o mode=1777 tmpfs /tmp
 echo GUEST_BOOT=$(cat /proc/sys/kernel/random/boot_id)
 export PYTHONDONTWRITEBYTECODE=1
-if [ -e /records-test ]; then
+if [ -e /power-phase ]; then
+  insmod /bin/virtio_blk.ko || exit 1
+  for i in $(seq 1 100); do [ -b /dev/vdb ] && break; sleep .1; done
+  mkdir /store /witness
+  mount -t ext4 /dev/vda /store && mount -t ext4 /dev/vdb /witness || exit 1
+  /usr/bin/python3 /check.py /bin/service /bin/client "$(cat /power-phase)"
+elif [ -e /records-test ]; then
   ip link set lo up
-  /usr/bin/python3 /check.py /bin/client /bin/service
+  if [ -e /guarded ]; then
+    mkdir -p /dev/shm
+    mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+    /usr/bin/python3 /check.py /bin/client /bin/service --guarded
+  else
+    /usr/bin/python3 /check.py /bin/client /bin/service
+  fi
 else
   /usr/bin/python3 /check.py /bin/service /bin/client
 fi

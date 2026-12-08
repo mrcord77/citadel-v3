@@ -160,7 +160,7 @@ impl Binding {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
     format: String,
@@ -207,6 +207,14 @@ async fn binding<'a>(
         .ok_or(StatusCode::FORBIDDEN)
 }
 
+// Resolve audit labels through the trusted manifest. Avoid logging record content or bearer tokens.
+fn audit(state: &Shared, auth: &AuthContext, operation: &str, key: &str, status: StatusCode) {
+    let binding = state.kem_bindings.0.get(key);
+    tracing::info!(target:"citadel_api::record_audit",credential_id=%auth.key_id,operation,
+        logical_key=binding.map(|b|b.key_id.as_str()),domain=binding.map(|b|b.domain.as_str()),
+        provider_version=binding.map(|b|b.version.as_str()),status=status.as_u16(),"tenant record operation");
+}
+
 fn failure(status: Fail) -> Response {
     (
         status,
@@ -224,7 +232,15 @@ pub(super) async fn encrypt(
     Path((id, record)): Path<(String, String)>,
     Json(req): Json<EncryptReq>,
 ) -> Response {
-    match write(&state, &auth, &id, &record, req).await {
+    let result = write(&state, &auth, &id, &record, req).await;
+    audit(
+        &state,
+        &auth,
+        "write",
+        &id,
+        result.as_ref().err().copied().unwrap_or(StatusCode::OK),
+    );
+    match result {
         Ok(blob) => Json(blob).into_response(),
         Err(e) => failure(e),
     }
@@ -289,7 +305,19 @@ pub(super) async fn decrypt(
 ) -> Response {
     let deadline = tokio::time::Instant::now() + DECRYPT_FLOOR;
     let result = match serde_json::from_slice(&body) {
-        Ok(req) => read(&state, &auth, &record, req).await,
+        Ok(req) => {
+            let req: Read = req;
+            let key = req.blob.protected_key.key_id.clone();
+            let result = read(&state, &auth, &record, req).await;
+            audit(
+                &state,
+                &auth,
+                "read",
+                &key,
+                result.as_ref().err().copied().unwrap_or(StatusCode::OK),
+            );
+            result
+        }
         Err(_) => Err(INVALID),
     };
     state.timing_dummy.burn();
@@ -347,4 +375,156 @@ async fn read(state: &Shared, auth: &AuthContext, record: &str, req: Read) -> Re
     )
     .map_err(|_| INVALID)?;
     String::from_utf8(plain).map_err(|_| INVALID)
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "serde_json::Value")]
+enum SourceRecord {
+    Provider(Record),
+    Legacy(EncryptedBlob),
+}
+impl TryFrom<serde_json::Value> for SourceRecord {
+    type Error = serde_json::Error;
+    fn try_from(raw: serde_json::Value) -> Result<Self, Self::Error> {
+        if raw.get("format").is_some() {
+            serde_json::from_value(raw).map(Self::Provider)
+        } else {
+            serde_json::from_value(raw).map(Self::Legacy)
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Migration {
+    blob: SourceRecord,
+    aad: String,
+    context: String,
+    destination_key_id: String,
+}
+
+pub(super) async fn migrate(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path(record): Path<String>,
+    body: Bytes,
+) -> Response {
+    let deadline = tokio::time::Instant::now() + DECRYPT_FLOOR;
+    let result = match serde_json::from_slice(&body) {
+        Ok(req) => {
+            let req: Migration = req;
+            let source = match &req.blob {
+                SourceRecord::Provider(b) => b.protected_key.key_id.clone(),
+                SourceRecord::Legacy(b) => b.key_id.clone(),
+            };
+            let destination = req.destination_key_id.clone();
+            let result = convert(&state, &auth, &record, req).await;
+            let status = result.as_ref().err().copied().unwrap_or(StatusCode::OK);
+            audit(&state, &auth, "migrate-source", &source, status);
+            audit(&state, &auth, "migrate-destination", &destination, status);
+            result
+        }
+        Err(_) => Err(INVALID),
+    };
+    state.timing_dummy.burn();
+    tokio::time::sleep_until(deadline).await;
+    match result {
+        Ok(blob) => Json(blob).into_response(),
+        Err(status) => failure(status),
+    }
+}
+
+async fn convert(
+    state: &Shared,
+    auth: &AuthContext,
+    record: &str,
+    req: Migration,
+) -> Result<Record, Fail> {
+    if !has_scope(&auth.scopes, &Scope::RecordRead) || !has_scope(&auth.scopes, &Scope::RecordWrite)
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let dest = binding(state, auth, &req.destination_key_id, Operation::Encrypt).await?;
+    let source = match &req.blob {
+        SourceRecord::Provider(b) => &b.protected_key.key_id,
+        SourceRecord::Legacy(b) => &b.key_id,
+    };
+    if !canonical_hex(source, 32) {
+        return Err(INVALID);
+    }
+    let key = KeyId::new(source);
+    authorize_domain_access(state, auth, Operation::Decrypt, Some(&key))
+        .await
+        .map_err(|r| r.status())?;
+    let domain = state
+        .keystore
+        .resolve_domain_for_key(&key)
+        .await
+        .map_err(|_| INVALID)?;
+    if domain.as_str() != dest.domain {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let plain = Zeroizing::new(match req.blob {
+        SourceRecord::Provider(blob) => {
+            read(
+                state,
+                auth,
+                record,
+                Read {
+                    blob,
+                    aad: req.aad.clone(),
+                    context: req.context.clone(),
+                },
+            )
+            .await?
+        }
+        SourceRecord::Legacy(blob) => {
+            let cap = state
+                .enforcer
+                .read()
+                .await
+                .authorize_decrypt(key.as_str(), Some(domain.as_str()))
+                .map_err(|_| INVALID)?;
+            let bytes = state
+                .keystore
+                .decrypt_authorized_for(
+                    &cap,
+                    &blob,
+                    &Aad::raw(req.aad.as_bytes()),
+                    &Context::raw(req.context.as_bytes()),
+                    CiphertextPurpose::StoredRecordV1(record),
+                )
+                .await
+                .map_err(|_| INVALID)?;
+            String::from_utf8(bytes).map_err(|_| INVALID)?
+        }
+    });
+    let replacement = write(
+        state,
+        auth,
+        &req.destination_key_id,
+        record,
+        EncryptReq {
+            plaintext: plain.to_string(),
+            aad: req.aad.clone(),
+            context: req.context.clone(),
+        },
+    )
+    .await?;
+    let check = Zeroizing::new(
+        read(
+            state,
+            auth,
+            record,
+            Read {
+                blob: replacement.clone(),
+                aad: req.aad,
+                context: req.context,
+            },
+        )
+        .await?,
+    );
+    if *check != *plain {
+        return Err(INVALID);
+    }
+    Ok(replacement)
 }

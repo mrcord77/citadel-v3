@@ -3873,6 +3873,10 @@ pub async fn build_app() -> Router {
             "/api/v2/records/:record_id/decrypt",
             post(kem_records::decrypt),
         )
+        .route(
+            "/api/v2/records/:record_id/migrate",
+            post(kem_records::migrate),
+        )
     } else {
         app
     };

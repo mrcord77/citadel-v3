@@ -6,6 +6,8 @@ To use X-Wing for application records, provision an operator-owned binding manif
 
 Deploy one Unix socket and service identity boundary for each workload trust domain. Each process serves one key version and checks the caller's numeric UID. Keep the credential file private, reserve lifecycle-directory writes for the operator, and retain the current disable state independently of seed backups. A stale lifecycle directory can grant access again after a restore. See the [provisioning and disable procedure](citadel-kem/README.md).
 
+For rollback-resistant X-Wing recovery, enroll a fresh guarded version and retain the witness independently of provider backups. [Deployment sign-off and replay commands](citadel-kem/GUARDED_RECOVERY.md#deployment-sign-off)
+
 ## Linux local-pilot custody profile
 
 This hardened single-host profile removes the root wrapping

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,7 +38,7 @@ type version struct {
 	id     string
 }
 
-func load(name, filename string) (*version, error) {
+func load(name, filename, witnessID string) (*version, error) {
 	scheme, ok := algorithms[name]
 	if !ok {
 		return nil, errors.New("unknown KEM")
@@ -51,7 +52,7 @@ func load(name, filename string) (*version, error) {
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("expected owner-private seed credential")
 	}
-	prefix := []byte(name + "\n")
+	prefix := []byte(seedPrefix(name, witnessID))
 	encoded, err := io.ReadAll(io.LimitReader(f, int64(len(prefix)+scheme.SeedSize()+1)))
 	defer clear(encoded)
 	if err != nil || len(encoded) != len(prefix)+scheme.SeedSize() || !bytes.HasPrefix(encoded, prefix) {
@@ -80,6 +81,10 @@ func withLock(dir string, mode int, action func(*os.File) error) error {
 }
 
 func enroll(root, id string) error {
+	return enrollSlot(root, id, "")
+}
+
+func enrollSlot(root, id, marker string) error {
 	dir := filepath.Join(root, id)
 	stage, err := os.MkdirTemp(root, ".enrolling-")
 	if err != nil {
@@ -92,6 +97,11 @@ func enroll(root, id string) error {
 	}
 	if err = f.Close(); err != nil {
 		return err
+	}
+	if marker != "" {
+		if err = writeMarker(filepath.Join(stage, "guard"), marker); err != nil {
+			return err
+		}
 	}
 	if err = os.Chmod(stage, 0755); err != nil {
 		return err
@@ -121,12 +131,19 @@ func disable(root, id string) error {
 	}
 	dir := filepath.Join(root, id)
 	return withLock(dir, syscall.LOCK_EX, func(f *os.File) error {
-		err := os.Remove(filepath.Join(dir, "active"))
-		if err != nil && !os.IsNotExist(err) {
-			return err
+		if _, err := os.Lstat(filepath.Join(dir, "guard")); !os.IsNotExist(err) {
+			return errors.New("guarded version requires disable-guarded")
 		}
-		return f.Sync()
+		return clearActive(f)
 	})
+}
+
+func clearActive(f *os.File) error {
+	err := os.Remove(filepath.Join(f.Name(), "active"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return f.Sync()
 }
 
 func validID(id string) bool {
@@ -160,7 +177,7 @@ func peerContext(ctx context.Context, c net.Conn) context.Context {
 	return context.WithValue(ctx, peerKey{}, cred.Uid)
 }
 
-func (v *version) handler(root string, allowed uint32) http.Handler {
+func (v *version) handler(root, witness, witnessID string, allowed uint32) http.Handler {
 	mux := http.NewServeMux()
 	for _, op := range []string{"public-key", "decapsulate"} {
 		method := "GET"
@@ -188,14 +205,8 @@ func (v *version) handler(root string, allowed uint32) http.Handler {
 					return
 				}
 			}
-			err := withLock(filepath.Join(root, v.id), syscall.LOCK_SH, func(_ *os.File) error {
-				info, err := os.Lstat(filepath.Join(root, v.id, "active"))
-				if err != nil {
-					return err
-				}
-				if !info.Mode().IsRegular() {
-					return errors.New("invalid authority")
-				}
+			err := authorized(root, witness, witnessID, v.id, func() error {
+				var err error
 				result := v.pk
 				if op == "decapsulate" {
 					result, err = v.scheme.Decapsulate(v.sk, ct)
@@ -218,6 +229,24 @@ func (v *version) handler(root string, allowed uint32) http.Handler {
 }
 
 func run(args []string) error {
+	if len(args) == 2 && args[0] == "init-witness" {
+		return initWitness(args[1])
+	}
+	var witness, witnessID string
+	if len(args) > 0 && strings.HasSuffix(args[0], "-guarded") {
+		lengths := map[string]int{"generate-guarded": 3, "enroll-guarded": 5, "serve-guarded": 6, "disable-guarded": 4}
+		if len(args) != lengths[args[0]] {
+			return errors.New("guarded command requires witness directory as last argument")
+		}
+		witness = args[len(args)-1]
+		var err error
+		witnessID, err = readWitness(witness)
+		if err != nil {
+			return err
+		}
+		args = append([]string(nil), args[:len(args)-1]...)
+		args[0] = strings.TrimSuffix(args[0], "-guarded")
+	}
 	if len(args) == 2 && args[0] == "generate" {
 		scheme, ok := algorithms[args[1]]
 		if !ok {
@@ -230,25 +259,40 @@ func run(args []string) error {
 		seed := make([]byte, scheme.SeedSize())
 		defer clear(seed)
 		rand.Read(seed)
-		if _, err = fmt.Fprintln(os.Stdout, args[1]); err != nil {
+		if _, err = fmt.Fprint(os.Stdout, seedPrefix(args[1], witnessID)); err != nil {
 			return err
 		}
 		_, err = os.Stdout.Write(seed)
 		return err
 	}
 	if len(args) == 3 && args[0] == "disable" {
-		return disable(args[1], args[2])
+		if !validID(args[2]) {
+			return errors.New("invalid version ID")
+		}
+		var err error
+		if witness != "" {
+			err = disableGuarded(args[1], witness, witnessID, args[2])
+		} else {
+			err = disable(args[1], args[2])
+		}
+		log.Printf("operation=disable version=%s operator_uid=%d guarded=%t acknowledged=%t", args[2], os.Geteuid(), witness != "", err == nil)
+		return err
 	}
 	if len(args) < 4 {
 		return errors.New("usage: generate ALGORITHM | enroll ALGORITHM SEED AUTHORITY | disable AUTHORITY VERSION | serve ALGORITHM SEED AUTHORITY CLIENT_UID (Unix socket fd 3)")
 	}
-	v, err := load(args[1], args[2])
+	v, err := load(args[1], args[2], witnessID)
 	if err != nil {
 		return err
 	}
 	switch {
 	case args[0] == "enroll" && len(args) == 4:
-		if err = enroll(args[3], v.id); err == nil {
+		if witness != "" {
+			err = enrollGuarded(args[3], witness, witnessID, v.id)
+		} else {
+			err = enroll(args[3], v.id)
+		}
+		if err == nil {
 			fmt.Println(v.id)
 		}
 		return err
@@ -267,7 +311,7 @@ func run(args []string) error {
 		if _, ok := listener.(*net.UnixListener); !ok {
 			return errors.New("Unix socket required")
 		}
-		srv := http.Server{Handler: v.handler(args[3], uint32(uid)), ConnContext: peerContext, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
+		srv := http.Server{Handler: v.handler(args[3], witness, witnessID, uint32(uid)), ConnContext: peerContext, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
 		return srv.Serve(listener)
 	default:
 		return errors.New("invalid command or arguments")
