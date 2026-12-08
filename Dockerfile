@@ -74,7 +74,12 @@ RUN touch citadel-core/src/lib.rs citadel-envelope/src/lib.rs citadel-keystore/s
 
 # Build release binaries with Redis replay support (P110, P115)
 # P132: --bins is required; hash-apikey is a bin target in citadel-api, not a package
-RUN cargo build --release -p citadel-api -p citadel-cli --bins --features redis-backend
+ARG LEGACY_A3_MIGRATION=false
+RUN case "$LEGACY_A3_MIGRATION" in \
+      false) features=redis-backend ;; \
+      true) features=redis-backend,citadel-envelope/legacy-a3-full-header-read ;; \
+      *) exit 2 ;; \
+    esac && cargo build --locked --release -p citadel-api -p citadel-cli --bins --features "$features"
 
 # Stage 2: Runtime (minimal image)
 FROM debian:bookworm-slim

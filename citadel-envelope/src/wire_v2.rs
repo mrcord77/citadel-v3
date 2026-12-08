@@ -136,9 +136,15 @@ pub fn kdf_transcript(
     kem_ct: &[u8],
     context: &[u8],
 ) -> Result<Vec<u8>, EncodingError> {
-    // Bind the nonce-free header prefix only (packet 056); the nonce at header[86..98] is
-    // module-generated during seal and cannot be an input to the key derivation.
     let bound = header.get(..HEADER_BOUND_LEN).ok_or(EncodingError)?;
+    kdf_transcript_bound(bound, kem_ct, context)
+}
+
+fn kdf_transcript_bound(
+    bound: &[u8],
+    kem_ct: &[u8],
+    context: &[u8],
+) -> Result<Vec<u8>, EncodingError> {
     let mut out = Vec::with_capacity(
         KDF_LABEL.len() + 2 + bound.len() + 2 + kem_ct.len() + 4 + context.len(),
     );
@@ -158,9 +164,16 @@ pub fn associated_data(
     context: &[u8],
     caller_aad: &[u8],
 ) -> Result<Vec<u8>, EncodingError> {
-    // Bind the nonce-free header prefix only (packet 056); the module-generated nonce at
-    // header[86..98] is authenticated by AES-GCM itself, not by this explicit AAD.
     let bound = header.get(..HEADER_BOUND_LEN).ok_or(EncodingError)?;
+    associated_data_bound(bound, kem_ct, context, caller_aad)
+}
+
+fn associated_data_bound(
+    bound: &[u8],
+    kem_ct: &[u8],
+    context: &[u8],
+    caller_aad: &[u8],
+) -> Result<Vec<u8>, EncodingError> {
     let mut out = Vec::with_capacity(
         AAD_LABEL.len()
             + 2
@@ -364,12 +377,27 @@ pub fn open<K: KemProvider>(
         return Err(DecryptionError);
     }
     let shared_secret = K::decapsulate(sk, parts.kem_ciphertext)?;
-    let transcript =
-        kdf_transcript(parts.header, parts.kem_ciphertext, context).map_err(|_| DecryptionError)?;
-    let key = Zeroizing::new(derive_key(&shared_secret, &transcript).map_err(|_| DecryptionError)?);
-    let bound_aad = associated_data(parts.header, parts.kem_ciphertext, context, aad)
-        .map_err(|_| DecryptionError)?;
-    let plaintext = ActiveBackend::aead_open(&key, parts.nonce, parts.aead_ciphertext, &bound_aad)?;
+    let authenticate = |bound: &[u8]| {
+        let transcript = kdf_transcript_bound(bound, parts.kem_ciphertext, context)
+            .map_err(|_| DecryptionError)?;
+        let key =
+            Zeroizing::new(derive_key(&shared_secret, &transcript).map_err(|_| DecryptionError)?);
+        let bound_aad = associated_data_bound(bound, parts.kem_ciphertext, context, aad)
+            .map_err(|_| DecryptionError)?;
+        ActiveBackend::aead_open(&key, parts.nonce, parts.aead_ciphertext, &bound_aad)
+    };
+    let result = authenticate(&parts.header[..HEADER_BOUND_LEN]);
+    // The July A3 writer used the same wire identifiers and authenticated the
+    // full header. Only migration builds accept this historical transcript.
+    #[cfg(feature = "legacy-a3-full-header-read")]
+    let result = result.or_else(|err| {
+        if K::SUITE_KEM == 0xA3 {
+            authenticate(parts.header)
+        } else {
+            Err(err)
+        }
+    });
+    let plaintext = result?;
     if plaintext.len() != parts.plaintext_len {
         return Err(DecryptionError);
     }

@@ -72,6 +72,9 @@ jobs:
           --test primitive_kat --test v2_vector --test nist_acvp_kat
           --test kat --test acvp_libcrux_kat
 
+      - name: Verify July A3 read compatibility and tamper rejection
+        run: cargo test --locked -p citadel-envelope --features kat,legacy-a3-full-header-read --test v2_vector
+
       - name: Verify plaintext and replay rejection against Compose Redis
         run: |
           cargo build --locked -p citadel-api --features redis-backend
