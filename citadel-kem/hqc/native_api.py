@@ -24,6 +24,7 @@ from replica_revocation import request, server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples"))
 from migrate_records_sqlite import migrate as batch
+from retire_tenant_provider import retire
 
 
 def capacity(port, token, fields, write, read, pairs, output):
@@ -136,6 +137,7 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
         kek = key("KeyEncrypting", domain)
         source = key("DataEncrypting", kek)
         dual = key("DataEncrypting", kek, "xwing-hqc1-v51-experimental")
+        previous_dual = key("DataEncrypting", kek, "xwing-hqc1-v51-experimental")
         writer = credential(domain, ["record-write", "encrypt"])
         reader = credential(domain, ["record-read"])
         both = credential(domain, ["record-read", "record-write"])
@@ -153,13 +155,15 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
             ("x", "xwing", 49051),
             ("h", "hqc-1-v5.1", 49054),
             ("old", "xwing", 49055),
+            ("previous-hqc", "hqc-1-v5.1", 49056),
+            ("previous-xwing", "xwing", 49057),
         ]:
             endpoints.append(
                 stack.enter_context(
                     provider(base / name, witnesses / name, algo, uid, service)
                 )
             )
-        x, h, old = endpoints
+        x, h, old, previous_hqc, previous_x = endpoints
         row = dict(
             domain=domain,
             key_id=dual,
@@ -168,8 +172,15 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
             hqc=dict(version=h[1], socket=str(h[0])),
         )
         oldrow = dict(domain=domain, key_id=source, version=old[1], socket=str(old[0]))
+        previous_row = dict(
+            row,
+            key_id=previous_dual,
+            version=previous_x[1],
+            socket=str(previous_x[0]),
+            hqc=dict(version=previous_hqc[1], socket=str(previous_hqc[0])),
+        )
         manifest = base / "bindings.json"
-        manifest.write_text(json.dumps([row, oldrow]))
+        manifest.write_text(json.dumps([row, oldrow, previous_row]))
         configured = dict(env, CITADEL_KEM_BINDINGS=str(manifest))
         with server(wrapper, data, configured) as port:
             if measurement is not None:
@@ -218,6 +229,113 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
                 }
                 post(migrate, migration, writer, 403)
             post(migrate, dict(stored, destination_key_id=source), both, 403)
+            # Rehearse retirement with real envelopes and an independently hashed cold backup.
+            if disabled == 0:
+                former_key, former_provider, former_blob = source, old, old_blob
+            else:
+                former_key, former_provider = previous_dual, previous_hqc
+                former_blob = post(v2.replace(dual, previous_dual), body, writer)
+            live = base / "retirement.db"
+            backup = base / "retained.db"
+            inventory = base / "inventory.json"
+            with sqlite3.connect(live) as db, sqlite3.connect(backup) as archive:
+                db.execute(
+                    "CREATE TABLE records(id TEXT PRIMARY KEY,blob TEXT,aad TEXT,context TEXT)"
+                )
+                db.execute(
+                    "INSERT INTO records VALUES(?,?,?,?)",
+                    ("invoice", json.dumps(blob), fields["aad"], fields["context"]),
+                )
+                db.commit()
+                db.backup(archive)
+                archive.execute("UPDATE records SET blob=?", (json.dumps(former_blob),))
+
+            def register():
+                inventory.write_text(
+                    json.dumps(
+                        dict(
+                            live=live.name,
+                            backups=[
+                                dict(
+                                    path=backup.name,
+                                    sha256=hashlib.sha256(
+                                        backup.read_bytes()
+                                    ).hexdigest(),
+                                )
+                            ],
+                        )
+                    )
+                )
+
+            def authenticate(fmt, rid, payload):
+                route = f"/api/v{min(2, fmt)}/records/{rid}/decrypt"
+                assert post(route, payload, reader) == {"plaintext": message}
+
+            def blocked(kid, version, reason):
+                try:
+                    retire(
+                        inventory,
+                        kid,
+                        version,
+                        lambda: sys.exit("unexpected provider disable"),
+                        verify=authenticate,
+                    )
+                except ValueError as error:
+                    assert reason in str(error), error
+                else:
+                    raise AssertionError("retirement should have stopped")
+
+            register()
+            for pinned in [x[1], h[1]]:
+                blocked(former_key, pinned, "record still depends")
+            blocked(former_key, former_provider[1], "record still depends")
+            with sqlite3.connect(backup) as archive:
+                replacement = post(
+                    migrate,
+                    dict(fields, blob=former_blob, destination_key_id=dual),
+                    both,
+                )
+                archive.execute("UPDATE records SET blob=?", (json.dumps(replacement),))
+            blocked(former_key, former_provider[1], "backup checksum mismatch")
+            register()
+            with sqlite3.connect(backup) as archive:
+                archive.execute(
+                    "UPDATE records SET blob=?",
+                    (json.dumps(dict(replacement, payload_hex="00")),),
+                )
+            register()
+            try:
+                retire(
+                    inventory,
+                    former_key,
+                    former_provider[1],
+                    lambda: sys.exit("forged backup authorized retirement"),
+                    verify=authenticate,
+                )
+            except AssertionError as error:
+                assert error.args[0][1:] == (400, 200), error
+            else:
+                raise AssertionError("forged backup passed")
+            with sqlite3.connect(backup) as archive:
+                archive.execute("UPDATE records SET blob=?", (json.dumps(replacement),))
+            register()
+            retire(
+                inventory,
+                former_key,
+                former_provider[1],
+                lambda: former_provider[2](disabled=True),
+                verify=authenticate,
+            )
+            post(read, dict(fields, blob=former_blob), reader, 503)
+            for store in [live, backup]:
+                with sqlite3.connect(store) as db:
+                    actual = json.loads(
+                        db.execute("SELECT blob FROM records").fetchone()[0]
+                    )
+                    authenticate(3, "invoice", dict(fields, blob=actual))
+            print(
+                f"PASS guarded retirement: both active pins blocked, old backup blocked, checksum and authentication enforced, {former_provider[1]} disabled, live and retained records recovered"
+            )
             # Require an authenticated read before skipping an already migrated row.
             with sqlite3.connect(base / "records.db") as db:
                 db.execute(
@@ -300,7 +418,7 @@ def run(base, witnesses, disabled, api_binary, service_binary, measurement=None)
         manifest.write_text(json.dumps([weakened, oldrow]))
         with server(wrapper, data, configured) as port:
             post(v2, body, writer, 400)
-        manifest.write_text(json.dumps([row, oldrow]))
+        manifest.write_text(json.dumps([row, oldrow, previous_row]))
         for endpoint in [x, h]:
             endpoint[2]()
         restored = base / "restored-data"
