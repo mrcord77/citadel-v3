@@ -19,9 +19,15 @@ def main():
     store.mkdir(mode=0o755)
     root = Path("/dev/shm")
     network = "citadel_link_test=1" in Path("/proc/cmdline").read_text().split()
+    selected = [word.split("=", 1)[1] for word in Path("/proc/cmdline").read_text().split()
+                if word.startswith("citadel_provider_role=")]
+    if selected and selected not in (["x"], ["h"]):
+        raise ValueError("invalid provider selection")
     with ExitStack() as stack:
         eps = {}
         for name, algo, uid in (("x", "xwing", 49051), ("h", "hqc-1-v5.1", 49054)):
+            if selected and name != selected[0]:
+                continue
             eps[name] = stack.enter_context(
                 provider(
                     store / name,

@@ -26,7 +26,8 @@ from staged_record_migration import stage
 
 class NetworkTrial(Trial):
     def __init__(self, signers, base, guest):
-        super().__init__(signers, guest)
+        super().__init__(signers)
+        self.guest = guest
         self.provider = self.linked_provider
         self.base = base
         self.ca = base / "ca.pem"
