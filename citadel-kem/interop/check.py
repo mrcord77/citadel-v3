@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-SERVER, CLIENT = map(os.path.abspath, sys.argv[1:])
+SERVER, CLIENT = map(os.path.abspath, sys.argv[1:3])
 RUNTIME, APPLICATION, OTHER = 49051, 49052, 49053
 
 
@@ -93,5 +93,10 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         base = Path(temp)
         base.chmod(0o711)
-        for algo, pk, ct in [("xwing", 1216, 1120), ("ml-kem-768", 1184, 1088), ("ml-kem-1024", 1568, 1568)]:
+        cases = [("xwing", 1216, 1120), ("ml-kem-768", 1184, 1088), ("ml-kem-1024", 1568, 1568)]
+        if sys.argv[3:] == ["--hqc"]:
+            cases = [("hqc-1-v5.1", 2241, 4433)]
+        elif sys.argv[3:]:
+            raise SystemExit("unknown interop option")
+        for algo, pk, ct in cases:
             exercise(base / algo, algo, pk, ct)

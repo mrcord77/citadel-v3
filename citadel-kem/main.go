@@ -29,13 +29,31 @@ import (
 	"github.com/cloudflare/circl/kem/xwing"
 )
 
-var algorithms = map[string]kem.Scheme{"xwing": xwing.Scheme(), "ml-kem-768": mlkem768.Scheme(), "ml-kem-1024": mlkem1024.Scheme()}
+type decapsulator func([]byte) ([]byte, error)
+type algorithm struct {
+	seedSize, ciphertextSize int
+	derive                   func([]byte) ([]byte, decapsulator, error)
+}
+
+func circlAlgorithm(s kem.Scheme) algorithm {
+	return algorithm{s.SeedSize(), s.CiphertextSize(), func(seed []byte) ([]byte, decapsulator, error) {
+		pk, sk := s.DeriveKeyPair(seed)
+		raw, err := pk.MarshalBinary()
+		return raw, func(ct []byte) ([]byte, error) { return s.Decapsulate(sk, ct) }, err
+	}}
+}
+
+var algorithms = map[string]algorithm{
+	"xwing":       circlAlgorithm(xwing.Scheme()),
+	"ml-kem-768":  circlAlgorithm(mlkem768.Scheme()),
+	"ml-kem-1024": circlAlgorithm(mlkem1024.Scheme()),
+}
 
 type version struct {
-	scheme kem.Scheme
-	sk     kem.PrivateKey
-	pk     []byte
-	id     string
+	scheme      algorithm
+	decapsulate decapsulator
+	pk          []byte
+	id          string
 }
 
 func load(name, filename, witnessID string) (*version, error) {
@@ -53,18 +71,17 @@ func load(name, filename, witnessID string) (*version, error) {
 		return nil, errors.New("expected owner-private seed credential")
 	}
 	prefix := []byte(seedPrefix(name, witnessID))
-	encoded, err := io.ReadAll(io.LimitReader(f, int64(len(prefix)+scheme.SeedSize()+1)))
+	encoded, err := io.ReadAll(io.LimitReader(f, int64(len(prefix)+scheme.seedSize+1)))
 	defer clear(encoded)
-	if err != nil || len(encoded) != len(prefix)+scheme.SeedSize() || !bytes.HasPrefix(encoded, prefix) {
+	if err != nil || len(encoded) != len(prefix)+scheme.seedSize || !bytes.HasPrefix(encoded, prefix) {
 		return nil, errors.New("invalid algorithm-bound seed credential")
 	}
-	pk, sk := scheme.DeriveKeyPair(encoded[len(prefix):])
-	raw, err := pk.MarshalBinary()
+	raw, open, err := scheme.derive(encoded[len(prefix):])
 	if err != nil {
 		return nil, err
 	}
 	digest := sha256.Sum256(raw)
-	return &version{scheme, sk, raw, name + "-" + hex.EncodeToString(digest[:])}, nil
+	return &version{scheme, open, raw, name + "-" + hex.EncodeToString(digest[:])}, nil
 }
 
 // Lock the directory itself so removing the active marker does not replace the lock.
@@ -198,8 +215,8 @@ func (v *version) handler(root, witness, witnessID string, allowed uint32) http.
 			var ct []byte
 			if op == "decapsulate" {
 				var err error
-				ct, err = io.ReadAll(io.LimitReader(r.Body, int64(v.scheme.CiphertextSize()+1)))
-				if err != nil || len(ct) != v.scheme.CiphertextSize() {
+				ct, err = io.ReadAll(io.LimitReader(r.Body, int64(v.scheme.ciphertextSize+1)))
+				if err != nil || len(ct) != v.scheme.ciphertextSize {
 					status = 400
 					http.Error(w, "invalid ciphertext size", status)
 					return
@@ -209,7 +226,7 @@ func (v *version) handler(root, witness, witnessID string, allowed uint32) http.
 				var err error
 				result := v.pk
 				if op == "decapsulate" {
-					result, err = v.scheme.Decapsulate(v.sk, ct)
+					result, err = v.decapsulate(ct)
 					if err != nil {
 						return err
 					}
@@ -256,7 +273,7 @@ func run(args []string) error {
 		if err != nil || (fi.Mode()&os.ModeNamedPipe == 0 && (!fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0)) {
 			return errors.New("redirect seed to credential provisioner")
 		}
-		seed := make([]byte, scheme.SeedSize())
+		seed := make([]byte, scheme.seedSize)
 		defer clear(seed)
 		rand.Read(seed)
 		if _, err = fmt.Fprint(os.Stdout, seedPrefix(args[1], witnessID)); err != nil {

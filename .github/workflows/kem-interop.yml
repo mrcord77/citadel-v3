@@ -44,3 +44,17 @@ jobs:
           cargo build --locked -p citadel-api --features kem-records
           sudo python3 scripts/security/tenant_kem_records.py target/debug/citadel-api "$RUNNER_TEMP/citadel-versioned-kem"
           sudo python3 scripts/security/tenant_kem_records.py target/debug/citadel-api "$RUNNER_TEMP/citadel-versioned-kem" --guarded
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Qualify the experimental HQC provider and dual-custody fixture
+        run: |
+          hqc/build.sh "$RUNNER_TEMP/hqc-build"
+          npm --prefix hqc ci --ignore-scripts --no-audit
+          work=$(mktemp -d /tmp/citadel-hqc.XXXXXXXX)
+          trap 'rm -rf -- "$work"' EXIT
+          chmod 755 "$work"
+          install -m 755 "$RUNNER_TEMP/hqc-build/citadel-kem" "$work/service"
+          sudo env PATH="$PATH" python3 interop/check.py "$work/service" hqc/client.mjs --hqc
+          sudo env PATH="$PATH" /usr/bin/python3 hqc/dual_custody.py "$work/service" interop/target/debug/citadel-kem-independent-client hqc/client.mjs
+          sudo env PATH="$PATH" /usr/bin/python3 hqc/migration_trial.py "$work/service" interop/target/debug/citadel-kem-independent-client hqc/client.mjs ../target/debug/citadel-api

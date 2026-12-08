@@ -20,6 +20,15 @@ cp "$server" "$g/bin/service"
 cp "$client" "$g/bin/client"
 case "${CITADEL_KEM_VM_CASE:-interop}" in
   interop) cp "$testfile" "$g/check.py" ;;
+  hqc)
+    node=$(realpath "${HQC_NODE:?supply a Linux Node executable}")
+    cp "$node" "$g/usr/bin/node"
+    cp "$client" "$g/bin/client.mjs"
+    printf '#!/bin/sh\nexec /usr/bin/node /bin/client.mjs "$@"\n' > "$g/bin/client"
+    cp -r "$(dirname "$client")/node_modules" "$g/bin/"
+    cp "$testfile" "$g/check.py"
+    touch "$g/hqc-test"
+    ;;
   power)
     cases=$(realpath "$(dirname "$0")/../../scripts/security")
     cp "$cases/"{tenant_kem_records,replica_revocation}.py "$g/"
@@ -39,7 +48,7 @@ case "${CITADEL_KEM_VM_CASE:-interop}" in
     ;;
   *) echo "unknown KEM VM case" >&2; exit 2 ;;
 esac
-ldd "$py" /usr/bin/{setpriv,curl} "$client" /usr/lib/"$pyver"/lib-dynload/*.so |
+ldd "$py" /usr/bin/{setpriv,curl} "$server" "${node:-$client}" /usr/lib/"$pyver"/lib-dynload/*.so |
  awk '/=> \//{print $3}' | sort -u | while read -r lib; do
  mkdir -p "$g$(dirname "$lib")"
  cp -L "$lib" "$g$lib"
@@ -60,6 +69,8 @@ if [ -e /power-phase ]; then
   mkdir /store /witness
   mount -t ext4 /dev/vda /store && mount -t ext4 /dev/vdb /witness || exit 1
   /usr/bin/python3 /check.py /bin/service /bin/client "$(cat /power-phase)"
+elif [ -e /hqc-test ]; then
+  /usr/bin/python3 /check.py /bin/service /bin/client --hqc
 elif [ -e /records-test ]; then
   ip link set lo up
   if [ -e /guarded ]; then
