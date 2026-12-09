@@ -28,3 +28,16 @@ python3 scripts/security/credential_upgrade_rehearsal.py "$PREVIOUS_API" "$API" 
 ```
 
 These checks cover credential authorization on the specified shared filesystem. They use one writer per local key store and independently preserved checkpoint contents. They do not exercise concurrent key-store writers, customer-operated NFS failover, or simultaneous rollback of every retained copy. The synchronous hard mount can stall file operations during a partition. The client must make a new request after reconnecting to establish the current decision.
+
+## Buffered credential read measurement
+
+Two pairs of 300-second runs compared the original and buffered readers on the same three-VM KVM/TAP workload. The API binary was the only changed guest input. Each service received four simultaneous closed-loop clients. Both versions reopened the external credential file and checked the retained authority.
+
+| Order | API | Verified / attempted | Requests/s | Saved-invoice p95 | NFS calls / verified request |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | baseline01 | 4,554 / 4,554 | 14.97 | 2.178 s | 443.2 |
+| 2 | candidate01 | 6,610 / 6,610 | 21.76 | 0.677 s | 190.4 |
+| 3 | candidate02 | 6,862 / 6,862 | 22.56 | 0.736 s | 187.9 |
+| 4 | baseline02 | 5,162 / 5,162 | 17.06 | 1.743 s | 496.3 |
+
+Both pairs met the predeclared limits for fewer NFS calls, saved-invoice latency and throughput. The buffered API also passed the 62-step restore, revocation and partition rehearsal. A separate native trace observed 2,577–2,633 file-read calls for each complete parse of the original synthetic credential files, and two per parse for the buffered API. These measurements apply to file-backed custody with synchronous NFSv4.1 on one physical host. See the [measurement receipt](../gauntlet/receipts/integrated-workload/2026-12-09-buffered-credentials.json).
