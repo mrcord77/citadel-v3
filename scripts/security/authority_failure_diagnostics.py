@@ -1,5 +1,7 @@
 """Verify opaque HTTP dependency failures and sanitized operator diagnostics."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import hashlib
 import json
 import os
@@ -107,6 +109,42 @@ with tempfile.TemporaryDirectory(prefix="citadel-dependency-diagnostics-") as te
                 restored = guest.execute(dict(action="show", name=dependency))
                 require("restore-" + dependency, restored["absent_before_restore"], absent_before_restore=restored["absent_before_restore"])
             read_exact("recovered-exact-" + dependency, ordinal + 1)
+        # Simulate a publisher holding its normal lock across a missing lookup.
+        # Wait for the actual reader to observe the miss before restoring the file.
+        credentials = guest.SHARED / "credentials/api-keys.json"
+        with ThreadPoolExecutor(max_workers=1) as pool, Path(str(credentials) + ".lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            offset = (guest.LOCAL / "api.log").stat().st_size
+            hidden = guest.execute(dict(action="hide", name="credentials"))
+            require("publisher-window-open", hidden["absent_after_hide"])
+            try:
+                pending = pool.submit(guest.execute, dict(action="read", index=3, token="reader"))
+                deadline = time.monotonic() + 5
+                observed = False
+                while time.monotonic() < deadline:
+                    lines = (guest.LOCAL / "api.log").read_bytes()[offset:].splitlines()
+                    for line in lines:
+                        try:
+                            fields = json.loads(line).get("fields", {})
+                        except (ValueError, UnicodeDecodeError):
+                            continue
+                        if (fields.get("message") == "credential authority lookup failed"
+                                and fields.get("stage") == "credential_file"
+                                and fields.get("error_kind") == "NotFound"):
+                            observed = True
+                            break
+                    if observed:
+                        break
+                    time.sleep(0.02)
+                require("reader-observed-missing-publication", observed and not pending.done())
+            finally:
+                try:
+                    guest.execute(dict(action="show", name="credentials"))
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+            reply = pending.result(timeout=10)
+            require("same-request-reopened-fresh-authority", reply["status"] == 200 and reply["exact"],
+                    status=reply["status"], exact=reply["exact"])
         require("same-public-response", len(set(failure_fingerprints)) == 1)
         result["passed"] = True
         save()
