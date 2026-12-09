@@ -252,6 +252,9 @@ func (v *version) handler(root, witness, witnessID string, allowed uint32) http.
 }
 
 func run(args []string) error {
+	if handled, err := importCommand(args); handled {
+		return err
+	}
 	if len(args) > 0 && (args[0] == "link-client" || args[0] == "link-server") {
 		return runProviderLink(args)
 	}

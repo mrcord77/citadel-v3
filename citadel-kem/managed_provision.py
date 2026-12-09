@@ -1,5 +1,6 @@
 """Resume operator-managed KEM provisioning and publish a verified recipient key."""
 import argparse
+from contextlib import contextmanager
 import fcntl
 import http.client
 import json
@@ -200,7 +201,32 @@ def wait_ready(operation):
     raise ValueError("provider did not become ready; inspect service.log")
 
 
-def run(root, operation_id, algorithm, provider, client, runtime_uid, application_uid, expected):
+@contextmanager
+def namespace_lock(root):
+    descriptor = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def run(root, operation_id, algorithm, provider, client, runtime_uid, application_uid, expected,
+        imported_credential=None, imported_version=None, _namespace_locked=False):
+    if _namespace_locked:
+        return _run(root, operation_id, algorithm, provider, client, runtime_uid, application_uid,
+                    expected, imported_credential, imported_version)
+    if os.geteuid() != 0:
+        raise ValueError("provisioning requires the trusted root operator")
+    root = Path(os.path.abspath(root))
+    managed_directory(root)
+    with namespace_lock(root):
+        return _run(root, operation_id, algorithm, provider, client, runtime_uid, application_uid,
+                    expected, imported_credential, imported_version)
+
+
+def _run(root, operation_id, algorithm, provider, client, runtime_uid, application_uid, expected,
+         imported_credential=None, imported_version=None):
     if os.geteuid() != 0:
         raise ValueError("provisioning requires the trusted root operator")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", operation_id):
@@ -211,6 +237,8 @@ def run(root, operation_id, algorithm, provider, client, runtime_uid, applicatio
         raise ValueError("use distinct non-root runtime and application UIDs")
     root = Path(os.path.abspath(root))
     managed_directory(root)
+    if imported_version is None and os.path.lexists(root / "imports" / operation_id):
+        raise ValueError("operation ID is reserved by customer import")
     operations = root / "operations"
     managed_directory(operations)
     publication = root / "publication"
@@ -223,6 +251,12 @@ def run(root, operation_id, algorithm, provider, client, runtime_uid, applicatio
     proposed = dict(algorithm=algorithm, provider=str(Path(provider).resolve()),
                     client=str(Path(client).resolve()), runtime_uid=runtime_uid,
                     application_uid=application_uid, expected=expected)
+    if imported_version is not None:
+        if not re.fullmatch(re.escape(algorithm) + r"-[0-9a-f]{64}", imported_version):
+            raise ValueError("invalid imported version")
+        proposed["imported_version"] = imported_version
+    elif imported_credential is not None:
+        raise ValueError("imported credential requires a pinned version")
     with private_file(operation / "operation.lock", "ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = operation / "operation.json"
@@ -250,7 +284,16 @@ def run(root, operation_id, algorithm, provider, client, runtime_uid, applicatio
         if not credential.exists():
             with tempfile.NamedTemporaryFile(dir=operation, delete=False) as staged:
                 try:
-                    subprocess.run([config["provider"], "generate", algorithm], stdout=staged, check=True)
+                    if imported_version is None:
+                        subprocess.run([config["provider"], "generate", algorithm], stdout=staged, check=True)
+                    else:
+                        if imported_credential is None:
+                            raise ValueError("imported credential is unavailable")
+                        with private_file(Path(imported_credential)) as source:
+                            material = source.read(4097)
+                            if len(material) > 4096:
+                                raise ValueError("imported credential is too large")
+                            staged.write(material)
                     staged.flush()
                     os.fchmod(staged.fileno(), 0o400)
                     os.fchown(staged.fileno(), runtime_uid, runtime_uid)
@@ -278,6 +321,8 @@ def run(root, operation_id, algorithm, provider, client, runtime_uid, applicatio
         if len(enrolled) != 1 or not (enrolled[0] / "active").is_file():
             raise ValueError("operation authority has an unexpected or disabled version")
         version = enrolled[0].name
+        if imported_version is not None and version != imported_version:
+            raise ValueError("enrolled key differs from approved imported version")
         if not re.fullmatch(re.escape(algorithm) + r"-[0-9a-f]{64}", version):
             raise ValueError("invalid enrolled version")
         managed_directory(enrolled[0], create=False)

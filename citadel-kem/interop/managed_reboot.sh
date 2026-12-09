@@ -5,6 +5,12 @@ if (( $# != 2 )); then
     echo "Usage: $0 INPUT_FOLDER NEW_RESULTS_FOLDER" >&2
     exit 2
 fi
+scenario=${CITADEL_VM_SCENARIO:-managed}
+case "$scenario" in
+    managed) guest=managed_guest.py ;;
+    import) guest=import_guest.py ;;
+    *) echo "CITADEL_VM_SCENARIO must be managed or import" >&2; exit 2 ;;
+esac
 accel=${CITADEL_VM_ACCEL:-tcg}
 case "$accel" in
     kvm) cpu=host ;;
@@ -23,12 +29,13 @@ module=${VIRTIO_BLK_MODULE:-$inputs/inputs/virtio_blk.ko}
 for file in "$inputs/inputs/provider-initrd.gz" "$inputs/inputs/kernel" \
             "$module" "$inputs/guest/client" \
             "$inputs/tools/busybox" "$inputs/tools/qemu-system-x86_64" \
-            "$here/managed_guest.py"; do
+            "$here/$guest"; do
     test -r "$file"
 done
 mkdir -p "$results/overlay"
 g="$results/overlay"
-cp "$here/managed_guest.py" "$here/check.py" "$source_root/sender_publication.py" "$g/"
+cp "$here/$guest" "$g/scenario_guest.py"
+cp "$here/check.py" "$source_root/sender_publication.py" "$g/"
 cp "$source_root"/managed*.py "$g/"
 cp "${MANAGED_CLIENT:-$inputs/guest/client}" "$g/client"
 # Overlay a fresh build when the base image carries an earlier provider.
@@ -63,9 +70,9 @@ if ! mount -t ext4 /dev/vda /store; then
     echo MANAGED_GUEST_SETUP=store_mount_failed
     poweroff -f
 fi
-sha256sum /bin/service /client /managed_provision.py /managed_guest.py
+sha256sum /bin/service /client /managed*.py /sender_publication.py /scenario_guest.py
 phase=$(cat /phase)
-python3 /managed_guest.py "$phase"
+python3 /scenario_guest.py "$phase"
 result=$?
 for process in /proc/[0-9]*; do
     pid=${process##*/}
@@ -88,7 +95,7 @@ export LD_LIBRARY_PATH="$inputs/tools/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     printf 'source_revision='
     git -c safe.directory="$source_root/.." -C "$source_root/.." rev-parse HEAD
     git -c safe.directory="$source_root/.." -C "$source_root/.." status --short
-    echo "accel=$accel"
+    echo "accel=$accel scenario=$scenario"
     uname -a
     "$inputs/tools/qemu-system-x86_64" --version | head -1
 } >"$results/environment.txt" 2>&1
@@ -107,12 +114,25 @@ for phase in prepare restore; do
     result=$?
     set -e
     echo "$result" >"$results/$phase.host-exit"
-    grep -E '^GUEST_BOOT|^MANAGED_|^PASS |^CUT_PASS |^PREPARED |^RESTORE_PASS |^PENDING_' "$results/$phase.serial.log" || true
+    grep -E '^GUEST_BOOT|^MANAGED_|^PASS |^CUT_PASS |^PREPARED |^RESTORE_PASS |^PENDING_|^IMPORT_' "$results/$phase.serial.log" || true
     if (( result != 0 )) || ! grep -q '^MANAGED_GUEST_EXIT=0' "$results/$phase.serial.log"; then
         echo "Managed $phase failed. Keep $results for diagnosis." >&2
         exit 1
     fi
     for algorithm in xwing ml-kem-768 ml-kem-1024; do
+        if [[ "$scenario" == import ]]; then
+            if [[ "$phase" == prepare ]]; then
+                for stage in packet unwrapped activated consumed; do
+                    grep -q "^IMPORT_CUT_PASS $algorithm $stage" "$results/$phase.serial.log"
+                done
+                grep -q "^IMPORT_PREPARED $algorithm preimport_exact=true tamper_denied=true wrong_job_denied=true retry_same=true" "$results/$phase.serial.log"
+                grep -q "^IMPORT_PENDING $algorithm" "$results/$phase.serial.log"
+            else
+                grep -q "^IMPORT_RESTORED $algorithm preimport_exact=true retry_same=true retired_denied=true reimport_denied=true" "$results/$phase.serial.log"
+                grep -q "^IMPORT_PENDING_RESUMED $algorithm same_credential=true exact=true" "$results/$phase.serial.log"
+            fi
+            continue
+        fi
         if [[ "$phase" == prepare ]]; then
             grep -q "^PREPARED $algorithm exact=true retired_denied=true" "$results/$phase.serial.log"
             grep -q "^PENDING_ON_DISK $algorithm" "$results/$phase.serial.log"
