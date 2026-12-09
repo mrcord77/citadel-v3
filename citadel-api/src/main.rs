@@ -295,9 +295,16 @@ impl ApiKeyStore {
     }
 
     fn read_effective(path: &str, authority: &CredentialRevocations) -> std::io::Result<Self> {
-        let mut store = Self::read_current(path)?;
+        let report_lookup = |stage: &'static str, error: &std::io::Error| {
+            tracing::warn!(stage, error_kind = ?error.kind(), os_error = ?error.raw_os_error(),
+                "credential authority lookup failed");
+        };
+        let mut store =
+            Self::read_current(path).inspect_err(|err| report_lookup("credential_file", err))?;
         if let Some((history, deployment)) = authority {
-            let revoked = history.revoked_credentials(deployment)?;
+            let revoked = history
+                .revoked_credentials(deployment)
+                .inspect_err(|err| report_lookup("credential_checkpoint", err))?;
             for entry in &mut store.keys {
                 if revoked.contains(&entry.id) {
                     entry.active = false;
@@ -308,9 +315,36 @@ impl ApiKeyStore {
     }
 
     async fn snapshot(path: String, authority: CredentialRevocations) -> Result<Self, StatusCode> {
-        let result =
-            tokio::task::spawn_blocking(move || Self::read_effective(&path, &authority)).await;
+        let result = tokio::task::spawn_blocking(move || {
+            let read = || Self::read_effective(&path, &authority);
+            if authority.is_some() {
+                Self::read_published_snapshot(&path, read)
+            } else {
+                read()
+            }
+        })
+        .await;
         checked_snapshot("credential_snapshot", result)
+    }
+
+    // A remote lookup can miss during publication. Reopen the complete authority
+    // once under the same stable lock as its publisher. Never reuse a prior decision.
+    fn read_published_snapshot<T>(
+        path: &str,
+        mut read: impl FnMut() -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        match read() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let lock = std::fs::File::open(format!("{path}.lock"))?;
+                lock.lock_shared()?;
+                let fresh = read();
+                if fresh.is_ok() {
+                    tracing::warn!("credential snapshot recovered after locked reopen");
+                }
+                fresh
+            }
+            result => result,
+        }
     }
 
     // The lock lives at a stable path because save atomically replaces the JSON inode.
@@ -492,6 +526,48 @@ mod credential_mutation_tests {
         std::fs::remove_file(&path).unwrap();
         assert!(ApiKeyStore::read_current(path_str).is_err());
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn missing_snapshot_reopens_once_under_publication_lock() {
+        use std::io::{Error, ErrorKind};
+        let dir = std::env::temp_dir().join(generate_key_id());
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("credentials");
+        let path = path.to_str().unwrap();
+        let writer = ApiKeyStore::writer_lock(path).unwrap();
+        writer.unlock().unwrap();
+
+        for (initial, subsequent, expected_calls) in [
+            (ErrorKind::NotFound, Ok(()), 2),
+            (ErrorKind::NotFound, Err(ErrorKind::NotFound), 2),
+            (ErrorKind::InvalidData, Ok(()), 1),
+            (ErrorKind::PermissionDenied, Ok(()), 1),
+        ] {
+            let mut calls = 0;
+            let result = ApiKeyStore::read_published_snapshot(path, || {
+                calls += 1;
+                if calls == 1 {
+                    return Err(Error::from(initial));
+                }
+                assert!(matches!(
+                    writer.try_lock(),
+                    Err(std::fs::TryLockError::WouldBlock)
+                ));
+                subsequent.map_err(Error::from)
+            });
+            let expected = if expected_calls == 1 {
+                Err(initial)
+            } else {
+                subsequent
+            };
+            assert_eq!(result.map_err(|e| e.kind()), expected);
+            assert_eq!(calls, expected_calls);
+            writer.try_lock().unwrap();
+            writer.unlock().unwrap();
+        }
+        drop(writer);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
