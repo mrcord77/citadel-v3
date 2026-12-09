@@ -208,6 +208,12 @@ async def launch(inputs, results, guest, role, ports, children):
             stream.truncate(64 * 1024 * 1024)
         subprocess.run(["mkfs.ext4", "-q", "-F", checkpoint], check=True)
         args += ["-drive", f"file={checkpoint},format=raw,if=virtio,cache=none"]
+    network = os.environ.get("CITADEL_VM_NETWORK", "socket")
+    if network == "tap":
+        index = {"authority": 0, "first": 1, "second": 2}[role]
+        args += ["-netdev", f"tap,id=net,ifname=a6tap{index},script=no,downscript=no",
+                 "-device", f"virtio-net-pci,romfile=,netdev=net,mac=52:54:00:00:00:0{index+1}"]
+    elif role == "authority":
         for i, port in enumerate(ports):
             args += ["-netdev", f"socket,id=s{i},listen=127.0.0.1:{port}", "-netdev", f"hubport,id=h{i},hubid=0,netdev=s{i}"]
         args += ["-netdev", "hubport,id=net,hubid=0", "-device", "virtio-net-pci,romfile=,netdev=net,mac=52:54:00:00:00:01"]
@@ -247,6 +253,35 @@ async def main(trial=None, overlay_files=()):
                   "virtualization": {"acceleration": os.environ.get("CITADEL_VM_ACCEL", "tcg"),
                                      "disk_root": str(Path(os.environ.get("CITADEL_VM_DISK_ROOT", str(output))).resolve())},
                   "nfs_packages": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in tools.parent.glob("*.deb")}}
+    (output / "input-manifest.json").write_text(json.dumps(provenance, indent=2))
+    network = os.environ.get("CITADEL_VM_NETWORK", "socket")
+    if network not in ("socket", "tap"):
+        raise ValueError("unsupported virtual network")
+    if network == "tap":
+        current_ns = os.readlink("/proc/self/ns/net")
+        if current_ns == os.readlink("/proc/1/ns/net"):
+            raise RuntimeError("TAP requires a dedicated unshared network namespace")
+        routes = subprocess.check_output(["ip", "route", "show"], text=True)
+        links = json.loads(subprocess.check_output(["ip", "-j", "link", "show"], text=True))
+        if routes.strip() or {link["ifname"] for link in links} != {"lo"}:
+            raise RuntimeError("network namespace must initially contain only loopback and no routes")
+        for name in ("all", "default"):
+            setting = Path("/proc/sys/net/ipv6/conf") / name / "disable_ipv6"
+            if setting.exists():
+                setting.write_text("1")
+        subprocess.run(["ip", "link", "add", "a6bridge", "type", "bridge"], check=True)
+        subprocess.run(["ip", "link", "set", "a6bridge", "up"], check=True)
+        for index in range(3):
+            name = f"a6tap{index}"
+            subprocess.run(["ip", "tuntap", "add", "dev", name, "mode", "tap"], check=True)
+            subprocess.run(["ip", "link", "set", name, "master", "a6bridge"], check=True)
+            subprocess.run(["ip", "link", "set", name, "up"], check=True)
+        isolation = dict(namespace=current_ns, routes=subprocess.check_output(["ip", "route", "show"], text=True),
+                         addresses=json.loads(subprocess.check_output(["ip", "-j", "address", "show"], text=True)))
+        assert not isolation["routes"].strip()
+        assert all(not link["addr_info"] for link in isolation["addresses"] if link["ifname"] != "lo")
+        (output / "network-isolation.json").write_text(json.dumps(isolation, indent=2))
+    provenance["virtualization"]["network"] = network
     (output / "input-manifest.json").write_text(json.dumps(provenance, indent=2))
     ports = [available_port(), available_port()]
     children = []
@@ -308,7 +343,11 @@ async def main(trial=None, overlay_files=()):
                 from distributed_credential_trial import run
                 decisions = await run(rpc, partition, reconnect)
             else:
+                server_before = await authority.command(["cat", "/proc/net/rpc/nfsd"])
+                (output / "authority.nfs-before.json").write_text(json.dumps(server_before, indent=2))
                 decisions = await trial(guests, output, facts)
+                server_after = await authority.command(["cat", "/proc/net/rpc/nfsd"])
+                (output / "authority.nfs-after.json").write_text(json.dumps(server_after, indent=2))
             await asyncio.gather(first.scenario("stop"), second.scenario("stop"))
             for vm in (first, second, authority):
                 await vm.command(["sync"])

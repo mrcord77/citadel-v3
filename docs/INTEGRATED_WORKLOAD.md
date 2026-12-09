@@ -23,12 +23,15 @@ Use the input layout from the [distributed authority rehearsal](DISTRIBUTED_CRED
 
 ```sh
 export CITADEL_VM_ACCEL=kvm
+export CITADEL_VM_NETWORK=tap
 export CITADEL_VM_DISK_ROOT="$FRESH_DISKS"
 export CITADEL_A6_SECONDS=300 CITADEL_A6_CONCURRENCY=4 CITADEL_A6_SEED=90701
 export CITADEL_A6_LIFECYCLE=1
-python3 scripts/security/sustained_credential_vm.py "$VM_INPUTS" "$NFS_TOOLS_ROOT" \
+unshare --net python3 scripts/security/sustained_credential_vm.py "$VM_INPUTS" "$NFS_TOOLS_ROOT" \
   "$API" "$CLI" scripts/security/distributed_credential_guest.py "$FRESH_OUTPUT"
 ```
+
+Run this command from a Linux shell with permission to create the isolated network namespace, TAP interfaces and KVM virtual machines. The namespace has a private Ethernet bridge and no uplink.
 
 For the low-concurrency baseline, use one client per service and disable the management actions. For confirmation, check two separately initialized runs with the same settings. The analysis verifies the per-request files against the hashes recorded by the controller.
 

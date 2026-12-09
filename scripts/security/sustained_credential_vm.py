@@ -71,6 +71,9 @@ async def workload_trial(guests, output, facts):
     for role, vm in guests.items():
         before[role] = await control(vm, "disk", paths=["/local"])
     before["authority"] = await control(guests["first"], "disk", paths=["/shared", "/shared/checkpoint"])
+    for role, vm in guests.items():
+        snapshot = await vm.command(["sh", "-c", "cat /proc/net/rpc/nfs /proc/self/mountstats"])
+        (output / f"{role}.nfs-before.json").write_text(json.dumps(snapshot, indent=2))
     host_load_start = time.monotonic_ns()
     await asyncio.gather(*(event("workload-launch", role, control(vm, "launch", seconds=duration,
         concurrency=concurrency, seed=seed + index, label=label)) for index, (role, vm) in enumerate(guests.items())))
@@ -107,6 +110,9 @@ async def workload_trial(guests, output, facts):
                 raise RuntimeError("workload completion timed out")
             await asyncio.sleep(5)
     host_load_end = time.monotonic_ns()
+    for role, vm in guests.items():
+        snapshot = await vm.command(["sh", "-c", "cat /proc/net/rpc/nfs /proc/self/mountstats"])
+        (output / f"{role}.nfs-after.json").write_text(json.dumps(snapshot, indent=2))
     raw = {}
     for role, vm in guests.items():
         for suffix in ("requests.jsonl", "resources.jsonl", "summary.json"):
