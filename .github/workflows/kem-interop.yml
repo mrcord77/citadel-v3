@@ -33,9 +33,7 @@ jobs:
           install -m 755 "$RUNNER_TEMP/citadel-versioned-kem" "$service"
           sudo python3 interop/check.py "$service" interop/target/debug/citadel-kem-independent-client
       - name: Import customer-originated keys and recover persisted messages
-        run: |
-          sudo bash interop/import_linux.sh "$RUNNER_TEMP/citadel-versioned-kem" interop/target/debug/citadel-kem-independent-client
-          sudo python3 interop/custody_import_controls.py "$RUNNER_TEMP/citadel-versioned-kem" interop/target/debug/citadel-kem-independent-client
+        run: sudo bash interop/import_linux.sh "$RUNNER_TEMP/citadel-versioned-kem" interop/target/debug/citadel-kem-independent-client
       - name: Audit service and independent client dependencies
         run: |
           go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

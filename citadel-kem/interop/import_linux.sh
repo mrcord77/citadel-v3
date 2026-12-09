@@ -30,3 +30,6 @@ cd "$work"
 for phase in prepare restore; do
     unshare --pid --fork --mount-proc python3 "$scenario" "$phase"
 done
+if [[ $# == 2 ]]; then
+    unshare --pid --fork --mount-proc python3 "$here/custody_import_controls.py" "$work/provider" "$work/client"
+fi
