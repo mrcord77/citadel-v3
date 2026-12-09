@@ -19,7 +19,9 @@ cp /usr/bin/{setpriv,curl} "$g/usr/bin/"
 cp "$server" "$g/bin/service"
 cp "$client" "$g/bin/client"
 case "${CITADEL_KEM_VM_CASE:-interop}" in
-  interop) cp "$testfile" "$g/check.py" ;;
+  interop)
+    cp "$testfile" "$(dirname "$testfile")/publication_rotation.py" "$(dirname "$testfile")/../sender_publication.py" "$g/"
+    ;;
   release-peer)
     mkdir -p "$g/citadel-kem/"{hqc,interop}
     cp "$(dirname "$testfile")/../hqc/"{release_peer,release_lease,dual_custody,link_fixture}.py "$g/citadel-kem/hqc/"
@@ -111,7 +113,8 @@ elif [ -e /records-test ]; then
     /usr/bin/python3 /check.py /bin/client /bin/service
   fi
 else
-  /usr/bin/python3 /check.py /bin/service /bin/client
+  /usr/bin/python3 /check.py /bin/service /bin/client &&
+    /usr/bin/python3 /publication_rotation.py /bin/service /bin/client /sender_publication.py
 fi
 echo KEM_GUEST_EXIT=$?
 poweroff -f
