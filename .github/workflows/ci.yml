@@ -37,6 +37,11 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace
 
+      - name: Recover offline master rotation at interrupted publication boundaries
+        run: |
+          private_dir=$(mktemp -d)
+          python3 scripts/security/test_offline_master_rekey.py --bin-dir target/debug --work-dir "$private_dir/rotation"
+
       - name: Check API workload verifies plaintext with both binary slots
         run: >-
           python3 scripts/security/compare_api_decrypt.py target/debug/citadel-api target/debug/citadel-api
