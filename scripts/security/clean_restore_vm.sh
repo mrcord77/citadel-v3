@@ -48,16 +48,21 @@ fi
 if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
     : "${RELEASE_PUBLIC_KEY:?supply independently copied public key}"
     : "${RELEASE_COMMIT:?supply expected source commit}"
-    cp -a "$RELEASE_CANDIDATE" "$g/release-candidate"
+    # This explicit negative control must fail in the guest before Citadel runs.
+    if [[ ${RELEASE_OMIT_CANDIDATE:-0} != 1 ]]; then
+        cp -a "$RELEASE_CANDIDATE" "$g/release-candidate"
+    fi
     cp "$RELEASE_PUBLIC_KEY" "$g/release-public.pem"
     cp "$source_root/scripts/release/candidate.py" "$g/verify_candidate.py"
     printf '%s\n' "$RELEASE_COMMIT" >"$g/release-commit"
+    touch "$g/release-enabled"
 fi
 printf '%s\n' "$rekey" >"$g/rekey-enabled"
 cat >"$g/init" <<'INIT'
 #!/bin/sh
 export PATH=/usr/bin:/bin
 /bin/busybox --install -s /bin
+chmod 0755 / /bin /usr /usr/bin /usr/lib
 mount -t devtmpfs dev /dev
 mount -t proc proc /proc
 mount -t sysfs sys /sys
@@ -100,13 +105,15 @@ def run(*args):
 
 phase = sys.argv[1]
 rekey = Path('/rekey-enabled').read_text().strip() == '1'
-if Path('/release-candidate').exists():
+if Path('/release-enabled').exists():
+    assert Path('/release-candidate').is_dir(), 'requested release candidate is missing'
     run('python3', '/verify_candidate.py', 'verify', '--candidate', '/release-candidate',
         '--public-key', '/release-public.pem', '--source-commit', Path('/release-commit').read_text().strip())
     for name in ('citadel-api', 'citadel', 'citadel-rekey-artifact'):
         assert Path('/bin', name).read_bytes() == Path('/release-candidate/bin', name).read_bytes(), name
     assert Path('/offline_master_rekey.py').read_bytes() == Path('/release-candidate/tools/offline_master_rekey.py').read_bytes()
-    print('RELEASE_GUEST_VERIFIED phase=' + phase + ' signature=true source=true executed_bytes_match=true', flush=True)
+    print('RELEASE_GUEST_VERIFIED phase=' + phase + ' source=' + Path('/release-commit').read_text().strip() +
+          ' signature=true executed_bytes_match=true', flush=True)
 if phase == 'prepare':
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
@@ -179,7 +186,7 @@ elif phase == 'resume':
     print('REKEY_RESUMED verified=true', flush=True)
 else:
     run('python3', '/clean_restore_guest.py', 'restore')
-    if Path('/release-candidate').exists():
+    if Path('/release-enabled').exists():
         run('/release-candidate/bin/citadel', '--help')
         # The helper uses positional arguments and may print usage with a nonzero exit.
         proc = subprocess.run(['/release-candidate/bin/citadel-rekey-artifact', '--help'], capture_output=True)
@@ -203,7 +210,7 @@ phases=(prepare restore)
 if (( rekey )); then phases=(prepare resume restore); fi
 for phase in "${phases[@]}"; do
     printf '%s\n' "$phase" >"$g/phase"
-    (cd "$g"; find . -type f -print | sort | "$inputs/tools/busybox" cpio -o -H newc 2>/dev/null | gzip -1) >"$results/$phase.overlay.gz"
+    (cd "$g"; find . -mindepth 1 -print | sort | "$inputs/tools/busybox" cpio -o -H newc 2>/dev/null | gzip -1) >"$results/$phase.overlay.gz"
     cat "$inputs/inputs/provider-initrd.gz" "$results/$phase.overlay.gz" >"$results/$phase.initrd.gz"
     disks=(-drive "file=$results/package.raw,format=raw,if=virtio,cache=none,readonly=on")
     if [[ "$phase" != restore ]]; then
@@ -244,10 +251,16 @@ for phase in "${phases[@]}"; do
         [[ "$status" == 0 ]]
         grep -q '^CLEAN_RESTORE_GUEST_EXIT=0' "$results/$phase.serial.log"
     fi
+    if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
+        grep -q "^RELEASE_GUEST_VERIFIED phase=$phase source=$RELEASE_COMMIT signature=true executed_bytes_match=true" "$results/$phase.serial.log"
+    fi
 done
 grep -q '^CLEAN_RESTORE_PASS archive=0 ' "$results/restore.serial.log"
 grep -q '^CLEAN_RESTORE_PASS archive=1 ' "$results/restore.serial.log"
 boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -u | wc -l)
 [[ "$boots" == "${#phases[@]}" ]]
+if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
+    grep -q '^RELEASE_CLEAN_VM_PASS ' "$results/restore.serial.log"
+fi
 (cd "$results"; find overlay -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum *.serial.log *.host-exit *.raw environment.txt) >"$results/SHA256SUMS"
 echo "CLEAN_RESTORE_VM_PASS distinct_boots=$boots source_disk_detached=true"
