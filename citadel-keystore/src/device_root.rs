@@ -109,7 +109,7 @@ impl DeviceRootProvider {
         if bytes.len() < 28 {
             return Err("device ciphertext too short".into());
         }
-        Ok(format!("dkw:{}", &*value))
+        Ok(format!("dkw:{}", *value))
     }
 
     pub fn unwrap(
