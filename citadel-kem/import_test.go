@@ -85,6 +85,106 @@ func TestImportedSeedHPKERoundTrip(t *testing.T) {
 	}
 }
 
+func TestImportedCustodyCredentials(t *testing.T) {
+	for algorithm := range algorithms {
+		if _, err := importTransportFor(algorithm); err != nil {
+			continue
+		}
+		for _, profile := range []string{"guarded", "release"} {
+			t.Run(algorithm+"/"+profile, func(t *testing.T) {
+				dir, context, seedPath, _, _, version := importFixture(t, algorithm)
+				witness := filepath.Join(dir, "witness")
+				if err := os.Mkdir(witness, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := initWitness(witness); err != nil {
+					t.Fatal(err)
+				}
+				private, public := filepath.Join(dir, "bound-private"), filepath.Join(dir, "bound-public")
+				if err := run([]string{"import-job-create-" + profile, algorithm, version, context, private, public, witness}); err != nil {
+					t.Fatal(err)
+				}
+				envelope, credential := filepath.Join(dir, "wrapped"), filepath.Join(dir, "credential")
+				if err := importWrap(public, seedPath, envelope, jobFingerprint(t, public)); err != nil {
+					t.Fatal(err)
+				}
+				if err := importUnwrap(private, envelope, context, version, credential); err == nil {
+					t.Fatal("single-authority command accepted bound import")
+				}
+				otherProfile := "guarded"
+				if profile == "guarded" {
+					otherProfile = "release"
+				}
+				if err := run([]string{"import-unwrap-" + otherProfile, private, envelope, context, version, credential, witness}); err == nil {
+					t.Fatal("different custody mode accepted")
+				}
+				otherWitness := filepath.Join(dir, "other-witness")
+				os.Mkdir(otherWitness, 0700)
+				initWitness(otherWitness)
+				if err := run([]string{"import-unwrap-" + profile, private, envelope, context, version, credential, otherWitness}); err == nil {
+					t.Fatal("different witness accepted")
+				}
+				if _, err := os.Stat(credential); !os.IsNotExist(err) {
+					t.Fatal("failed unwrap published credential")
+				}
+				if err := run([]string{"import-unwrap-" + profile, private, envelope, context, version, credential, witness}); err != nil {
+					t.Fatal(err)
+				}
+				id, _ := readWitness(witness)
+				binding := id
+				if profile == "release" {
+					binding = "release-v1:" + id
+				}
+				loaded, err := load(algorithm, credential, binding)
+				if err != nil || loaded.id != version {
+					t.Fatalf("bound key identity changed: %v", err)
+				}
+				seed, _ := os.ReadFile(seedPath)
+				actual, _ := os.ReadFile(credential)
+				if !bytes.Equal(actual, append([]byte(seedPrefix(algorithm, binding)), seed...)) {
+					t.Fatal("import changed customer key bytes")
+				}
+				if _, err := load(algorithm, credential, ""); err == nil {
+					t.Fatal("bound credential accepted as single-authority key")
+				}
+			})
+		}
+	}
+}
+
+func TestImportCustodyAuthenticatedByEnvelope(t *testing.T) {
+	dir, context, seed, private, public, version := importFixture(t, "xwing")
+	var secret importPrivate
+	if err := importJSON(private, &secret, true); err != nil {
+		t.Fatal(err)
+	}
+	secret.Public.Custody = &importCustody{"guarded", strings.Repeat("1", 64)}
+	boundPrivate, boundPublic := filepath.Join(dir, "bound-private"), filepath.Join(dir, "bound-public")
+	importWriteJSON(boundPrivate, secret, 0400)
+	importWriteJSON(boundPublic, secret.Public, 0644)
+	envelope := filepath.Join(dir, "wrapped")
+	if err := importWrap(boundPublic, seed, envelope, jobFingerprint(t, boundPublic)); err != nil {
+		t.Fatal(err)
+	}
+	// Alter both local metadata and expected profile. HPKE must still reject
+	// the packet sealed for the original custody policy.
+	secret.Public.Custody.Profile = "release"
+	tampered := filepath.Join(dir, "tampered-private")
+	importWriteJSON(tampered, secret, 0400)
+	output := filepath.Join(dir, "credential")
+	if err := importUnwrapWithCustody(tampered, envelope, context, version, output, secret.Public.Custody); err == nil || !strings.Contains(err.Error(), "authentication failed") {
+		t.Fatalf("custody edit bypassed HPKE authentication: %v", err)
+	}
+	if _, err := os.Stat(output); !os.IsNotExist(err) {
+		t.Fatal("tampered policy created credential")
+	}
+	// Historical descriptors omit custody completely so their context stays stable.
+	raw, _ := os.ReadFile(public)
+	if bytes.Contains(raw, []byte("custody")) {
+		t.Fatal("legacy job encoding changed")
+	}
+}
+
 func TestImportBindingAndCorruption(t *testing.T) {
 	dir, context, seedPath, private, public, version := importFixture(t, "ml-kem-768")
 	envelope := filepath.Join(dir, "wrapped")

@@ -69,6 +69,7 @@ jobs:
           cargo build --locked -p citadel-api --features hqc-records
           sudo /usr/bin/python3 hqc/native_api.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem"
           cargo build --locked -p citadel-signer --bin citadel-custodian
+          sudo env PATH="$PATH" unshare --mount --pid --fork --mount-proc /usr/bin/python3 hqc/customer_pair_trial.py "$CITADEL_HQC_BUILD/citadel-kem" interop/target/debug/citadel-kem-independent-client hqc/client.mjs ../target/debug/citadel-custodian
           sudo /usr/bin/python3 hqc/external_approval.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian
           sudo /usr/bin/python3 hqc/release_trial.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian
           cargo build --locked -p citadel-signer --bin citadel-release-request

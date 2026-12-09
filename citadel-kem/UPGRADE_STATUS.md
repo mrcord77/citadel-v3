@@ -12,6 +12,8 @@ This register tracks five upgrade areas for the opt-in Linux provider deployment
 
 ## Current local completion
 
+The [customer import workflow](CUSTOMER_KEY_IMPORT.md) supports a retained witness and ciphertext-specific release approvals. An X-Wing and HQC pair uses two component imports and two witnesses. The [paired import test](hqc/customer_pair_trial.py) encrypts its payload before import and exercises both providers and lease withdrawal. Device-backed root wrapping is a separate [opt-in profile](../docs/DEVICE_ROOT_PROVIDER.md).
+
 The implemented local workflow covers project-key migration, independently bound release requests, file-root/domain recovery and the deployed provider operations. The ML-KEM release provider stays pinned to 0.3.3 because the candidate's recorded performance gate remains inconclusive. The private-byte timing question remains open.
 
 Two fresh integrated invoice sessions also recovered complete services on new provider kernels, preserved credential and provider denials, restored the custodian seeds and issued fresh release approvals. Individual provider health diagnostics identified each outage. Separate Docker, systemd and Kubernetes restarts retained exact records and replay/revocation decisions. All local environments shared one physical machine.

@@ -44,7 +44,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         ["sign-release", path, witness, version, ciphertext, start, end] => {
             let canonical_hash=|s:&str|s.len()==64 && s.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-            let key=version.strip_prefix("xwing-").or_else(||version.strip_prefix("hqc-1-v5.1-"));
+            let key=["xwing-", "ml-kem-768-", "ml-kem-1024-", "hqc-1-v5.1-"]
+                .iter().find_map(|prefix| version.strip_prefix(prefix));
             if !canonical_hash(witness) || !canonical_hash(ciphertext) || !key.is_some_and(canonical_hash) {
                 return Err("invalid release target".into());
             }

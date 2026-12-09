@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 import fcntl
 import http.client
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -50,6 +51,9 @@ def validate_operation(operation):
     for directory in (root, root / "operations", root / "publication", operation):
         managed_directory(directory, create=False)
     config = configuration(operation)
+    policy = custody_policy(root, config.get("custody", "single"), config.get("witness"))
+    if config.get("witness_id") != policy.get("witness_id"):
+        raise ValueError("operation witness differs from retained custody")
     if config.get("version"):
         managed_directory(operation / "authority", create=False)
         if not re.fullmatch(re.escape(config["algorithm"]) + r"-[0-9a-f]{64}", config["version"]):
@@ -100,6 +104,88 @@ def write_json(path, value):
             Path(staged.name).unlink(missing_ok=True)
 
 
+
+def custody_policy(root, custody="single", witness=None):
+    if custody not in ("single", "guarded", "release"):
+        raise ValueError("invalid custody profile")
+    if (custody == "single") != (witness is None):
+        raise ValueError("guarded and release custody require an explicit witness")
+    proposed = dict(custody=custody)
+    if witness is not None:
+        witness = Path(os.path.abspath(witness))
+        managed_directory(witness, create=False)
+        descriptor = os.open(witness / "witness-id", os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "rb") as source:
+            info = os.fstat(source.fileno())
+            value = source.read(65).decode("ascii")
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+                    or not re.fullmatch(r"[0-9a-f]{64}", value)):
+                raise ValueError("invalid trusted witness identity")
+        proposed.update(witness=str(witness), witness_id=value)
+    policy = root / "custody.json"
+    if os.path.lexists(policy):
+        with private_file(policy) as source:
+            if json.load(source) != proposed:
+                raise ValueError("recipient custody differs from its retained policy")
+    else:
+        for parent, filename in ((root / "operations", "operation.json"),
+                                 (root / "imports", "intent.json")):
+            if not parent.exists():
+                continue
+            managed_directory(parent, create=False)
+            for directory in parent.iterdir():
+                if directory.name.startswith(".") or not directory.is_dir():
+                    continue
+                managed_directory(directory, create=False)
+                path = directory / filename
+                if not path.exists():
+                    if custody != "single":
+                        raise ValueError("existing recipient requires an explicit custody migration")
+                    continue
+                with private_file(path) as source:
+                    retained = json.load(source)
+                if retained.get("custody", "single") != "single":
+                    raise ValueError("retained elevated custody is missing its recipient policy")
+                if custody != "single":
+                    raise ValueError("existing recipient requires an explicit custody migration")
+    return proposed
+
+
+def commit_custody_policy(root, policy):
+    if policy["custody"] != "single":
+        write_json(root / "custody.json", policy)
+
+
+
+def custody_command(config, command, *arguments):
+    custody = config.get("custody", "single")
+    result = [config["provider"], command if custody == "single" else command + "-" + custody]
+    result.extend(map(str, arguments))
+    if custody != "single":
+        result.append(config["witness"])
+    return result
+
+
+def verification_files(directory):
+    result = {}
+    for name in ("public", "ciphertext", "sender-secret", "record"):
+        with private_file(Path(directory) / name) as source:
+            data = source.read(32769)
+        if not data or len(data) > 32768:
+            raise ValueError("invalid retained verification fixture")
+        result[name] = data
+    if len(result["sender-secret"]) != 32:
+        raise ValueError("invalid verification shared secret")
+    return result
+
+
+def verification_digest(files):
+    digest = hashlib.sha256()
+    for name, data in sorted(files.items()):
+        digest.update(name.encode() + b"\0" + len(data).to_bytes(8, "big") + data)
+    return digest.hexdigest()
+
+
 def request(endpoint, version, operation, body=None):
     with socket.socket(socket.AF_UNIX) as stream:
         stream.settimeout(5)
@@ -146,9 +232,9 @@ def serve(operation):
                          "os.setgroups([]);os.setgid(int(sys.argv[2]));os.setuid(int(sys.argv[2]));"
                          "os.execv(sys.argv[3],sys.argv[3:])")
             command = [sys.executable, "-c", bootstrap, str(listener.fileno()),
-                       str(config["runtime_uid"]), config["provider"], "serve", config["algorithm"],
-                       str(operation / "credential"), str(operation / "authority"),
-                       str(config["application_uid"])]
+                       str(config["runtime_uid"])] + custody_command(
+                           config, "serve", config["algorithm"], operation / "credential",
+                           operation / "authority", config["application_uid"])
             child = subprocess.Popen(command, pass_fds=(listener.fileno(),))
             def terminate(signum, frame):
                 child.terminate()
@@ -170,6 +256,11 @@ def ensure(operation):
 
 def probe(operation, functional=True):
     config = configuration(operation)
+    fixture = None
+    if functional and config.get("custody") == "release":
+        fixture = verification_files(config["verification"])
+        if verification_digest(fixture) != config["verification_sha256"]:
+            raise ValueError("verification fixture differs from committed receipt")
     os.umask(0o077)
     drop_identity(config["application_uid"])
     endpoint = operation / "socket"
@@ -180,8 +271,14 @@ def probe(operation, functional=True):
         return
     with tempfile.TemporaryDirectory() as workspace:
         directory = Path(workspace)
-        (directory / "public").write_bytes(public)
-        subprocess.run([config["client"], config["algorithm"], workspace], check=True)
+        if fixture is None:
+            (directory / "public").write_bytes(public)
+            subprocess.run([config["client"], config["algorithm"], workspace], check=True)
+        else:
+            if fixture["public"] != public:
+                raise ValueError("verification fixture public key differs from provider")
+            for name, data in fixture.items():
+                (directory / name).write_bytes(data)
         secret = request(endpoint, config["version"], "decapsulate",
                          (directory / "ciphertext").read_bytes())
         if len(secret) != 32 or secret != (directory / "sender-secret").read_bytes():
@@ -212,21 +309,25 @@ def namespace_lock(root):
 
 
 def run(root, operation_id, algorithm, provider, client, runtime_uid, application_uid, expected,
-        imported_credential=None, imported_version=None, _namespace_locked=False):
+        imported_credential=None, imported_version=None, _namespace_locked=False,
+        custody="single", witness=None, verification=None, verification_sha256=None):
     if _namespace_locked:
         return _run(root, operation_id, algorithm, provider, client, runtime_uid, application_uid,
-                    expected, imported_credential, imported_version)
+                    expected, imported_credential, imported_version, custody, witness,
+                    verification, verification_sha256)
     if os.geteuid() != 0:
         raise ValueError("provisioning requires the trusted root operator")
     root = Path(os.path.abspath(root))
     managed_directory(root)
     with namespace_lock(root):
         return _run(root, operation_id, algorithm, provider, client, runtime_uid, application_uid,
-                    expected, imported_credential, imported_version)
+                    expected, imported_credential, imported_version, custody, witness,
+                    verification, verification_sha256)
 
 
 def _run(root, operation_id, algorithm, provider, client, runtime_uid, application_uid, expected,
-         imported_credential=None, imported_version=None):
+         imported_credential=None, imported_version=None, custody="single", witness=None,
+         verification=None, verification_sha256=None):
     if os.geteuid() != 0:
         raise ValueError("provisioning requires the trusted root operator")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", operation_id):
@@ -237,6 +338,9 @@ def _run(root, operation_id, algorithm, provider, client, runtime_uid, applicati
         raise ValueError("use distinct non-root runtime and application UIDs")
     root = Path(os.path.abspath(root))
     managed_directory(root)
+    policy = custody_policy(root, custody, witness)
+    if custody == "release" and (verification is None or verification_sha256 is None):
+        raise ValueError("release custody requires a retained verification fixture")
     if imported_version is None and os.path.lexists(root / "imports" / operation_id):
         raise ValueError("operation ID is reserved by customer import")
     operations = root / "operations"
@@ -251,6 +355,16 @@ def _run(root, operation_id, algorithm, provider, client, runtime_uid, applicati
     proposed = dict(algorithm=algorithm, provider=str(Path(provider).resolve()),
                     client=str(Path(client).resolve()), runtime_uid=runtime_uid,
                     application_uid=application_uid, expected=expected)
+    if custody != "single":
+        proposed.update(policy)
+    if custody == "release":
+        proposed.update(verification=str(Path(verification).resolve()),
+                        verification_sha256=verification_sha256)
+        files = verification_files(verification)
+        if verification_digest(files) != verification_sha256:
+            raise ValueError("verification fixture differs from committed receipt")
+        if sender_publication.identity(algorithm, files["public"]) != imported_version:
+            raise ValueError("verification fixture differs from imported key")
     if imported_version is not None:
         if not re.fullmatch(re.escape(algorithm) + r"-[0-9a-f]{64}", imported_version):
             raise ValueError("invalid imported version")
@@ -268,6 +382,7 @@ def _run(root, operation_id, algorithm, provider, client, runtime_uid, applicati
             if any(entry.name != "operation.lock" for entry in operation.iterdir()):
                 raise ValueError("operation state is missing; restore the retained state before retrying")
             config = proposed
+            commit_custody_policy(root, policy)
             write_json(state, config)
         current = current_publication(publication)
         if current != expected and current != config.get("version"):
@@ -285,7 +400,8 @@ def _run(root, operation_id, algorithm, provider, client, runtime_uid, applicati
             with tempfile.NamedTemporaryFile(dir=operation, delete=False) as staged:
                 try:
                     if imported_version is None:
-                        subprocess.run([config["provider"], "generate", algorithm], stdout=staged, check=True)
+                        subprocess.run(custody_command(config, "generate", algorithm),
+                                       stdout=staged, check=True)
                     else:
                         if imported_credential is None:
                             raise ValueError("imported credential is unavailable")
@@ -315,7 +431,7 @@ def _run(root, operation_id, algorithm, provider, client, runtime_uid, applicati
         if not enrolled and config.get("version"):
             raise ValueError("persisted enrollment is missing; restore it before retrying")
         if not enrolled:
-            subprocess.run([config["provider"], "enroll", algorithm, str(credential), str(authority)],
+            subprocess.run(custody_command(config, "enroll", algorithm, credential, authority),
                            stdout=subprocess.DEVNULL, check=True)
             enrolled = [entry for entry in authority.iterdir() if not entry.name.startswith(".enrolling-")]
         if len(enrolled) != 1 or not (enrolled[0] / "active").is_file():

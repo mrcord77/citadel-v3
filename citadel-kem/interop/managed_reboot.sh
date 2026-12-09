@@ -9,7 +9,8 @@ scenario=${CITADEL_VM_SCENARIO:-managed}
 case "$scenario" in
     managed) guest=managed_guest.py ;;
     import) guest=import_guest.py ;;
-    *) echo "CITADEL_VM_SCENARIO must be managed or import" >&2; exit 2 ;;
+    custody-import) guest=custody_import_guest.py ;;
+    *) echo "CITADEL_VM_SCENARIO must be managed, import or custody-import" >&2; exit 2 ;;
 esac
 accel=${CITADEL_VM_ACCEL:-tcg}
 case "$accel" in
@@ -38,6 +39,10 @@ cp "$here/$guest" "$g/scenario_guest.py"
 cp "$here/check.py" "$source_root/sender_publication.py" "$g/"
 cp "$source_root"/managed*.py "$g/"
 cp "${MANAGED_CLIENT:-$inputs/guest/client}" "$g/client"
+if [[ "$scenario" == custody-import ]]; then
+    cp "$here/import_guest.py" "$g/"
+    cp "${CITADEL_CUSTODIAN:?custody-import requires a freshly built custodian}" "$g/custodian"
+fi
 # Overlay a fresh build when the base image carries an earlier provider.
 if [[ -n ${MANAGED_PROVIDER:-} ]]; then
     mkdir "$g/bin"
@@ -70,7 +75,15 @@ if ! mount -t ext4 /dev/vda /store; then
     echo MANAGED_GUEST_SETUP=store_mount_failed
     poweroff -f
 fi
+if [ -b /dev/vdb ]; then
+    mkdir -p /witness
+    mount -t ext4 /dev/vdb /witness || {
+        echo MANAGED_GUEST_SETUP=witness_mount_failed
+        poweroff -f
+    }
+fi
 sha256sum /bin/service /client /managed*.py /sender_publication.py /scenario_guest.py
+[ ! -f /custodian ] || sha256sum /custodian /import_guest.py
 phase=$(cat /phase)
 python3 /scenario_guest.py "$phase"
 result=$?
@@ -84,17 +97,29 @@ done
 sleep 1
 sync
 umount /store || result=1
+[ ! -d /witness ] || umount /witness || result=1
 echo MANAGED_GUEST_EXIT=$result
 poweroff -f
 INIT
 chmod 755 "$g/init"
 truncate -s 128M "$results/store.raw"
 mkfs.ext4 -q -F "$results/store.raw"
+extra_disks=()
+if [[ "$scenario" == custody-import ]]; then
+    truncate -s 64M "$results/witness.raw"
+    mkfs.ext4 -q -F "$results/witness.raw"
+    extra_disks=(-drive "file=$results/witness.raw,format=raw,if=none,id=witness,cache=none" -device virtio-blk-pci,drive=witness)
+fi
 export LD_LIBRARY_PATH="$inputs/tools/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 {
     printf 'source_revision='
-    git -c safe.directory="$source_root/.." -C "$source_root/.." rev-parse HEAD
-    git -c safe.directory="$source_root/.." -C "$source_root/.." status --short
+    if [[ -n ${CITADEL_SOURCE_REVISION:-} ]]; then
+        printf '%s\n' "$CITADEL_SOURCE_REVISION"
+        printf 'source_status=%s\n' "${CITADEL_SOURCE_STATUS:-caller-supplied revision; see source checksums}"
+    else
+        git -c safe.directory="$source_root/.." -C "$source_root/.." rev-parse HEAD
+        git -c safe.directory="$source_root/.." -C "$source_root/.." status --short
+    fi
     echo "accel=$accel scenario=$scenario"
     uname -a
     "$inputs/tools/qemu-system-x86_64" --version | head -1
@@ -109,6 +134,7 @@ for phase in prepare restore; do
         -nodefaults -nic none -display none -serial stdio -monitor none -no-reboot \
         -drive "file=$results/store.raw,format=raw,if=none,id=store,cache=none" \
         -device virtio-blk-pci,drive=store \
+        "${extra_disks[@]}" \
         -kernel "$inputs/inputs/kernel" -initrd "$results/$phase.initrd.gz" \
         -append 'console=ttyS0 rdinit=/init panic=1 quiet' >"$results/$phase.serial.log" 2>&1
     result=$?
@@ -118,6 +144,13 @@ for phase in prepare restore; do
     if (( result != 0 )) || ! grep -q '^MANAGED_GUEST_EXIT=0' "$results/$phase.serial.log"; then
         echo "Managed $phase failed. Keep $results for diagnosis." >&2
         exit 1
+    fi
+    if [[ "$scenario" == custody-import ]]; then
+        for algorithm in xwing ml-kem-768 ml-kem-1024; do
+            grep -q "^CUSTODY_IMPORT_PASS phase=$phase custody=guarded algorithm=$algorithm" "$results/$phase.serial.log"
+            grep -q "^CUSTODY_IMPORT_PASS phase=$phase custody=release algorithm=$algorithm" "$results/$phase.serial.log"
+        done
+        continue
     fi
     for algorithm in xwing ml-kem-768 ml-kem-1024; do
         if [[ "$scenario" == import ]]; then
@@ -158,6 +191,7 @@ second=$(sed -n 's/^GUEST_BOOT=//p' "$results/restore.serial.log" | tr -d '\r')
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.initrd.gz *.overlay.gz store.raw environment.txt
+    if [[ -f witness.raw ]]; then sha256sum witness.raw; fi
     sha256sum "$inputs/inputs/provider-initrd.gz" "$inputs/inputs/kernel" \
         "$module" "$inputs/guest/client" \
         "$inputs/tools/qemu-system-x86_64" "$inputs/tools/busybox"

@@ -10,7 +10,7 @@ import tempfile
 
 
 def update(witness, version, digest, lease):
-    if not re.fullmatch(r"(?:xwing|hqc-1-v5\.1)-[0-9a-f]{64}", version):
+    if not re.fullmatch(r"(?:xwing|ml-kem-768|ml-kem-1024|hqc-1-v5\.1)-[0-9a-f]{64}", version):
         raise ValueError("invalid provider version")
     if not re.fullmatch("[0-9a-f]{64}", digest):
         raise ValueError("invalid ciphertext digest")
