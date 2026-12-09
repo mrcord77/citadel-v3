@@ -153,6 +153,10 @@ def prepare(api):
         assert request(port, 'DELETE', '/api/auth/keys/' + scoped_id, token)[0] == 200
         denied, _ = decrypt(port, scoped_token, records[5])
         assert denied == 401
+    upper = [json.loads((APP / 'data/keys' / (kid + '.json')).read_text()) for kid in (top, domain)]
+    assert all(version['secret_key_hex'].startswith('dkw:') for key in upper for version in key['versions'])
+    assert not list(APP.rglob('*.key')), 'unexpected software master key file'
+    print('DEVICE_UPPER_WRAPPING_PASS device_materials=2 software_master_files=0', flush=True)
     APP.joinpath('fixture.json').write_text(json.dumps(dict(token=token, scoped_token=scoped_token, records=records)))
     print('DEVICE_PREPARED preexisting_records=6 hierarchy=4 first_exact=true scoped_credential_exact=true scoped_revoked_denied=true', flush=True)
 
