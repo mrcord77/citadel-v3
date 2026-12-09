@@ -1,24 +1,28 @@
 """Import both customer components and recover one pre-import record on disposable Linux."""
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
+import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from dual_custody import combine, check
 from release_lease import update
+from native_api import request, server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import managed_import
 
 
-def grant(witness, version, ciphertext, signers):
-    digest = hashlib.sha256(ciphertext).hexdigest()
+def grant(witness, version, digest, signers):
     start = int(time.time()) - 2
     window = [str(start), str(start + 600)]
     args = [(witness / "witness-id").read_text(), version, digest, *window]
@@ -28,7 +32,65 @@ def grant(witness, version, ciphertext, signers):
     return digest
 
 
-def run(provider, rust, hqc, signer):
+def exercise_http(base, api, endpoints, signers):
+    wrapper = base / "start-api"
+    wrapper.write_text("#!/bin/sh\nexec " + shlex.join(check.as_uid(check.APPLICATION, api)) + "\n")
+    wrapper.chmod(0o755)
+    store = base / "api-data"
+    store.mkdir(mode=0o700)
+    os.chown(store, check.APPLICATION, check.APPLICATION)
+    master, admin = os.urandom(32), secrets.token_hex(24)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
+    env.update(CITADEL_ENV="production", CITADEL_REPLAY_STORE="file", CITADEL_MASTER_KEY=master.hex(),
+               CITADEL_API_KEY_HASH=hmac.new(master, admin.encode(), hashlib.sha256).hexdigest())
+    with server(wrapper, store, env) as port:
+        parent = None
+        for kind in ("Root", "Domain", "KeyEncrypting", "DataEncrypting"):
+            body = dict(name=kind, key_type=kind)
+            if parent:
+                body["parent_id"] = parent
+            if kind == "DataEncrypting":
+                body["record_suite"] = "xwing-hqc1-v51-experimental"
+            status, result = request(port, "POST", "/api/keys", admin, body)
+            assert status == 201, (kind, status)
+            parent = result["key_id"]
+            assert request(port, "POST", f"/api/keys/{parent}/activate", admin, {})[0] == 200
+            if kind == "Domain":
+                domain = parent
+        status, result = request(port, "POST", "/api/auth/keys", admin,
+                                 dict(name="billing", allowed_domains=[domain], scopes=["record-read", "record-write"]))
+        assert status == 201
+        token = result["api_key"]
+    x, h = endpoints
+    manifest = base / "bindings.json"
+    manifest.write_text(json.dumps([dict(domain=domain, key_id=parent, socket=str(x[0]), version=x[1],
+                                         hqc=dict(socket=str(h[0]), version=h[1]))]))
+    with server(wrapper, store, dict(env, CITADEL_KEM_BINDINGS=str(manifest))) as port:
+        message = "billing invoice\x00\u2603"
+        fields = dict(aad="customer-import", context="billing")
+        url = f"http://127.0.0.1:{port}/api/v2/keys/{parent}/records/invoice/encrypt"
+        req = urllib.request.Request(url, data=json.dumps(dict(fields, plaintext=message)).encode(),
+                                     headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as response:
+            blob = json.load(response)
+            targets = [response.headers[f"citadel-{name}-ciphertext-sha256"] for name in ("xwing", "hqc")]
+        def read():
+            return request(port, "POST", "/api/v2/records/invoice/decrypt", token, dict(fields, blob=blob))
+        assert read()[0] == 503
+        for i, (_, version, witness) in enumerate(endpoints):
+            grant(witness, version, targets[i], signers)
+            if i == 0:
+                assert read()[0] == 503
+        assert read() == (200, {"plaintext": message})
+        for i, (_, version, witness) in enumerate(endpoints):
+            update(witness, version, targets[i], None)
+            assert read()[0] == 503
+            grant(witness, version, targets[i], signers)
+        assert read() == (200, {"plaintext": message})
+        print("PASS native HTTP stored invoice: zero or one approved provider 503, both 200 with exact plaintext, withdrawing either 503, both restored 200")
+
+
+def run(provider, rust, hqc, signer, api):
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as data, tempfile.TemporaryDirectory(dir="/dev/shm") as retained:
         base, witnesses = Path(data), Path(retained)
@@ -97,7 +159,7 @@ def run(provider, rust, hqc, signer):
             pins_file.write_text(json.dumps({"public_keys": pins}))
             pins_file.chmod(0o444)
             probe = (customer / "ciphertext").read_bytes()
-            grant(witness, version, probe, signers)
+            grant(witness, version, hashlib.sha256(probe).hexdigest(), signers)
             activate()
             assert json.loads((root / "publication/current.json").read_text())["version"] == version
             sock = root / "operations/customer/socket"
@@ -106,7 +168,7 @@ def run(provider, rust, hqc, signer):
         received, leases = [], []
         for (sock, version, witness), ct in zip(endpoints, ciphertexts):
             check.request(sock, version, "decapsulate", ct, status=403)
-            leases.append(grant(witness, version, ct, signers))
+            leases.append(grant(witness, version, hashlib.sha256(ct).hexdigest(), signers))
             received.append(check.request(sock, version, "decapsulate", ct))
         key = combine(received, ciphertexts, public_keys)
         assert AESGCM(key).decrypt(nonce, sealed, aad) == message
@@ -115,8 +177,9 @@ def run(provider, rust, hqc, signer):
             check.request(sock, version, "decapsulate", ciphertexts[i], status=403)
             other_sock, other_version, _ = endpoints[1-i]
             assert check.request(other_sock, other_version, "decapsulate", ciphertexts[1-i]) == received[1-i]
-            grant(witness, version, ciphertexts[i], signers)
+            grant(witness, version, leases[i], signers)
         print("PASS customer X-Wing and HQC imports, exact pre-import record, separate payload approvals, and withdrawal at either provider")
+        exercise_http(base, api, endpoints, signers)
 
 
 if __name__ == "__main__":

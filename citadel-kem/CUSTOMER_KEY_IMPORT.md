@@ -60,6 +60,8 @@ For ciphertext-specific approval, use `--custody release --witness "$WITNESS" --
 
 Each component import and publication is a separate durable operation. If one fails, keep the previous application binding active and resume the incomplete component. A successful component publication does not switch the application's combined binding. The local tests use software keys and separate operating-system identities. An independently administered deployment needs its own custody, authorization and restore arrangements.
 
+If the operator cancels after the witness committed enrollment and before the local slot was created, cancellation disables the witness and retains the version reservation. A stale local backup cannot override that decision. An inaccessible local store still needs recovery and a retry.
+
 ## Compatibility and acceptance
 
 The transport shares primitive choices with Google's preview of quantum-safe import. The authenticated context and packet format belong to Citadel. This implementation accepts seeds for the three recipient algorithms above. It does not accept general-purpose AES keys or Google import packets. [Google Cloud KMS quantum-safe key import](https://docs.cloud.google.com/kms/docs/quantum-safe-key-import)
@@ -69,6 +71,8 @@ The local VM runner uses a fresh provider and independent RustCrypto client. The
 ```sh
 bash citadel-kem/interop/import_reboot.sh "$LAB_INPUTS" "$NEW_RESULTS"
 ```
+
+Run the guarded and release reboot suite with `CITADEL_CUSTODIAN` set to the built Linux `citadel-custodian` executable and `custody_import_reboot.sh` in place of `import_reboot.sh`. It uses separate store and witness disks. The Linux interoperability workflow also runs the native stored-record API with imported X-Wing and HQC credentials, including a separate lease for each component of an invoice.
 
 The Linux CI workflow exercises the same import checkpoints in separate process namespaces. The QEMU run additionally tests a full guest reboot.
 

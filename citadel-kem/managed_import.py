@@ -33,27 +33,45 @@ def read_state(job):
         return json.load(source)
 
 
+def staging_removals(directory, allowed):
+    """Validate the complete known staging tree before scheduling any removal."""
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        return None
+    removals = []
+    for entry in directory.iterdir():
+        if entry.name not in allowed:
+            return None
+        children = allowed.get(entry.name) if isinstance(allowed, dict) else None
+        if children is not None:
+            nested = staging_removals(entry, children)
+            if nested is None:
+                return None
+            removals.extend(nested)
+        else:
+            info = entry.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                    or info.st_mode & 0o022 or info.st_nlink != 1):
+                return None
+            removals.append((entry, False))
+    removals.append((directory, True))
+    return removals
+
+
 def cleanup_staging(parent, prefix, allowed):
-    """Remove only known root-owned files in an unpublished staging directory."""
+    """Remove only fully validated, known, operator-private staging trees."""
     changed = False
     for directory in parent.iterdir():
         if not directory.name.startswith(prefix):
             continue
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        removals = staging_removals(directory, allowed)
+        if removals is None:
             continue
-        entries = list(directory.iterdir())
-        safe = True
-        for entry in entries:
-            info = entry.lstat()
-            if (entry.name not in allowed or not stat.S_ISREG(info.st_mode)
-                    or info.st_uid != 0 or info.st_mode & 0o022 or info.st_nlink != 1):
-                safe = False
-        if not safe:
-            continue
-        for entry in entries:
-            entry.unlink()
-        directory.rmdir()
+        for entry, is_directory in removals:
+            if is_directory:
+                entry.rmdir()
+            else:
+                entry.unlink()
         changed = True
     if changed:
         managed.sync_directory(parent)
@@ -71,7 +89,9 @@ def recipient_lock(root):
         with managed.private_file(imports / "imports.lock", "ab") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             cleanup_staging(imports, ".preparing-",
-                            {"intent.json", "context", "job.private", "job.public"})
+                            {"intent.json": None, "context": None, "job.private": None,
+                             "job.public": None,
+                             "verification": {"public", "ciphertext", "sender-secret", "record"}})
             yield root, imports
 
 
@@ -143,6 +163,8 @@ def validate_job(root, job):
         raise ValueError("import witness differs from retained custody")
     if state.get("custody", "single") != "single":
         expected_context.update(policy)
+    if state.get("custody") == "release":
+        expected_context["verification_sha256"] = state["verification_sha256"]
     with managed.private_file(job / "context") as source:
         if json.load(source) != expected_context:
             raise ValueError("import job custody differs from committed intent")
@@ -239,6 +261,7 @@ def create(root, operation_id, algorithm, customer_version, provider, client,
             if custody != "single":
                 context.update(policy)
             if fixture is not None:
+                context["verification_sha256"] = state["verification_sha256"]
                 directory = staged / "verification"
                 directory.mkdir(mode=0o700)
                 for name, data in fixture.items():
@@ -369,15 +392,27 @@ def cancel(root, operation_id):
             expected_version = state["customer_version"]
             if config.get("version") not in (None, expected_version):
                 raise ValueError("recorded enrollment differs from the imported key")
-            if enrolled:
-                if len(enrolled) != 1 or enrolled[0].name != expected_version:
+            witness_enrolled = False
+            if state.get("custody", "single") != "single":
+                slot = Path(state["witness"]) / expected_version
+                if os.path.lexists(slot):
+                    managed.managed_directory(slot, create=False)
+                    witness_enrolled = True
+            if enrolled or witness_enrolled:
+                if enrolled and (len(enrolled) != 1 or enrolled[0].name != expected_version):
                     raise ValueError("actual enrollment differs from the imported key")
-                managed.managed_directory(enrolled[0], create=False)
+                if enrolled:
+                    managed.managed_directory(enrolled[0], create=False)
                 subprocess.run(managed.custody_command(state, "disable", authority,
                                                        expected_version), check=True)
-                # Reconcile a successful enroll whose acknowledgement was lost
-                # before operation.json acquired the version.
-                config["version"] = expected_version
+                # Keep the witness tombstone when enrollment stopped before a local
+                # slot existed. The retained import still reserves this version.
+                if enrolled:
+                    config["version"] = expected_version
+                else:
+                    config["cancelled_witness_only"] = True
+                    (operation / "credential").unlink(missing_ok=True)
+                    managed.sync_directory(operation)
                 config.pop("cancelled_unenrolled", None)
             elif config.get("version"):
                 raise ValueError("recorded enrollment is missing; restore it before cancellation")

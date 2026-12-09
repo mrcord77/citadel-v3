@@ -165,6 +165,14 @@ func disableGuarded(root, witness, wid, id string) error {
 		if err := clearActive(w); err != nil {
 			return err
 		}
+		// Enrollment publishes the witness before the local slot. Cancelling
+		// during that interval must retain the witness tombstone permanently.
+		// Its exclusive lock also prevents enrollment from publishing locally.
+		if _, err := os.Lstat(filepath.Join(root, id)); os.IsNotExist(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
 		// An interrupted operation already denies via the witness. A retry finishes locally.
 		return withLock(filepath.Join(root, id), syscall.LOCK_EX, func(l *os.File) error {
 			if err := marker(l.Name(), "local:"+wid); err != nil {

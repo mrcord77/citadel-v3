@@ -38,8 +38,8 @@ func TestGuardedInterruptedDisable(t *testing.T) {
 	if err = os.Rename(slot, backup); err != nil {
 		t.Fatal(err)
 	}
-	if err = disableGuarded(local, w, wid, id); err == nil {
-		t.Fatal("missing local cleanup should require retry")
+	if err = disableGuarded(local, w, wid, id); err != nil {
+		t.Fatalf("witness denial with absent local slot: %v", err)
 	}
 	if _, err = os.Stat(filepath.Join(w, id, "active")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("witness not durably denied: %v", err)
@@ -67,5 +67,43 @@ func TestGuardedInterruptedDisable(t *testing.T) {
 	}
 	if err = verifyStores(w, w, wid); err == nil {
 		t.Fatal("accepted co-located witness")
+	}
+}
+
+func TestGuardedCancelWitnessOnlyEnrollment(t *testing.T) {
+	local := t.TempDir()
+	witness, err := os.MkdirTemp("/dev/shm", "citadel-witness-only-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(witness) })
+	if err := initWitness(witness); err != nil {
+		t.Fatal(err)
+	}
+	wid, err := readWitness(witness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "xwing-" + strings.Repeat("2", 64)
+	// Stop enrollment immediately after its first durable slot.
+	if err := enrollSlot(witness, id, "witness:"+wid); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := disableGuarded(local, witness, wid, id); err != nil {
+			t.Fatalf("cancellation attempt %d: %v", i, err)
+		}
+	}
+	if err := marker(filepath.Join(witness, id), "witness:"+wid); err != nil {
+		t.Fatal("cancellation removed witness tombstone", err)
+	}
+	if err := active(filepath.Join(witness, id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cancelled witness still active: %v", err)
+	}
+	if err := enrollGuarded(local, witness, wid, id); err == nil {
+		t.Fatal("cancelled witness-only enrollment resumed")
+	}
+	if _, err := os.Stat(filepath.Join(local, id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cancelled enrollment created local slot: %v", err)
 	}
 }

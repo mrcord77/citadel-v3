@@ -33,7 +33,9 @@ jobs:
           install -m 755 "$RUNNER_TEMP/citadel-versioned-kem" "$service"
           sudo python3 interop/check.py "$service" interop/target/debug/citadel-kem-independent-client
       - name: Import customer-originated keys and recover persisted messages
-        run: sudo bash interop/import_linux.sh "$RUNNER_TEMP/citadel-versioned-kem" interop/target/debug/citadel-kem-independent-client
+        run: |
+          sudo bash interop/import_linux.sh "$RUNNER_TEMP/citadel-versioned-kem" interop/target/debug/citadel-kem-independent-client
+          sudo python3 interop/custody_import_controls.py "$RUNNER_TEMP/citadel-versioned-kem" interop/target/debug/citadel-kem-independent-client
       - name: Audit service and independent client dependencies
         run: |
           go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
@@ -69,7 +71,8 @@ jobs:
           cargo build --locked -p citadel-api --features hqc-records
           sudo /usr/bin/python3 hqc/native_api.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem"
           cargo build --locked -p citadel-signer --bin citadel-custodian
-          sudo env PATH="$PATH" unshare --mount --pid --fork --mount-proc /usr/bin/python3 hqc/customer_pair_trial.py "$CITADEL_HQC_BUILD/citadel-kem" interop/target/debug/citadel-kem-independent-client hqc/client.mjs ../target/debug/citadel-custodian
+          sudo bash interop/import_linux.sh "$RUNNER_TEMP/citadel-versioned-kem" interop/target/debug/citadel-kem-independent-client ../target/debug/citadel-custodian
+          sudo env PATH="$PATH" unshare --mount --pid --fork --mount-proc /usr/bin/python3 hqc/customer_pair_trial.py "$CITADEL_HQC_BUILD/citadel-kem" interop/target/debug/citadel-kem-independent-client hqc/client.mjs ../target/debug/citadel-custodian ../target/debug/citadel-api
           sudo /usr/bin/python3 hqc/external_approval.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian
           sudo /usr/bin/python3 hqc/release_trial.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian
           cargo build --locked -p citadel-signer --bin citadel-release-request

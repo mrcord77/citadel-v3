@@ -120,9 +120,10 @@ imports.activate(Path(sys.argv[1]), 'accepted', Path(sys.argv[2]))
         if custody == "release":
             original.activate(root, "accepted", envelope, False)
             assert not (root / "publication/current.json").exists()
-            signed_lease(witness, version, fixture, (0, 0))
-            original.activate(root, "accepted", envelope, False)
-            assert not (root / "publication/current.json").exists()
+            for signer in (0, 1):
+                signed_lease(witness, version, fixture, (signer, signer))
+                original.activate(root, "accepted", envelope, False)
+                assert not (root / "publication/current.json").exists()
             signed_lease(witness, version, fixture)
         original.activate(root, "accepted", envelope)
         exact(root, fixture, version)
