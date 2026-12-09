@@ -26,6 +26,23 @@ def distribution(values):
     }
 
 
+def request_stage(run, role, started, ended):
+    events = [row for row in run.get("control_events", [])
+              if row["role"] == role and row["event"].endswith("under-load")
+              and "guest_start_ns" in row["result"] and "guest_end_ns" in row["result"]]
+    if not events:
+        return "mixed"
+    overlapping = [row["event"] for row in events
+                   if started < row["result"]["guest_end_ns"] and ended > row["result"]["guest_start_ns"]]
+    if overlapping:
+        return "during-" + "+".join(overlapping)
+    preceding = [row for row in events if row["result"]["guest_end_ns"] <= started]
+    if preceding:
+        latest = max(preceding, key=lambda row: row["result"]["guest_end_ns"])
+        return "after-" + latest["event"]
+    return "before-lifecycle"
+
+
 def native_inputs(metadata, base):
     """Load guest logs using a host-timed manifest for each simultaneous run."""
     rows = []
@@ -75,7 +92,8 @@ def native_inputs(metadata, base):
                 if raw_row["operation"] in ("stored-decrypt", "new-decrypt"):
                     verified = verified and raw_row["exact"] is True
                 rows.append(dict(run=run["id"], replica=replica["name"],
-                                 stage=run.get("stage", "mixed"), operation=raw_row["operation"],
+                                 stage=request_stage(run, replica["name"], raw_row["start_monotonic_ns"],
+                                                     raw_row["end_monotonic_ns"]), operation=raw_row["operation"],
                                  started_ns=raw_row["start_monotonic_ns"], elapsed_ns=elapsed,
                                  status=raw_row["status"], expected_status=raw_row["expected_status"],
                                  correct=verified))
@@ -269,6 +287,12 @@ def summarize(rows, metadata):
             saved_invoice_read_p95_mean_ms=statistics.mean(p95s),
             saved_invoice_read_p95_sample_stdev_ms=statistics.stdev(p95s),
             passed=throughput_ratio <= 1.25 and latency_ratio <= 1.25)
+        operations = sorted(set().union(*(run["operation_counts"] for run in confirmations)))
+        mix = {}
+        for operation in operations:
+            fractions = [run["operation_counts"].get(operation, 0) / run["attempts"] for run in confirmations]
+            mix[operation] = dict(fractions=fractions, absolute_fraction_difference=abs(fractions[0] - fractions[1]))
+        comparison["confirmation_operation_mix"] = mix
     return {"runs": results, "comparison": comparison}
 
 
