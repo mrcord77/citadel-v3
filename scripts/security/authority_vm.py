@@ -216,10 +216,24 @@ async def launch(inputs, results, guest, role, ports, children):
     return g
 
 
-async def main():
+async def main(trial=None, overlay_files=()):
     inputs, tools, api, cli, scenario, output = map(lambda s: Path(s).resolve(), sys.argv[1:])
     output.mkdir(exist_ok=False)
-    overlay = build_overlay(inputs, tools, api, cli, scenario, output)
+    template = os.environ.get("CITADEL_A5_OVERLAY_TEMPLATE")
+    if template:
+        overlay = output / "overlay"
+        shutil.copytree(Path(template).resolve(), overlay)
+        required = [(api, "bin/citadel-api"), (cli, "bin/citadel"),
+                    (scenario, "scenario.py"),
+                    (scenario.parent / "replica_revocation.py", "replica_revocation.py"),
+                    *overlay_files]
+        for source, destination in required:
+            if hashlib.sha256(source.read_bytes()).digest() != hashlib.sha256((overlay / destination).read_bytes()).digest():
+                raise RuntimeError("staged overlay differs from selected input " + str(destination))
+    else:
+        overlay = build_overlay(inputs, tools, api, cli, scenario, output)
+        for source, destination in overlay_files:
+            copy_file(source, overlay / destination)
     provenance = {"files": {str(path.relative_to(overlay)): hashlib.sha256(path.read_bytes()).hexdigest()
                             for path in sorted(overlay.rglob("*")) if path.is_file()},
                   "kernel_sha256": hashlib.sha256((inputs / "inputs/kernel").read_bytes()).hexdigest(),
@@ -275,7 +289,6 @@ async def main():
         (output / "storage-controls.json").write_text(json.dumps(dict(cross_kernel_exclusive_lock=blocked, after_release=acquired, atomic_rename_visibility=visible, directory_fsync=True), indent=2))
         (output / "infrastructure-pass.json").write_text(json.dumps({"passed": True, "facts": facts}, indent=2))
         if os.environ.get("CITADEL_A5_INFRA_ONLY") != "1":
-            from distributed_credential_trial import run
             guests = dict(first=first, second=second)
             async def rpc(role, command):
                 return await guests[role].scenario(**command)
@@ -284,7 +297,11 @@ async def main():
             async def reconnect(role):
                 await guests[role].command(["ip", "link", "set", "eth0", "up"])
                 await guests[role].command(["stat", "/shared"], timeout=180)
-            decisions = await run(rpc, partition, reconnect)
+            if trial is None:
+                from distributed_credential_trial import run
+                decisions = await run(rpc, partition, reconnect)
+            else:
+                decisions = await trial(guests, output, facts)
             await asyncio.gather(first.scenario("stop"), second.scenario("stop"))
             for vm in (first, second, authority):
                 await vm.command(["sync"])

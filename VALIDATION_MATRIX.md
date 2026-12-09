@@ -7,6 +7,18 @@ test paths and their observed scope. The source repository and test commands
 identify the behavior to reproduce. Local evidence archives record each
 executable, source revision, input, output and failed setup attempt.
 
+## Integrated upgrade branch
+
+| Milestone | Local evidence and scope |
+| --- | --- |
+| A3, A4, A7 | The signed Linux rehearsal interrupted offline master-key rotation, recovered on a fresh kernel and verified exact plaintext and retained denials. It checked the installed release files under the local signing identity. |
+| A2 | Fresh-store Linux device custody was exercised using an emulated PKCS#11 device. Removing the device denied access. Reinstalling the enrolled device restored an authorized read. |
+| C1 | Guarded and dual-custody customer imports were exercised with the provider services. The stored-invoice endpoint required both providers in the dual profile. |
+| A5 | Two services sharing an authority on a third Linux VM preserved acknowledged credential revocation through restart, stale credential-file restore and network rejoin. Two fresh runs each completed 62 recorded steps and decisions. |
+| A6 | The [integrated workload](docs/INTEGRATED_WORKLOAD.md) exercises authorized data, refused requests and operator actions under traffic. Its performance claims apply only to the measured profile. |
+
+These milestones used one physical host. The file-backed workload, the emulated device rehearsal and the dual-provider rehearsal exercised different custody configurations. Physical second-host recovery, independent review and the private-byte timing finding remain open.
+
 ## December 8 baseline configurations
 
 | Configuration | Recorded result | Interpretation |
