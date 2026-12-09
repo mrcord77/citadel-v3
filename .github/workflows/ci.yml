@@ -29,7 +29,9 @@ jobs:
         run: sudo python3 scripts/security/test_rehearsal_gates.py
 
       - name: Verify mixed-workload evidence checks
-        run: python3 -m unittest discover -s scripts/security -p test_integrated_workload_analysis.py -v
+        run: |
+          python3 -m unittest discover -s scripts/security -p test_integrated_workload_analysis.py -v
+          python3 -m unittest discover -s scripts/security -p test_authority_read_comparison.py -v
 
       - name: Exercise nonextractable wrapping and credential keys on SoftHSM
         run: |

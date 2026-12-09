@@ -4,6 +4,8 @@ The A5 rehearsal uses three concurrent Linux guests on one physical host. Two ru
 
 ## What to check
 
+The API opens the current credential file for each authentication snapshot. It uses a buffered reader scoped to that open file and validates the resulting credential set against the current checkpoint. Atomic replacement takes effect on the next open. An absent or incomplete credential file fails closed. This preserves a fresh authority decision while reducing the number of file reads needed to parse the JSON.
+
 1. Record distinct guest boot IDs, negotiated NFS options and the API and CLI SHA-256 digests. Across the two clients, contend for the stable lock, sync a replacement file and its directory, and read the new contents.
 2. Read an exact stored invoice using a scoped credential on both services. Revoke it on one and attempt fresh, previously unread invoices on each. Check an unaffected reader and the other-domain refusal. Restart one API and repeat.
 3. Submit credential changes from both services. Confirm both inventories contain the same new IDs. Interrupt publication of a credential-file update after the checkpoint records a denial. Check the failed acknowledgement, immediate refusal on the other service, and successful idempotent retry.
