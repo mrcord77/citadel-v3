@@ -41,3 +41,26 @@ Two pairs of 300-second runs compared the original and buffered readers on the s
 | 4 | baseline02 | 5,162 / 5,162 | 17.06 | 1.743 s | 496.3 |
 
 Both pairs met the predeclared limits for fewer NFS calls, saved-invoice latency and throughput. The buffered API also passed the 62-step restore, revocation and partition rehearsal. A separate native trace observed 2,577–2,633 file-read calls for each complete parse of the original synthetic credential files, and two per parse for the buffered API. These measurements apply to file-backed custody with synchronous NFSv4.1 on one physical host. See the [measurement receipt](../gauntlet/receipts/integrated-workload/2026-12-09-buffered-credentials.json).
+
+## Journal reads during domain traversal
+
+The file backend now takes one checked, shared-locked snapshot for each walk from a key to its domain. Every visited key still receives the pending revocation and conflicting-history checks and the keystore's custody check. Before returning, the walk releases its lock. The API domain check, the keystore's independent authorization check, the cryptographic domain binding, and the separate checks during unwrap all remain in the request path.
+
+Stack traces of the two release executables counted 13 journal opens per scoped saved read before the change and 7 after it in all three examples per binary. The wrong-domain examples used 4 and 2 opens, respectively. A revoked credential used one in both. The HTTP wrapping-key regression passed all 108 checks on the candidate. All 32 test invoices became unreadable when their wrapping key was revoked, including after restart, while the healthy sibling remained readable.
+
+| Run | Verified / attempted | Requests/s | Saved invoice p95 | NFS calls / verified request |
+| --- | ---: | ---: | ---: | ---: |
+| baseline01 | 6,388 / 6,388 | 20.97 | 0.599 s | 190.2 |
+| candidate01 | 10,912 / 10,912 | 35.73 | 0.346 s | 114.7 |
+| candidate02 | 10,885 / 10,885 | 35.64 | 0.345 s | 115.0 |
+| baseline02 | 6,315 / 6,315 | 20.92 | 0.622 s | 189.6 |
+
+Paired workload gate: True. Baseline repeatability: True. Candidate repeatability: True. Recovery checks passed: 62.
+
+baseline01 vs candidate01: 39.7% fewer NFS calls per verified request, 42.3% lower saved-read p95 and 70.3% change in throughput.
+
+baseline02 vs candidate02: 39.4% fewer NFS calls per verified request, 44.5% lower saved-read p95 and 70.4% change in throughput.
+
+The original recovery trial stopped when an active reader received the exact invoice (HTTP 200) after the harness renamed the credential file. HTTP 503 was required. That run recorded the rename but never established continued absence while requests ran. A concurrent credential save could reinstall the path. The original cause remains unconfirmed. The follow-up rehearsals synchronized the outage and observed the path on the replicas. They retained the original denial expectations and ran the full scenario with both release executables. See the separate original and follow-up decisions in the receipt.
+
+[Machine-readable comparison and trace counts](../gauntlet/receipts/integrated-workload/2026-12-09-domain-traversal.json).

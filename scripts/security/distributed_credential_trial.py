@@ -14,8 +14,11 @@ async def run(invoke, partition=None, reconnect=None):
         print("A5_CASE " + json.dumps(decisions[-1]), flush=True)
         return response
 
-    async def read(name, node, index, token, status):
-        result = await step(name, node, dict(action="read", index=index, token=token), status)
+    async def read(name, node, index, token, status, require_missing=None):
+        command = dict(action="read", index=index, token=token)
+        if require_missing:
+            command["require_missing"] = require_missing
+        result = await step(name, node, command, status)
         assert result["exact"] == (status == 200), (name, result)
 
     await step("prepare", "first", dict(action="prepare"))
@@ -73,10 +76,12 @@ async def run(invoke, partition=None, reconnect=None):
 
     # These are independently unavailable authority directories, with the API still live.
     for name in ("credentials", "checkpoint", "journal"):
-        await step("hide-" + name, "first", dict(action="hide", name=name))
+        hidden = await step("hide-" + name, "first", dict(action="hide", name=name))
+        assert hidden["absent_after_hide"], hidden
         try:
-            await read("outage-denies-a-" + name, "first", 15, "reader", 503)
-            await read("outage-denies-b-" + name, "second", 16, "reader", 503)
+            missing = "credentials" if name == "credentials" else None
+            await read("outage-denies-a-" + name, "first", 15, "reader", 503, missing)
+            await read("outage-denies-b-" + name, "second", 16, "reader", 503, missing)
             await step("outage-no-write-" + name, "second",
                  dict(action="create", alias="forbidden-outage-" + name), 503)
             if name == "checkpoint":
@@ -85,7 +90,8 @@ async def run(invoke, partition=None, reconnect=None):
                 await step("journal-outage-credential-revoke", "first",
                            dict(action="revoke", target="journal-reader"), 200)
         finally:
-            await step("show-" + name, "first", dict(action="show", name=name))
+            restored = await step("show-" + name, "first", dict(action="show", name=name))
+            assert restored["absent_before_restore"], restored
         await read("reconnect-exact-" + name, "second", 17 + ("credentials", "checkpoint", "journal").index(name),
              "reader", 200)
         if name == "journal":

@@ -1,5 +1,6 @@
 """Private guest control commands for the distributed credential rehearsal."""
 import base64
+from contextlib import nullcontext
 import fcntl
 import hashlib
 import hmac
@@ -22,6 +23,14 @@ SHARED = Path(os.environ.get("CITADEL_A5_SHARED", "/shared"))
 API = os.environ.get("CITADEL_A5_API", "/bin/citadel-api")
 CLI = os.environ.get("CITADEL_A5_CLI", "/bin/citadel")
 PORT = int(os.environ.get("CITADEL_A5_PORT", "8080"))
+
+
+def path_is_missing(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
 
 
 def private_json(path, value):
@@ -207,12 +216,22 @@ def execute(command):
     if action == "read":
         fixture = json.loads((LOCAL / "fixture/state.json").read_text())
         body = dict(blob=fixture["records"][command["index"]], aad="billing", context="a5")
+        missing = command.get("require_missing")
+        path = SHARED / "credentials/api-keys.json"
+        if missing:
+            assert missing == "credentials"
+            assert path_is_missing(path), "credential outage was not established before the request"
         status, result = call("POST", "/api/v1/records/invoice/decrypt", command["token"], body)
+        if missing:
+            assert path_is_missing(path), "credential path was recreated during the outage request"
         if status == 200:
             assert result == {"plaintext": fixture["plaintext"][command["index"]]}, "wrong invoice returned"
         else:
             assert not isinstance(result, dict) or "plaintext" not in result
-        return {"status": status, "exact": status == 200}
+        outcome = {"status": status, "exact": status == 200}
+        if missing:
+            outcome["credentials_absent_before_and_after"] = True
+        return outcome
     if action == "create":
         state = json.loads((LOCAL / "fixture/state.json").read_text())
         return create(command["alias"], command.get("scopes", ["record-read"]),
@@ -261,12 +280,24 @@ def execute(command):
             raise ValueError("unknown authority directory")
         filename = {"credentials": "api-keys.json", "journal": "revocations.json",
                     "checkpoint": "checkpoint.sha256"}[name]
-        source = SHARED / name / filename
+        visible = SHARED / name / filename
+        source = visible
         target = source.with_name(filename + ".hidden")
         if action == "show":
             source, target = target, source
-        source.rename(target)
-        return {"action": action, "name": name, "file": filename}
+        # Drain any outstanding credential save before changing its path. A save
+        # that already read the file could otherwise recreate it after hide.
+        guard = visible.with_name(filename + ".lock").open("a+b") if name == "credentials" else nullcontext()
+        with guard as lock:
+            if name == "credentials":
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            absent_before_restore = path_is_missing(visible) if action == "show" else None
+            source.rename(target)
+            absent_after_hide = path_is_missing(visible) if action == "hide" else None
+        # The writer lock is released before any HTTP outage probe executes.
+        return {"action": action, "name": name, "file": filename,
+                "absent_after_hide": absent_after_hide,
+                "absent_before_restore": absent_before_restore}
     if action == "health":
         status, body = request(PORT, "GET", "/health", "")
         return {"status": status, "body": body}

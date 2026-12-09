@@ -26,7 +26,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Verify rehearsal trust and service identity checks
-        run: sudo python3 scripts/security/test_rehearsal_gates.py
+        run: |
+          sudo python3 scripts/security/test_rehearsal_gates.py
+          python3 -m unittest discover -s scripts/security -p test_credential_outage_fixture.py -v
 
       - name: Verify mixed-workload evidence checks
         run: |
