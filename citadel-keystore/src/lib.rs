@@ -30,6 +30,7 @@
 pub mod audit;
 pub mod audit_witness; // P007
 pub mod backup;
+pub mod device_root;
 pub mod doctor;
 pub mod error;
 pub mod graph;
@@ -64,6 +65,7 @@ pub use backup::{
     create_backup, create_backup_with_provider, restore_backup, restore_backup_with_provider,
     verify_backup, verify_backup_with_provider,
 };
+pub use device_root::{DeviceCapabilities, DeviceRootProvider};
 pub use doctor::{run_all_checks, CheckStatus, DoctorCheck, DoctorReport};
 pub use error::{
     CascadeError, DecryptError, DestroyDecision, EncryptError, ExpirationDecision,

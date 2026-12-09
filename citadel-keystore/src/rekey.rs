@@ -83,6 +83,12 @@ pub fn rewrap_metadata(
     let mut result = metadata.clone();
     let mut count = 0;
     for version in &mut result.versions {
+        if matches!(
+            &version.secret_key_material,
+            SecretKeyMaterial::DeviceWrapped(_)
+        ) {
+            return Err("file-master migration refuses device-wrapped material".into());
+        }
         if version.secret_key_material.is_plaintext() {
             return Err("master-key migration rejects plaintext key material".into());
         }
