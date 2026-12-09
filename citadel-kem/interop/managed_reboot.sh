@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# Run the managed provider's persistent lifecycle through two clean guest kernels.
+set -euo pipefail
+if (( $# != 2 )); then
+    echo "Usage: $0 INPUT_FOLDER NEW_RESULTS_FOLDER" >&2
+    exit 2
+fi
+accel=${CITADEL_VM_ACCEL:-tcg}
+case "$accel" in
+    kvm) cpu=host ;;
+    tcg) cpu=max ;;
+    *) echo "CITADEL_VM_ACCEL must be kvm or tcg" >&2; exit 2 ;;
+esac
+inputs=$(realpath "$1")
+results=$(realpath -m "$2")
+if [[ -e "$results" ]]; then
+    echo "Use a new results folder to retain every prior session." >&2
+    exit 2
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+source_root=$(realpath "$here/..")
+module=${VIRTIO_BLK_MODULE:-$inputs/inputs/virtio_blk.ko}
+for file in "$inputs/inputs/provider-initrd.gz" "$inputs/inputs/kernel" \
+            "$module" "$inputs/guest/client" \
+            "$inputs/tools/busybox" "$inputs/tools/qemu-system-x86_64" \
+            "$here/managed_guest.py"; do
+    test -r "$file"
+done
+mkdir -p "$results/overlay"
+g="$results/overlay"
+cp "$here/managed_guest.py" "$here/check.py" "$source_root/sender_publication.py" "$g/"
+cp "$source_root"/managed*.py "$g/"
+cp "$inputs/guest/client" "$g/client"
+cp "$module" "$g/virtio_blk.ko"
+cat >"$g/init" <<'INIT'
+#!/bin/sh
+export PATH=/usr/bin:/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs dev /dev &&
+mount -t proc proc /proc &&
+mount -t sysfs sys /sys &&
+mount -t tmpfs -o mode=1777 tmpfs /tmp || {
+    echo MANAGED_GUEST_SETUP=mount_failed
+    poweroff -f
+}
+export PYTHONDONTWRITEBYTECODE=1
+echo GUEST_BOOT=$(cat /proc/sys/kernel/random/boot_id)
+insmod /virtio_blk.ko || {
+    echo MANAGED_GUEST_SETUP=driver_failed
+    poweroff -f
+}
+for n in $(seq 1 100); do
+    [ -b /dev/vda ] && break
+    sleep .1
+done
+mkdir -p /store
+if ! mount -t ext4 /dev/vda /store; then
+    echo MANAGED_GUEST_SETUP=store_mount_failed
+    poweroff -f
+fi
+phase=$(cat /phase)
+python3 /managed_guest.py "$phase"
+result=$?
+for process in /proc/[0-9]*; do
+    pid=${process##*/}
+    [ "$pid" = 1 ] && continue
+    if tr '\0' ' ' <"$process/cmdline" 2>/dev/null | grep -Eq '/managed_provision.py|/bin/service'; then
+        kill "$pid" 2>/dev/null || true
+    fi
+done
+sleep 1
+sync
+umount /store || result=1
+echo MANAGED_GUEST_EXIT=$result
+poweroff -f
+INIT
+chmod 755 "$g/init"
+truncate -s 128M "$results/store.raw"
+mkfs.ext4 -q -F "$results/store.raw"
+export LD_LIBRARY_PATH="$inputs/tools/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+{
+    printf 'source_revision='
+    git -c safe.directory="$source_root/.." -C "$source_root/.." rev-parse HEAD
+    git -c safe.directory="$source_root/.." -C "$source_root/.." status --short
+    echo "accel=$accel"
+    uname -a
+    "$inputs/tools/qemu-system-x86_64" --version | head -1
+} >"$results/environment.txt" 2>&1
+for phase in prepare restore; do
+    echo "$phase" >"$g/phase"
+    (cd "$g"; find . -type f -print | sort | "$inputs/tools/busybox" cpio -o -H newc 2>/dev/null | gzip -1) >"$results/$phase.overlay.gz"
+    cat "$inputs/inputs/provider-initrd.gz" "$results/$phase.overlay.gz" >"$results/$phase.initrd.gz"
+    set +e
+    timeout --kill-after=15 1200 "$inputs/tools/qemu-system-x86_64" \
+        -L "$inputs/tools/bios" -machine "pc,accel=$accel" -cpu "$cpu" -smp 2 -m 768M \
+        -nodefaults -nic none -display none -serial stdio -monitor none -no-reboot \
+        -drive "file=$results/store.raw,format=raw,if=none,id=store,cache=none" \
+        -device virtio-blk-pci,drive=store \
+        -kernel "$inputs/inputs/kernel" -initrd "$results/$phase.initrd.gz" \
+        -append 'console=ttyS0 rdinit=/init panic=1 quiet' >"$results/$phase.serial.log" 2>&1
+    result=$?
+    set -e
+    echo "$result" >"$results/$phase.host-exit"
+    grep -E '^GUEST_BOOT|^MANAGED_|^PASS |^CUT_PASS |^PREPARED |^RESTORE_PASS |^PENDING_' "$results/$phase.serial.log" || true
+    if (( result != 0 )) || ! grep -q '^MANAGED_GUEST_EXIT=0' "$results/$phase.serial.log"; then
+        echo "Managed $phase failed. Keep $results for diagnosis." >&2
+        exit 1
+    fi
+    for algorithm in xwing ml-kem-768 ml-kem-1024; do
+        if [[ "$phase" == prepare ]]; then
+            grep -q "^PREPARED $algorithm exact=true retired_denied=true" "$results/$phase.serial.log"
+            grep -q "^PENDING_ON_DISK $algorithm" "$results/$phase.serial.log"
+            for stage in intent credential enrolled started verified published complete; do
+                grep -q "^CUT_PASS $algorithm $stage" "$results/$phase.serial.log"
+            done
+        else
+            grep -q "^RESTORE_PASS $algorithm retained_exact=true fresh_exact=true retired_http=403" "$results/$phase.serial.log"
+            grep -q "^PENDING_RESUMED $algorithm same_credential=true exact=true" "$results/$phase.serial.log"
+            grep -q "^AUTHORITY_LOSS_DENIED $algorithm" "$results/$phase.serial.log"
+        fi
+    done
+done
+first=$(sed -n 's/^GUEST_BOOT=//p' "$results/prepare.serial.log" | tr -d '\r')
+second=$(sed -n 's/^GUEST_BOOT=//p' "$results/restore.serial.log" | tr -d '\r')
+[[ -n "$first" && -n "$second" && "$first" != "$second" ]]
+(
+    cd "$results"
+    find overlay -type f -print0 | sort -z | xargs -0 sha256sum
+    sha256sum *.serial.log *.host-exit *.initrd.gz *.overlay.gz store.raw environment.txt
+    sha256sum "$inputs/inputs/provider-initrd.gz" "$inputs/inputs/kernel" \
+        "$module" "$inputs/guest/client" \
+        "$inputs/tools/qemu-system-x86_64" "$inputs/tools/busybox"
+) >"$results/SHA256SUMS"
+echo "MANAGED_REBOOT_PASS boot_ids_differ=true results=$results"

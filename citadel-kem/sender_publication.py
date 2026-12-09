@@ -44,6 +44,12 @@ def publish(directory, endpoint, algorithm, version, expected):
             public = response.read(SIZES[algorithm] + 1)
     if identity(algorithm, public) != version:
         raise ValueError("provider key differs from approved version")
+    publish_verified(directory, algorithm, version, public, expected)
+
+
+def publish_verified(directory, algorithm, version, public, expected):
+    if identity(algorithm, public) != version:
+        raise ValueError("public key differs from approved version")
     record = dict(version=version, algorithm=algorithm, public_key=base64.b64encode(public).decode("ascii"))
     fd = os.open(directory, os.O_DIRECTORY)
     try:
