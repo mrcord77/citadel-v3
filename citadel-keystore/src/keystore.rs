@@ -44,14 +44,8 @@ use crate::threat::{
 use crate::types::*;
 use std::pin::Pin;
 
-use aes_gcm::{
-    aead::{Aead, KeyInit},
-    Aes256Gcm, Nonce,
-};
 use citadel_envelope::{Aad, Citadel, Context, PublicKey, SecretKey};
-use hkdf::Hkdf;
 use jiff::Timestamp;
-use rand_core::RngCore;
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -714,32 +708,7 @@ impl Keystore {
             return Ok(SecretKeyMaterial::Plaintext(hex::encode(sk_bytes)));
         };
 
-        // Per-key wrapping key: HKDF(master_key, info="citadel-kek-v1:{key_id}:{version}")
-        let hk = Hkdf::<Sha256>::new(None, mk.as_ref());
-        let mut info = Vec::with_capacity(32);
-        info.extend_from_slice(b"citadel-kek-v1:");
-        info.extend_from_slice(key_id.as_str().as_bytes());
-        info.push(b':');
-        info.extend_from_slice(&version.to_be_bytes());
-
-        let mut aes_key = Zeroizing::new([0u8; 32]);
-        hk.expand(&info, aes_key.as_mut())
-            .map_err(|e| format!("HKDF expand: {}", e))?;
-
-        let mut nonce_bytes = [0u8; 12];
-        rand_core::OsRng.fill_bytes(&mut nonce_bytes);
-
-        let cipher = Aes256Gcm::new((&*aes_key).into());
-        let nonce = Nonce::from(nonce_bytes);
-        let ct = cipher
-            .encrypt(&nonce, sk_bytes)
-            .map_err(|_| "AES-256-GCM encrypt failed")?;
-
-        Ok(SecretKeyMaterial::Encrypted(format!(
-            "enc:{}{}",
-            hex::encode(nonce_bytes),
-            hex::encode(ct)
-        )))
+        crate::rekey::encrypt_material(mk, key_id, version, sk_bytes)
     }
 
     fn seal_for_version(
@@ -1029,39 +998,7 @@ impl Keystore {
                         "key is AES-wrapped but CITADEL_MASTER_KEY is not set".to_string()
                     })?;
 
-                    let payload = enc
-                        .strip_prefix("enc:")
-                        .ok_or("malformed Encrypted material: missing 'enc:' prefix")?;
-                    if payload.len() < 24 {
-                        return Err("encrypted key blob too short".into());
-                    }
-
-                    let nonce_bytes =
-                        hex::decode(&payload[..24]).map_err(|e| format!("nonce hex: {}", e))?;
-                    let ciphertext =
-                        hex::decode(&payload[24..]).map_err(|e| format!("ct hex: {}", e))?;
-
-                    let hk = Hkdf::<Sha256>::new(None, mk.as_ref());
-                    let mut info = Vec::with_capacity(32);
-                    info.extend_from_slice(b"citadel-kek-v1:");
-                    info.extend_from_slice(key_id.as_str().as_bytes());
-                    info.push(b':');
-                    info.extend_from_slice(&kv.version.to_be_bytes());
-
-                    let mut aes_key = Zeroizing::new([0u8; 32]);
-                    hk.expand(&info, aes_key.as_mut())
-                        .map_err(|e| format!("HKDF expand: {}", e))?;
-
-                    let cipher = Aes256Gcm::new((&*aes_key).into());
-                    let nonce = Nonce::try_from(nonce_bytes.as_slice())
-                        .map_err(|_| "nonce must be 12 bytes".to_string())?;
-                    cipher
-                        .decrypt(&nonce, ciphertext.as_ref())
-                        .map(Zeroizing::new)
-                        .map_err(|_| {
-                            "AES-256-GCM decryption failed — wrong master key or corruption"
-                                .to_string()
-                        })
+                    crate::rekey::decrypt_material(mk, key_id, kv.version, enc)
                 }
 
                 SecretKeyMaterial::CitadelWrapped(ckw) => {

@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+# A source guest exports an explicit recovery disk. A fresh guest never sees its source disk.
+set -euo pipefail
+if (( $# != 4 )); then
+    echo "Usage: clean_restore_vm.sh BASE_INPUTS API CLI NEW_RESULTS" >&2
+    exit 2
+fi
+inputs=$(realpath "$1")
+api=$(realpath "$2")
+cli=$(realpath "$3")
+results=$(realpath -m "$4")
+[[ ! -e "$results" ]] || { echo "Use a new results directory" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+source_root=$(realpath "$here/../..")
+if [[ -f "$source_root/.git" ]]; then
+    git_location=$(sed -n 's/^gitdir: //p' "$source_root/.git" | tr -d '\r')
+    if [[ "$git_location" =~ ^[A-Za-z]:/ ]] && command -v wslpath >/dev/null; then
+        export GIT_DIR=$(wslpath "$git_location") GIT_WORK_TREE="$source_root"
+    fi
+fi
+accel=${CITADEL_VM_ACCEL:-kvm}
+case "$accel" in kvm) cpu=host;; tcg) cpu=max;; *) exit 2;; esac
+for file in "$api" "$cli" "$inputs/inputs/kernel" "$inputs/inputs/provider-initrd.gz" \
+            "$inputs/inputs/virtio_blk.ko" "$inputs/tools/busybox" "$inputs/tools/qemu-system-x86_64"; do
+    test -r "$file"
+done
+mkdir -p "$results/overlay/bin"
+g="$results/overlay"
+cp "$api" "$g/bin/citadel-api"
+cp "$cli" "$g/bin/citadel"
+cp "$here/clean_restore_guest.py" "$here/replica_revocation.py" "$g/"
+cp "$inputs/inputs/virtio_blk.ko" "$g/"
+cp /usr/bin/openssl "$g/bin/"
+ldd "$api" "$cli" /usr/bin/openssl | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
+    mkdir -p "$g$(dirname "$lib")"
+    cp -L "$lib" "$g$lib"
+done
+rekey=0
+if [[ -n ${REKEY_HELPER:-} ]]; then
+    rekey=1
+    cp "$REKEY_HELPER" "$g/bin/citadel-rekey-artifact"
+    cp "$source_root/scripts/offline_master_rekey.py" "$g/"
+    ldd "$REKEY_HELPER" | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
+        mkdir -p "$g$(dirname "$lib")"
+        cp -L "$lib" "$g$lib"
+    done
+fi
+if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
+    : "${RELEASE_PUBLIC_KEY:?supply independently copied public key}"
+    : "${RELEASE_COMMIT:?supply expected source commit}"
+    cp -a "$RELEASE_CANDIDATE" "$g/release-candidate"
+    cp "$RELEASE_PUBLIC_KEY" "$g/release-public.pem"
+    cp "$source_root/scripts/release/candidate.py" "$g/verify_candidate.py"
+    printf '%s\n' "$RELEASE_COMMIT" >"$g/release-commit"
+fi
+printf '%s\n' "$rekey" >"$g/rekey-enabled"
+cat >"$g/init" <<'INIT'
+#!/bin/sh
+export PATH=/usr/bin:/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs dev /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+ip link set lo up
+export PYTHONDONTWRITEBYTECODE=1
+echo GUEST_BOOT=$(cat /proc/sys/kernel/random/boot_id)
+insmod /virtio_blk.ko || poweroff -f
+for n in $(seq 1 100); do [ -b /dev/vda ] && break; sleep .1; done
+mkdir -p /package
+phase=$(cat /phase)
+if [ "$phase" = restore ]; then
+    mount -t ext4 -o ro /dev/vda /package || poweroff -f
+else
+    mkdir -p /source
+    mount -t ext4 /dev/vda /source && mount -t ext4 /dev/vdb /package || poweroff -f
+fi
+python3 /run_phase.py "$phase"
+result=$?
+sync
+umount /package || result=1
+if [ "$phase" != restore ]; then umount /source || result=1; fi
+echo CLEAN_RESTORE_GUEST_EXIT=$result
+poweroff -f
+INIT
+cat >"$g/run_phase.py" <<'PY'
+import os
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+def run(*args):
+    subprocess.run(args, check=True)
+
+phase = sys.argv[1]
+rekey = Path('/rekey-enabled').read_text().strip() == '1'
+if phase == 'prepare':
+    run('python3', '/clean_restore_guest.py', 'prepare')
+    if rekey:
+        import secrets
+        path = Path('/source/state/next.key')
+        path.write_bytes(secrets.token_bytes(32))
+        path.chmod(0o600)
+        shutil.copy2('/source/state/root.key', '/source/state/old.key')
+        tokens = json.loads(Path('/source/state/tokens.json').read_text())
+        bad = Path('/source/state/wrong-tokens.json')
+        bad.write_text(json.dumps({key: 'wrong-active-token' for key in tokens}))
+        before = {name: hashlib.sha256(Path('/source/state', name).read_bytes()).hexdigest()
+                  for name in ('root.key', 'api-keys.json', 'retained-0.ctdlbak', 'retained-1.ctdlbak')}
+        rejected = subprocess.run(['python3', '/offline_master_rekey.py', 'prepare', '/source/state/rekey.json',
+                                  '--helper', '/bin/citadel-rekey-artifact', '--tokens', str(bad)], capture_output=True)
+        assert rejected.returncode != 0 and b'credential verification failed' in rejected.stderr, rejected.stderr
+        for name, digest in before.items():
+            assert hashlib.sha256(Path('/source/state', name).read_bytes()).hexdigest() == digest
+        run('python3', '/offline_master_rekey.py', 'cancel', '/source/state/rekey.json')
+        assert not Path('/source/state/data/.external-master-rekey').exists()
+        print('REKEY_WRONG_TOKEN_DENIED unchanged=true cancelled=true', flush=True)
+        run('python3', '/offline_master_rekey.py', 'prepare', '/source/state/rekey.json',
+            '--helper', '/bin/citadel-rekey-artifact', '--tokens', '/source/state/tokens.json')
+        stale = json.loads(Path('/source/state/rekey.json').read_text())
+        stale['backups'].pop()
+        Path('/source/state/omitted-backup.json').write_text(json.dumps(stale))
+        omitted = subprocess.run(['python3', '/offline_master_rekey.py', 'commit', '/source/state/omitted-backup.json'],
+                                 capture_output=True)
+        assert omitted.returncode != 0 and b'manifest or live inventory changed' in omitted.stderr, omitted.stderr
+        print('REKEY_OMITTED_BACKUP_DENIED changed_manifest=true', flush=True)
+        run('python3', '/offline_master_rekey.py', 'commit', '/source/state/rekey.json', '--limit', '1')
+        assert Path('/source/state/data/.external-master-rekey').exists()
+        from clean_restore_guest import environment
+        env = environment(Path('/source/state/root.key'), Path('/source/state/api-keys.json'),
+                          Path('/source/state/journal'), Path('/source/state/checkpoint'))
+        proc = subprocess.run(['/bin/citadel-api'], env=dict(env, CITADEL_DATA_DIR='/source/state/data',
+                              CITADEL_PORT='0'), capture_output=True, timeout=30)
+        assert proc.returncode != 0 and b'offline ExternalMaster rotation in progress' in proc.stderr, proc.stderr
+        os.sync()
+        print('REKEY_CUT_READY startup_fenced=true', flush=True)
+        while True:
+            time.sleep(1)
+    run('python3', '/clean_restore_guest.py', 'export')
+elif phase == 'resume':
+    from clean_restore_guest import environment
+    for index in range(1, 257):
+        run('python3', '/offline_master_rekey.py', 'commit', '/source/state/rekey.json', '--limit', '1')
+        proc = subprocess.run(['python3', '/offline_master_rekey.py', 'verify', '/source/state/rekey.json'],
+                              capture_output=True)
+        if proc.returncode == 0:
+            print('REKEY_ALL_REPLACEMENTS_VERIFIED checkpoints=' + str(index), flush=True)
+            break
+        assert b'rotation incomplete:' in proc.stderr, proc.stderr
+        assert Path('/source/state/data/.external-master-rekey').exists()
+        env = environment(Path('/source/state/root.key'), Path('/source/state/api-keys.json'),
+                          Path('/source/state/journal'), Path('/source/state/checkpoint'))
+        blocked = subprocess.run(['/bin/citadel-api'], env=dict(env, CITADEL_DATA_DIR='/source/state/data',
+                                 CITADEL_PORT='0'), capture_output=True, timeout=30)
+        assert blocked.returncode != 0 and b'offline ExternalMaster rotation in progress' in blocked.stderr, blocked.stderr
+        print('REKEY_STAGE_DENIED checkpoint=' + str(index) + ' incomplete_receipt=true startup_fenced=true', flush=True)
+    else:
+        raise RuntimeError('rotation did not complete within declared fixture bound')
+    assert not Path('/source/state/data/.external-master-rekey').exists()
+    rejected = subprocess.run(['/bin/citadel-rekey-artifact', 'backup', '/source/state/old.key',
+                               '/source/state/next.key', '/source/state/retained-0.ctdlbak',
+                               '/tmp/wrong-root-backup'], capture_output=True)
+    assert rejected.returncode != 0 and not Path('/tmp/wrong-root-backup').exists(), rejected.stderr
+    print('REKEY_OLD_CUSTODY_DENIED rotated_backup=true', flush=True)
+    run('python3', '/clean_restore_guest.py', 'export')
+    print('REKEY_RESUMED verified=true', flush=True)
+else:
+    run('python3', '/clean_restore_guest.py', 'restore')
+    if Path('/release-candidate').exists():
+        run('python3', '/verify_candidate.py', 'verify', '--candidate', '/release-candidate',
+            '--public-key', '/release-public.pem', '--source-commit', Path('/release-commit').read_text().strip())
+        run('/release-candidate/bin/citadel', '--help')
+        # The helper uses positional arguments and may print usage with a nonzero exit.
+        proc = subprocess.run(['/release-candidate/bin/citadel-rekey-artifact', '--help'], capture_output=True)
+        assert b'Usage' in proc.stderr + proc.stdout or b'usage' in proc.stderr + proc.stdout
+        print('RELEASE_CLEAN_VM_PASS signature=true source=true cli_executed=true helper_executed=true', flush=True)
+PY
+chmod 755 "$g/init"
+for disk in source package; do
+    truncate -s 128M "$results/$disk.raw"
+    mkfs.ext4 -q -F "$results/$disk.raw"
+done
+export LD_LIBRARY_PATH="$inputs/tools/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+{
+    uname -a
+    echo "accel=$accel"
+    git -c safe.directory="$source_root" -C "$source_root" rev-parse HEAD
+    git -c safe.directory="$source_root" -C "$source_root" status --short
+    sha256sum "$api" "$cli" "$inputs/inputs/kernel" "$inputs/inputs/provider-initrd.gz"
+} >"$results/environment.txt"
+phases=(prepare restore)
+if (( rekey )); then phases=(prepare resume restore); fi
+for phase in "${phases[@]}"; do
+    printf '%s\n' "$phase" >"$g/phase"
+    (cd "$g"; find . -type f -print | sort | "$inputs/tools/busybox" cpio -o -H newc 2>/dev/null | gzip -1) >"$results/$phase.overlay.gz"
+    cat "$inputs/inputs/provider-initrd.gz" "$results/$phase.overlay.gz" >"$results/$phase.initrd.gz"
+    disks=(-drive "file=$results/package.raw,format=raw,if=virtio,cache=none,readonly=on")
+    if [[ "$phase" != restore ]]; then
+        disks=(-drive "file=$results/source.raw,format=raw,if=virtio,cache=none" \
+               -drive "file=$results/package.raw,format=raw,if=virtio,cache=none")
+    fi
+    "$inputs/tools/qemu-system-x86_64" -L "$inputs/tools/bios" \
+        -machine "pc,accel=$accel" -cpu "$cpu" -smp 2 -m 1024M \
+        -nodefaults -nic none -display none -serial stdio -monitor none -no-reboot \
+        "${disks[@]}" -kernel "$inputs/inputs/kernel" -initrd "$results/$phase.initrd.gz" \
+        -append 'console=ttyS0 rdinit=/init panic=1 quiet' >"$results/$phase.serial.log" 2>&1 &
+    pid=$!
+    deadline=$((SECONDS + 300))
+    cut=0
+    while kill -0 "$pid" 2>/dev/null; do
+        if (( rekey )) && [[ "$phase" == prepare ]] && grep -q '^REKEY_CUT_READY' "$results/$phase.serial.log"; then
+            kill -KILL "$pid"
+            cut=1
+            break
+        fi
+        if (( SECONDS >= deadline )); then
+            kill -KILL "$pid"
+            wait "$pid" || true
+            echo "Guest timed out. Retaining $results" >&2
+            exit 1
+        fi
+        sleep .25
+    done
+    set +e
+    wait "$pid"
+    status=$?
+    set -e
+    echo "$status" >"$results/$phase.host-exit"
+    grep -E '^GUEST_BOOT|^RESTORE_|^CLEAN_RESTORE_|^REKEY_|^RELEASE_' "$results/$phase.serial.log" || true
+    if (( cut )); then
+        [[ "$status" == 137 ]]
+    else
+        [[ "$status" == 0 ]]
+        grep -q '^CLEAN_RESTORE_GUEST_EXIT=0' "$results/$phase.serial.log"
+    fi
+done
+grep -q '^CLEAN_RESTORE_PASS archive=0 ' "$results/restore.serial.log"
+grep -q '^CLEAN_RESTORE_PASS archive=1 ' "$results/restore.serial.log"
+boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -u | wc -l)
+[[ "$boots" == "${#phases[@]}" ]]
+(cd "$results"; find overlay -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum *.serial.log *.host-exit *.raw environment.txt) >"$results/SHA256SUMS"
+echo "CLEAN_RESTORE_VM_PASS distinct_boots=$boots source_disk_detached=true"

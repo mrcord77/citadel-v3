@@ -1,0 +1,189 @@
+"""Prepare or recover a synthetic keystore using an explicit recovery package.
+
+The prepare guest owns /source. The restore guest receives only /package and
+the selected executables. The package includes synthetic credentials and key
+material, so retain it privately and publish only hashes and serial output.
+"""
+import argparse
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+
+from replica_revocation import request, server
+
+
+def environment(root, credentials, journal, checkpoint, token=None):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("CITADEL_")}
+    env.update(CITADEL_PROFILE="local-pilot", CITADEL_ROOT_KEY_FILE=str(root),
+               CITADEL_ENV="production", CITADEL_REPLAY_STORE="file",
+               CITADEL_REVOCATION_DIR=str(journal),
+               CITADEL_CHECKPOINT_DIR=str(checkpoint), CITADEL_RATE_LIMIT_BURST="10000")
+    if credentials.exists():
+        env["CITADEL_API_KEYS_PATH"] = str(credentials)
+    if token:
+        env["CITADEL_API_KEY_HASH"] = hmac.new(root.read_bytes(), token.encode(), hashlib.sha256).hexdigest()
+    return env
+
+
+def backup_command(cli, data, env, *args, success=True):
+    # The CLI currently accepts the custody key through its environment.
+    cli_env = dict(env, CITADEL_DATA_DIR=str(data),
+                   CITADEL_MASTER_KEY=Path(env["CITADEL_ROOT_KEY_FILE"]).read_bytes().hex())
+    cli_env.pop("CITADEL_PROFILE", None)
+    proc = subprocess.run([cli, "backup", *map(str, args)], env=cli_env,
+                          capture_output=True, timeout=30)
+    assert (proc.returncode == 0) == success, (args, proc.returncode, proc.stderr.decode())
+
+
+def create(port, token, name, kind, parent=None):
+    value = dict(name=name, key_type=kind)
+    if parent:
+        value["parent_id"] = parent
+    status, result = request(port, "POST", "/api/keys", token, value)
+    assert status == 201, result
+    kid = result["key_id"]
+    assert request(port, "POST", f"/api/keys/{kid}/activate", token, {})[0] == 200
+    return kid
+
+
+def prepare(api, cli, source):
+    source.mkdir(mode=0o700)
+    root = source / "root.key"
+    root.write_bytes(secrets.token_bytes(32))
+    root.chmod(0o600)
+    journal, checkpoint = source / "journal", source / "checkpoint"
+    journal.mkdir()
+    checkpoint.mkdir()
+    credentials, data = source / "api-keys.json", source / "data"
+    bootstrap = secrets.token_hex(32)
+    env = environment(root, credentials, journal, checkpoint, bootstrap)
+    backup_command(cli, data, env, "init-revocations")
+    with server(api, data, env) as port:
+        top = create(port, bootstrap, "restore-root", "Root")
+        domain = create(port, bootstrap, "restore-domain", "Domain", top)
+        kek = create(port, bootstrap, "restore-kek", "KeyEncrypting", domain)
+        control = create(port, bootstrap, "restore-control", "DataEncrypting", kek)
+        terminal = create(port, bootstrap, "restore-revoked", "DataEncrypting", kek)
+        records = []
+        credential_probes = []
+        for kid in (control, terminal):
+            # Every backup gets a unique unread envelope to preserve replay rules.
+            for index in range(2):
+                plain = f"clean VM restore {index} {secrets.token_hex(32)}\n\u03bb"
+                status, blob = request(port, "POST", f"/api/keys/{kid}/encrypt", bootstrap,
+                                       dict(plaintext=plain, aad="archive", context="clean-restore"))
+                assert status == 200, blob
+                records.append(dict(key=kid, archive=index, plaintext=plain, blob=blob))
+        for index in range(2):
+            status, blob = request(port, "POST", f"/api/keys/{control}/encrypt", bootstrap,
+                                   dict(plaintext="revoked credential probe " + secrets.token_hex(32),
+                                        aad="archive", context="clean-restore"))
+            assert status == 200, blob
+            credential_probes.append(blob)
+        status, result = request(port, "POST", "/api/auth/keys", bootstrap,
+                                 dict(name="recovery-admin", scopes=["admin"]))
+        assert status == 201, result
+        survivor, survivor_id = result["api_key"], result["key_id"]
+    shutil.move(data / "api-keys.json", credentials)
+    credentials.chmod(0o600)
+    env = environment(root, credentials, journal, checkpoint)
+    backups = [source / f"retained-{index}.ctdlbak" for index in range(2)]
+    for path in backups:
+        backup_command(cli, data, env, "create", path)
+    with server(api, data, env) as port:
+        assert request(port, "POST", f"/api/keys/{terminal}/revoke", survivor,
+                       dict(reason="clean restore fixture"))[0] == 200
+        assert request(port, "DELETE", "/api/auth/keys/ck_bootstrap", survivor)[0] == 200
+        assert request(port, "GET", "/api/auth/keys", bootstrap)[0] == 401
+    fixture = dict(survivor=survivor, survivor_id=survivor_id, revoked=bootstrap,
+                   control=control, terminal=terminal, records=records,
+                   credential_probes=credential_probes)
+    (source / "fixture.json").write_text(json.dumps(fixture))
+    (source / "tokens.json").write_text(json.dumps({survivor_id: survivor}))
+    manifest = dict(data_dir=str(data), master=str(root), next_master=str(source / "next.key"),
+                    credentials=str(credentials), backups=list(map(str, backups)))
+    (source / "rekey.json").write_text(json.dumps(manifest))
+    print("RESTORE_PREPARED exact_records=4 retained_backups=2 credential_revoked=true", flush=True)
+
+
+def export_package(source, package):
+    package.mkdir(mode=0o700)
+    for name in ("root.key", "api-keys.json", "fixture.json", "journal", "checkpoint",
+                 "retained-0.ctdlbak", "retained-1.ctdlbak"):
+        item = source / name
+        if item.is_dir():
+            shutil.copytree(item, package / name)
+        else:
+            shutil.copy2(item, package / name)
+    hashes = {str(path.relative_to(package)): hashlib.sha256(path.read_bytes()).hexdigest()
+              for path in sorted(package.rglob("*")) if path.is_file()}
+    (package / "inventory.json").write_text(json.dumps(hashes, indent=2))
+    print("RESTORE_PACKAGE_EXPORTED files=" + str(len(hashes)), flush=True)
+
+
+def restore(api, cli, package):
+    assert not Path("/source").exists(), "source disk must be absent in recovery guest"
+    hashes = json.loads((package / "inventory.json").read_text())
+    actual = {str(path.relative_to(package)) for path in package.rglob("*") if path.is_file()}
+    assert actual == set(hashes) | {"inventory.json"}, "unexpected package contents"
+    for name, digest in hashes.items():
+        assert hashlib.sha256((package / name).read_bytes()).hexdigest() == digest, name
+    fixture = json.loads((package / "fixture.json").read_text())
+    for index in range(2):
+        work = Path(f"/tmp/recovered-{index}")
+        work.mkdir(mode=0o700)
+        for name in ("root.key", "api-keys.json", "journal", "checkpoint"):
+            item = package / name
+            if item.is_dir():
+                shutil.copytree(item, work / name)
+            else:
+                shutil.copy2(item, work / name)
+        env = environment(work / "root.key", work / "api-keys.json",
+                          work / "journal", work / "checkpoint")
+        data = work / "data"
+        backup_command(cli, data, env, "restore", package / f"retained-{index}.ctdlbak")
+        with server(api, data, env) as port:
+            assert request(port, "GET", "/api/auth/keys", fixture["revoked"])[0] == 401
+            status, body = request(port, "POST", "/api/decrypt", fixture["revoked"],
+                                   dict(blob=fixture["credential_probes"][index], aad="archive", context="clean-restore"))
+            assert status == 401 and "plaintext" not in body, status
+            assert request(port, "GET", "/api/auth/keys", fixture["survivor"])[0] == 200
+            for record in fixture["records"]:
+                if record["archive"] != index:
+                    continue
+                status, body = request(port, "POST", "/api/decrypt", fixture["survivor"],
+                                       dict(blob=record["blob"], aad="archive", context="clean-restore"))
+                if record["key"] == fixture["control"]:
+                    assert status == 200 and body["plaintext"].encode() == record["plaintext"].encode(), status
+                else:
+                    assert status in (400, 403, 404) and "plaintext" not in body, status
+        # Credentials must remain denied after reopening the service too.
+        with server(api, data, env) as port:
+            assert request(port, "GET", "/api/auth/keys", fixture["revoked"])[0] == 401
+            assert request(port, "GET", "/api/auth/keys", fixture["survivor"])[0] == 200
+        print(f"CLEAN_RESTORE_PASS archive={index} exact=true revoked_key_denied=true "
+              "revoked_credential_denied=true restart_denied=true source_disk_absent=true", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("prepare", "export", "restore"))
+    parser.add_argument("--api", default="/bin/citadel-api")
+    parser.add_argument("--cli", default="/bin/citadel")
+    parser.add_argument("--source", type=Path, default=Path("/source/state"))
+    parser.add_argument("--package", type=Path, default=Path("/package/recovery"))
+    args = parser.parse_args()
+    if not __debug__:
+        raise RuntimeError("assertions must be enabled")
+    os.umask(0o077)
+    if args.phase == "prepare":
+        prepare(args.api, args.cli, args.source)
+    elif args.phase == "export":
+        export_package(args.source, args.package)
+    else:
+        restore(args.api, args.cli, args.package)

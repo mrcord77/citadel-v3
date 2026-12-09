@@ -38,6 +38,9 @@ pub mod keystore;
 pub mod migration;
 pub mod policy;
 pub mod record_inspection;
+pub mod rekey;
+#[cfg(target_os = "linux")]
+pub mod rekey_fence;
 /// V2 replay types — deprecated in 0.3.0, removed in 0.4.0.
 /// Use `MemoryReplayStore`, `FileReplayStore`, `ReplayStore::claim()/release()` instead.
 #[deprecated(

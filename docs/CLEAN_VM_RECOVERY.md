@@ -1,0 +1,67 @@
+# Clean VM recovery rehearsal
+
+`scripts/security/clean_restore_vm.sh` runs the API and backup CLI inside fresh
+Linux guest kernels. It uses a source disk and a separate recovery-package disk.
+The recovery guest receives the package disk read-only and never receives the
+source disk. Networking is disabled. Synthetic key material and credentials stay
+inside the private disk images.
+
+The preparation guest creates a Root, Domain, project KEK and two data keys. It
+encrypts unique unread messages, retains two metadata backups, revokes one data
+key, and revokes the bootstrap credential after creating a surviving credential.
+The recovery package contains the custody key, current credential authority,
+current revocation journal and checkpoint, both metadata backups, ciphertexts
+and expected plaintexts. Its inventory hashes every declared file. It contains
+no copy of the live key database.
+
+For each backup, the recovery guest initializes an empty data directory, restores
+the hierarchy, and makes HTTP requests to the actual API. It checks the exact
+UTF-8 bytes of the surviving message, denied access to the revoked key, and a
+401 response to decrypt with the revoked credential. That credential uses a
+separate unread envelope. Credential denial is checked again after API restart.
+
+## Replay
+
+Run from Linux with access to the selected QEMU acceleration. The base inputs
+directory must contain `inputs/kernel`, `inputs/provider-initrd.gz`,
+`inputs/virtio_blk.ko`, `tools/busybox`, `tools/qemu-system-x86_64`, its libraries
+and BIOS. Use a new results directory for every attempt.
+
+```sh
+sudo bash scripts/security/clean_restore_vm.sh \
+    /path/to/base-inputs /path/to/citadel-api /path/to/citadel \
+    /path/to/new-results
+```
+
+Set `CITADEL_VM_ACCEL=tcg` when KVM is unavailable. With
+`REKEY_HELPER=/path/to/citadel-rekey-artifact`, preparation also stages an offline
+master-key rotation. It first tests a wrong active credential token, verifies
+that the live artifacts are unchanged, cancels the unsuccessful preparation,
+and retries. A changed manifest omitting a declared backup must be rejected.
+After the first durable replacement, the test confirms that API startup is
+fenced, syncs the disks, and the host kills QEMU. A fresh kernel resumes the
+rotation one replacement at a time. Each incomplete verification must retain
+the startup fence. Final verification releases it. The export then contains
+the rotated custody file, credentials and backups. Old custody must fail to
+decrypt a rotated backup.
+
+When a release candidate is available, set all three of `RELEASE_CANDIDATE`,
+`RELEASE_PUBLIC_KEY` and `RELEASE_COMMIT`. The recovery guest verifies its signed
+manifest against the separately supplied public key and expected source commit.
+Pass the candidate's API, CLI and helper binaries to the runner so those exact
+binaries perform the functional recovery. The guest also executes the CLI and
+helper usage entry points after verification.
+
+## Evidence and limits
+
+Retain every serial log and host exit status, including failures. Successful
+runs record distinct boot IDs, executable and input hashes, disk hashes and the
+complete overlay. `SHA256SUMS` identifies the retained evidence. Disk images
+contain synthetic private key and credential bytes. Share serial logs and
+public hashes separately when those images are unnecessary for review.
+
+The QEMU cut occurs after a completed durable replacement. It tests continuation
+after guest loss at that boundary. Other interruption locations need the
+coordinator's own fault-injection checks. Multiple guests on one host exercise
+process, kernel and filesystem recovery. Recovery after loss of the physical
+host and an independently operated restore remain separate qualification work.

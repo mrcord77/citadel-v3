@@ -4117,6 +4117,10 @@ async fn main() {
             0,
             "source store is in use by an API or live KEK migration"
         );
+        // Checked under the same flock as the offline rekey coordinator.
+        // An interrupted multi-file switch must stay fenced after reboot.
+        citadel_keystore::rekey_fence::check(std::path::Path::new(&dir))
+            .expect("store fenced or inaccessible");
         lock
     };
 

@@ -137,6 +137,13 @@ async fn main() {
     let cli = Cli::parse();
     let ctx = CliContext::new(cli.data_dir, cli.output.as_deref().unwrap_or("text"));
 
+    #[cfg(target_os = "linux")]
+    let _rekey_guard =
+        citadel_keystore::rekey_fence::enter_existing(&ctx.data_dir).unwrap_or_else(|err| {
+            eprintln!("Cannot access store: {err}");
+            std::process::exit(1);
+        });
+
     let exit_code = match cli.command {
         Commands::Doctor => doctor::run(&ctx).await,
         Commands::Key { action } => key::run(&ctx, action).await,

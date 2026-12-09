@@ -33,7 +33,7 @@ The service creates the root-key file with create_new and syncs its contents. Cr
 
 Use catalog-based provider retirement for provider versions. Register live and retained record databases, wrapping inventories, cold archives, and loaded writer bindings. A reference or failed verification blocks retirement. Fence writers and restore jobs during the final check and disable. Catalog completeness depends on the operator's actual retention registry.
 
-Keep ExternalMaster while any retained Root, Domain, metadata backup or credential artifact depends on it. Provider retirement does not retire ExternalMaster. The current code has no atomic ExternalMaster rekey operation spanning live stores, credentials and retained backups. A deployment needing ExternalMaster rotation requires a staged rekey design and recovery rehearsal covering all of those dependencies.
+Keep ExternalMaster while any retained Root, Domain, metadata backup or credential artifact depends on it. Provider retirement does not retire ExternalMaster. The [offline rotation procedure](OFFLINE_MASTER_ROTATION.md) covers one fenced live store, its credential authority and explicitly declared retained metadata archives. Unlisted and independently administered copies require separate inventory and recovery.
 
 ## Fresh local evidence
 
@@ -74,7 +74,7 @@ fails, creation reports the error and retains the file for custody inspection.
 A subsequent init cannot replace it. The local filesystem tests do not induce
 physical power failure during directory sync.
 
-Offline ExternalMaster rekey is outside the tested scope. This is separate
+The December 8 run excluded offline ExternalMaster rekey. This is separate
 from the demonstrated recovery using an unchanged custody key and from project
 KEK migration.
 
