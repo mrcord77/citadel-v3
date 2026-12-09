@@ -195,6 +195,41 @@ class WriterEvidenceTests(unittest.TestCase):
         self.assertFalse(report["budget_checks"]["admin_p95"])
         self.assertAlmostEqual(report["admin_http"]["p95_ms"], 3000.001)
 
+    def test_background_503_preserves_control_measurements_and_fails_campaign(self):
+        request_path = self.first / "first.requests.jsonl"
+        raw = [json.loads(line) for line in request_path.read_bytes().splitlines()]
+        failed = next(row for row in raw if row["operation"] == "stored-decrypt" and row["sequence"] == 1)
+        failed.update(status=503, verified=False, exact=False)
+        request_path.write_text("\n".join(json.dumps(row) for row in raw))
+        summary_path = self.first / "first.summary.json"
+        summary = json.loads(summary_path.read_bytes())
+        summary["verified"] -= 1
+        summary["correctness_passed"] = False
+        write(summary_path, summary)
+        result_path = self.first / "writer-results.json"
+        result = json.loads(result_path.read_bytes())
+        result.update(passed=False, error_type="RuntimeError")
+        for path in (request_path, summary_path):
+            result["raw_sha256"][path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        write(result_path, result)
+        report = analyze([self.first, self.second], API, CLI)
+        self.assertFalse(report["functional_passed"])
+        self.assertFalse(report["overall_passed"])
+        self.assertFalse(report["background_workload_passed"])
+        self.assertTrue(report["evidence_integrity_passed"])
+        self.assertTrue(report["control_passed"])
+        self.assertTrue(report["local_budget_passed"])
+        self.assertEqual(report["failure_count"], 1)
+        measured = report["sessions"]["first-run"]
+        self.assertEqual(measured["admin_http"]["count"], 32)
+        self.assertEqual(measured["host_ack_to_both_denials"]["count"], 32)
+        self.assertFalse(measured["host_campaign_passed"])
+        failure = measured["background_workload"]["first"]["failed_requests"][0]
+        self.assertEqual(failure["status"], 503)
+        self.assertEqual(failure["expected_status"], 200)
+        self.assertEqual(failure["operation"], "stored-decrypt")
+        self.assertEqual(measured["background_workload"]["second"]["failed_request_count"], 0)
+
     def test_missing_raw_rows_or_reused_guest_cannot_pass(self):
         path = self.first / "first.requests.jsonl"
         path.write_bytes(path.read_bytes().split(b"\n", 1)[1])

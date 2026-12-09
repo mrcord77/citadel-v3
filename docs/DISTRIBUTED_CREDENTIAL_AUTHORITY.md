@@ -64,3 +64,5 @@ baseline02 vs candidate02: 39.4% fewer NFS calls per verified request, 44.5% low
 The original recovery trial stopped when an active reader received the exact invoice (HTTP 200) after the harness renamed the credential file. HTTP 503 was required. That run recorded the rename but never established continued absence while requests ran. A concurrent credential save could reinstall the path. The original cause remains unconfirmed. The follow-up rehearsals synchronized the outage and observed the path on the replicas. They retained the original denial expectations and ran the full scenario with both release executables. See the separate original and follow-up decisions in the receipt.
 
 [Machine-readable comparison and trace counts](../gauntlet/receipts/integrated-workload/2026-12-09-domain-traversal.json).
+
+The [repeated credential revocation rehearsal](CREDENTIAL_REVOCATION_LATENCY.md) measures acknowledgement and the first denied read on each replica during concurrent invoice traffic. It uses the same buffered, single-snapshot domain traversal binary.

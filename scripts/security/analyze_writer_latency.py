@@ -59,27 +59,38 @@ def workload(directory, result, role):
         path = directory / f"{role}.{suffix}"
         require(hashlib.sha256(path.read_bytes()).hexdigest() == result["raw_sha256"][path.name],
                 "raw workload hash mismatch")
-    require(summary["completed"] == summary["dispatched"] == summary["verified"] == len(raw)
-            and summary["outstanding"] == 0 and len(raw) > 0, "incomplete or unverified workload")
+    require(summary["completed"] == summary["dispatched"] == len(raw)
+            and summary["outstanding"] == 0 and len(raw) > 0, "incomplete workload evidence")
+    require(summary["verified"] == sum(row["verified"] is True for row in raw),
+            "workload verification count disagrees with retained requests")
     require(summary["seconds"] == 480 and summary["concurrency"] == 4
             and summary["seed"] == 90701 + ROLES.index(role), "unexpected workload budget or seed")
-    require(summary["correctness_passed"] is True and not summary["sampling_errors"]
-            and summary["preflight"] and all(x["verified"] is True for x in summary["preflight"]),
-            "workload control failed")
+    preflight_passed = bool(summary["preflight"]) and all(x["verified"] is True for x in summary["preflight"])
+    content = guest_content_checks(raw)
+    failures = []
     resources = [json.loads(line) for line in (directory / f"{role}.resources.jsonl").read_bytes().splitlines() if line.strip()]
     require(resources, "missing resource samples")
     window = interval(summary, "start_monotonic_ns", "end_monotonic_ns")
     require(window[1] - window[0] >= 480 * 10**9, "short workload")
-    require(guest_content_checks(raw)["passed"], "missing traffic class or unmatched roundtrip")
+
     for row in raw:
         a, b = interval(row, "start_monotonic_ns", "end_monotonic_ns")
         require(window[0] <= a <= b <= window[1], "request outside workload interval")
         require(abs((b - a) / 1e6 - row["elapsed_ms"]) <= 1e-6, "invalid workload duration")
-        require(row["verified"] is True and row["status"] == row["expected_status"]
-                and not row.get("transport_error"), "workload request failed")
-        require(row["operation"] == "encrypt" or row["exact"] is (row["status"] == 200),
-                "incorrect workload plaintext")
-    return raw, window
+        correct = (row["verified"] is True and row["status"] == row["expected_status"]
+                   and not row.get("transport_error")
+                   and (row["operation"] == "encrypt" or row["exact"] is (row["status"] == 200)))
+        if not correct:
+            failures.append({key: row.get(key) for key in (
+                "worker", "sequence", "operation", "alias", "start_monotonic_ns", "end_monotonic_ns",
+                "status", "expected_status", "verified", "exact", "transport_error")})
+    passed = (not failures and summary["correctness_passed"] is True and preflight_passed
+              and not summary["sampling_errors"] and content["passed"])
+    audit = dict(passed=passed, request_count=len(raw), verified_count=summary["verified"],
+                 failed_request_count=len(failures), failed_requests=failures,
+                 summary_correctness_passed=summary["correctness_passed"], preflight_passed=preflight_passed,
+                 sampling_errors=summary["sampling_errors"], content_checks=content)
+    return raw, window, audit
 
 
 def require_overlapping_traffic(raw, guest, operation):
@@ -95,8 +106,7 @@ def summarize_directory(directory, expected_api, expected_cli):
     require(isinstance(result["host_measurement_sha256"], str)
             and re.fullmatch(r"[a-f0-9]{64}", result["host_measurement_sha256"]),
             "missing host measurement identity")
-    require(result["passed"] is True and not result.get("retention_errors"),
-            "incomplete host campaign or evidence retention error")
+    require(not result.get("retention_errors"), "host evidence retention error")
     environment = read(directory / "environment.json")
     manifest = read(directory / "input-manifest.json")
     profile, boots = runtime_profile(result, manifest, environment)
@@ -166,7 +176,7 @@ def summarize_directory(directory, expected_api, expected_cli):
                     require(reply["record_index"] == reference["record_index"]
                             and reply["expected_plaintext_sha256"] == reference["expected_plaintext_sha256"],
                             "record differs between prevalidation and post-ack probe")
-                raw, window = traffic[replica]
+                raw, window, _ = traffic[replica]
                 require(window[0] <= guest[0] <= guest[1] <= window[1], "probe outside active workload")
                 require_overlapping_traffic(raw, guest, "probe")
                 require(any(r["end_monotonic_ns"] <= guest[0] for r in raw)
@@ -197,7 +207,16 @@ def summarize_directory(directory, expected_api, expected_cli):
     admin, denials = distribution(revokes), distribution(observed)
     budgets = dict(admin_p95=admin["p95_ms"] <= 2000, admin_max=admin["max_ms"] < 10000,
                    observed_denial_p95=denials["p95_ms"] <= 3000)
-    return dict(functional_passed=True, failure_count=0, local_budget_passed=all(budgets.values()),
+    background = {role: traffic[role][2] for role in ROLES}
+    background_passed = all(audit["passed"] for audit in background.values())
+    functional_passed = background_passed and result["passed"] is True
+    budget_passed = all(budgets.values())
+    return dict(functional_passed=functional_passed, control_passed=True, control_failure_count=0,
+                background_workload_passed=background_passed, background_workload=background,
+                failure_count=sum(audit["failed_request_count"] for audit in background.values()),
+                host_campaign_passed=result["passed"], host_error_type=result.get("error_type"),
+                evidence_integrity_passed=True, overall_passed=functional_passed and budget_passed,
+                local_budget_passed=budget_passed,
                 budget_checks=budgets, admin_http=admin, host_ack_to_both_denials=denials,
                 boot_ids=boots, profile=profile, first_writer=first_writer, trials=records,
                 input_identity=dict(kernel=manifest["kernel_sha256"], initrd=manifest["base_initrd_sha256"],
@@ -225,10 +244,17 @@ def analyze(directories, expected_api, expected_cli):
             "confirmation profiles differ")
     require(len({json.dumps(s["input_identity"], sort_keys=True) for s in sessions.values()}) == 1,
             "executables or measuring scripts differ between confirmation sessions")
-    return dict(functional_passed=True, failure_count=0,
+    functional_passed = all(s["functional_passed"] for s in sessions.values())
+    budget_passed = all(s["local_budget_passed"] for s in sessions.values())
+    return dict(functional_passed=functional_passed,
+                control_passed=all(s["control_passed"] for s in sessions.values()),
+                background_workload_passed=all(s["background_workload_passed"] for s in sessions.values()),
+                evidence_integrity_passed=True,
+                overall_passed=functional_passed and budget_passed,
+                failure_count=sum(s["failure_count"] for s in sessions.values()),
                 limits=dict(admin_http_p95_ms=2000, admin_http_max_exclusive_ms=10000,
                             host_ack_to_both_denials_p95_ms=3000),
-                local_budget_passed=all(s["local_budget_passed"] for s in sessions.values()),
+                local_budget_passed=budget_passed,
                 sessions=sessions,
                 interpretation="Post-ack timing bounds when the two first probes returned denial, including orchestration. No transition time or instantaneous propagation is inferred.")
 
@@ -243,7 +269,8 @@ if __name__ == "__main__":
     try:
         report = analyze(args.sessions, args.api_sha256, args.cli_sha256)
     except (ValueError, KeyError, OSError, TypeError) as error:
-        report = dict(functional_passed=False, local_budget_passed=False, failure_count=1,
+        report = dict(functional_passed=False, control_passed=False, overall_passed=False,
+                      evidence_integrity_passed=False, local_budget_passed=False, failure_count=1,
                       validation_error=str(error))
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     raise SystemExit(0 if report["functional_passed"] and report["local_budget_passed"] else 1)

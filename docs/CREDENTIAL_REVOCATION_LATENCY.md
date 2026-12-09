@@ -14,3 +14,18 @@ Measure the admin HTTP round trip with the writer guest's monotonic clock. Separ
 
 Provisional local engineering targets, selected for this rehearsal, require p95 admin HTTP acknowledgement at or below 2,000 ms and every acknowledged admin call below the existing 10,000 ms client timeout. Separately require p95 host time to observe both denials at or below 3,000 ms. Both sessions must pass each target for a campaign pass. The previous single-revocation measurements suggested a one-to-two-second scale per operation with orchestration; there is no deployment SLO provided by the owner. Report functional outcomes and these budgets separately. A newer threshold requires a new campaign. Keep work, reports and raw data on C.
 Sample across the load window. Schedule trial starts 10 seconds apart after warmup; if one trial overruns, preserve actual times and issue the next when the preceding trial completes. Record actual elapsed times and keep post-ack probes immediate.
+
+## Measured results
+
+Across two fresh sessions, all 64 active reader credentials read their invoice on both replicas before revocation. After the writer acknowledged each revocation, all 128 first probes returned HTTP 401 without plaintext. Each of the 128 surviving-reader probes returned the exact invoice. The second session also recorded one unexpected HTTP 503 during ordinary invoice encryption. This fails the preset requirement for every background request to succeed as expected. Both sessions met the local timing targets.
+
+| Run | Revocations | Mixed verified / attempted | Admin ack p50 / p95 / max | Both denials observed p50 / p95 / max |
+| --- | ---: | ---: | ---: | ---: |
+| confirmation01 | 32 | 14,048 / 14,048 | 504 / 901 / 1,072 ms | 709 / 1,140 / 1,146 ms |
+| confirmation02 | 32 | 15,205 / 15,206 | 507 / 820 / 916 ms | 754 / 945 / 3,411 ms |
+
+The failed request was an authorized encryption on the first replica of session 2, 479.608 seconds into the load window and 146.127 seconds after that guest's last healthy-reader probe. It returned HTTP 503 in 26.23 ms. Three other encryptions starting within 150 ms succeeded. The retained row and service log do not identify which dependency caused the 503. The request was not retried.
+
+The acknowledgement is an end-to-end HTTP client measurement at the writer. The second interval includes the controller dispatching two requests and learning their results. Each guest-local control request overlapped verified background traffic on that replica. These measurements cover sequential administrative writes under sustained mixed traffic on one physical host and one NFS-backed authority.
+
+[Public measurement receipt](../gauntlet/receipts/integrated-workload/2026-12-09-repeated-credential-revocation.json).
