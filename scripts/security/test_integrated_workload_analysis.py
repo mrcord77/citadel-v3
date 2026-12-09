@@ -1,5 +1,6 @@
 """Protect the workload decision against successful HTTP errors and missing controls."""
 import json
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -41,6 +42,42 @@ def confirmation():
 
 
 class WorkloadAnalysisTests(unittest.TestCase):
+    def test_confirmation_identity_rejects_changed_network_or_guest_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directories = []
+            for index in (1, 2):
+                root = Path(directory) / str(index)
+                root.mkdir()
+                directories.append(root)
+                hashes = {}
+                for role in ("first", "second"):
+                    for suffix in ("requests.jsonl", "resources.jsonl", "summary.json"):
+                        path = root / f"{role}.{suffix}"
+                        path.write_bytes(b"{}\n")
+                        hashes[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                result = dict(base_seed=9, duration_seconds=300, concurrency_per_service=4,
+                              host_load_start_ns=1, host_load_end_ns=2, raw_sha256=hashes,
+                              disk_before={role: {"/local": {"used": 1}} for role in ("first", "second")},
+                              disk_after={role: {"/local": {"used": 2}} for role in ("first", "second")})
+                manifest = dict(files={"bin/citadel-api": "api", "bin/citadel": "cli"}, kernel_sha256="kernel",
+                                virtualization=dict(network="tap", acceleration="kvm", disk_root=str(root)))
+                environment = {role: dict(boot_id=f"{index}-{role}", kernel="Linux")
+                               for role in ("authority", "first", "second")}
+                for role in ("first", "second"):
+                    environment[role]["executables"] = {"/bin/citadel-api": "api", "/bin/citadel": "cli"}
+                for name, value in (("workload-results.json", result), ("input-manifest.json", manifest),
+                                    ("environment.json", environment)):
+                    (root / name).write_text(json.dumps(value))
+            analysis.from_directories([], directories)
+            manifest["virtualization"]["network"] = "socket"
+            (directories[1] / "input-manifest.json").write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "profiles"):
+                analysis.from_directories([], directories)
+            environment["first"]["executables"]["/bin/citadel-api"] = "other"
+            (directories[1] / "environment.json").write_text(json.dumps(environment))
+            with self.assertRaisesRegex(ValueError, "guest hashes"):
+                analysis.from_directories([], directories)
+
     def test_both_denial_classes_and_each_write_readback_are_required(self):
         raw = []
         for operation, alias, status, exact, start in (

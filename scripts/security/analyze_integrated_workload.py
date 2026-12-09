@@ -146,16 +146,47 @@ def native_inputs(metadata, base):
     return rows
 
 
+def runtime_profile(result, manifest, environment):
+    roles = ("authority", "first", "second")
+    boots = [environment[role]["boot_id"] for role in roles]
+    if any(not boot for boot in boots) or len(set(boots)) != 3:
+        raise ValueError("the run must identify three distinct guest boots")
+    if len({environment[role]["kernel"] for role in roles}) != 1:
+        raise ValueError("guest kernel versions differ")
+    expected = {"/bin/" + name: manifest["files"]["bin/" + name]
+                for name in ("citadel-api", "citadel")}
+    for role in ("first", "second"):
+        if environment[role]["executables"] != expected:
+            raise ValueError("executing guest hashes differ from the declared inputs")
+    virtualization = manifest.get("virtualization", {})
+    return dict(kernel_sha256=manifest["kernel_sha256"],
+                api_sha256=expected["/bin/citadel-api"], cli_sha256=expected["/bin/citadel"],
+                acceleration=virtualization.get("acceleration"), network=virtualization.get("network"),
+                base_seed=result["base_seed"], duration_seconds=result["duration_seconds"],
+                concurrency_per_service=result["concurrency_per_service"]), boots
+
+
 def from_directories(pilots, confirmations):
     definitions = []
     hashes = {}
     profiles = set()
+    observed_boots = set()
     for directory in pilots + confirmations:
         directory = directory.resolve()
         result_path = directory / "workload-results.json"
         result = json.loads(result_path.read_text())
         hashes[str(result_path)] = hashlib.sha256(result_path.read_bytes()).hexdigest()
         replicas = []
+        manifest_path = directory / "input-manifest.json"
+        environment_path = directory / "environment.json"
+        manifest = json.loads(manifest_path.read_text())
+        environment = json.loads(environment_path.read_text())
+        profile, boots = runtime_profile(result, manifest, environment)
+        if observed_boots.intersection(boots):
+            raise ValueError("a guest boot was reused across retained sessions")
+        observed_boots.update(boots)
+        for path in (manifest_path, environment_path):
+            hashes[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
         events_path = directory / "control-events.json"
         events = json.loads(events_path.read_text()) if events_path.exists() else []
         if events_path.exists():
@@ -176,16 +207,19 @@ def from_directories(pilots, confirmations):
         if confirmation:
             if result["duration_seconds"] != 300 or result["concurrency_per_service"] != 4:
                 raise ValueError("confirmation requires the declared 300-second, four-client profile")
-            profiles.add((result["duration_seconds"], result["concurrency_per_service"]))
+            if not profile["network"] or not profile["acceleration"]:
+                raise ValueError("confirmation lacks its network or acceleration profile")
+            profiles.add(json.dumps(profile, sort_keys=True))
         definitions.append(dict(id=directory.name, confirmation=confirmation,
                                 host_elapsed_ns=result["host_load_end_ns"] - result["host_load_start_ns"],
                                 duration_seconds=result["duration_seconds"],
                                 concurrency_per_service=result["concurrency_per_service"],
+                                runtime_profile=profile, boot_ids=boots,
                                 replicas=replicas, stage="mixed", control_events=events,
                                 disk_observations_before=result["disk_before"],
                                 disk_observations_after=result["disk_after"]))
     if len(profiles) > 1:
-        raise ValueError("confirmation budgets differ")
+        raise ValueError("confirmation runtime profiles or measurement budgets differ")
     if len({run["id"] for run in definitions}) != len(definitions):
         raise ValueError("duplicate run directory names")
     return {"runs": definitions}, hashes
@@ -284,6 +318,8 @@ def summarize(rows, metadata):
             "host_elapsed_seconds": elapsed / 1e9,
             "concurrency_per_service": definition["concurrency_per_service"],
             "requested_duration_seconds": definition["duration_seconds"],
+            "runtime_profile": definition.get("runtime_profile"),
+            "boot_ids": definition.get("boot_ids"),
             "completed_operations_per_second": len(observations) * 1e9 / elapsed,
             "verified_operations_per_second": verified * 1e9 / elapsed,
             "exact_reads": exact_reads,
