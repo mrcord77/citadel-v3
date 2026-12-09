@@ -64,10 +64,12 @@ def exact(port, token, record):
     assert status == 200 and value['plaintext'] == record['plaintext'], (status, value)
 
 
-def startup_denied(api, environment):
+def startup_denied(api, environment, expected):
     proc = subprocess.run([api], env=dict(environment, CITADEL_DATA_DIR=str(APP / 'data'),
                           CITADEL_PORT='0'), capture_output=True, timeout=30)
     assert proc.returncode != 0, 'service started with device unavailable'
+    assert expected.encode() in proc.stderr, proc.stderr
+    print('DEVICE_STARTUP_DIAGNOSTIC ' + json.dumps(dict(expected=expected, stderr_sha256=hashlib.sha256(proc.stderr).hexdigest())), flush=True)
     print('DEVICE_STARTUP_DENIED exit=' + str(proc.returncode), flush=True)
 
 
@@ -130,7 +132,7 @@ def prepare(api):
     fd = os.open(APP / 'data', os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        startup_denied(api, environment)
+        startup_denied(api, environment, 'device custody enrollment denied')
         assert not (APP / 'data/.device-root-v1').exists()
     finally:
         os.close(fd)
@@ -184,7 +186,7 @@ def recover(api):
         exact(port, token, records[2])
     DEVICE.joinpath('tokens').rename(DEVICE / 'tokens-offline')
     try:
-        startup_denied(api, environment)
+        startup_denied(api, environment, 'invalid device custody configuration')
     finally:
         DEVICE.joinpath('tokens-offline').rename(DEVICE / 'tokens')
     cli = subprocess.run(['/bin/citadel', '--data-dir', str(APP / 'data'), 'key', 'graph'],
@@ -196,7 +198,7 @@ def recover(api):
     config['token_serial'] = 'invalid-token'
     DEVICE.joinpath('config.json').write_text(json.dumps(config))
     try:
-        startup_denied(api, environment)
+        startup_denied(api, environment, 'invalid device custody configuration')
     finally:
         DEVICE.joinpath('config.json').write_bytes(original)
     downgraded = dict(environment)
@@ -204,7 +206,7 @@ def recover(api):
     downgraded.pop('CITADEL_DEVICE_CONFIG')
     downgraded.pop('CITADEL_DEVICE_HELPER')
     downgraded['CITADEL_MASTER_KEY'] = secrets.token_bytes(32).hex()
-    startup_denied(api, downgraded)
+    startup_denied(api, downgraded, 'store requires device-root custody')
     print('DEVICE_FILE_DOWNGRADE_DENIED enrolled_store=true', flush=True)
     # Replace both objects while preserving the configured token serial and IDs.
     import PyKCS11
@@ -223,7 +225,7 @@ def recover(api):
     session.closeSession()
     before = call('init')
     assert before['identity'] != json.loads(APP.joinpath('probe.json').read_text())['identity']
-    startup_denied(api, environment)
+    startup_denied(api, environment, 'device-root token keys do not match enrollment')
     shutil.rmtree(DEVICE / 'tokens')
     DEVICE.joinpath('tokens-original').rename(DEVICE / 'tokens')
     print('DEVICE_SAME_ID_SUBSTITUTION_DENIED enrollment_bound=true', flush=True)
