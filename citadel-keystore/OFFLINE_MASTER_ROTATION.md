@@ -34,7 +34,7 @@ Preparation creates the durable fence and a private plan with checksums for ever
 
 After a crash, reuse the same manifest and new key. With a preparation fence but no completed plan, run prepare again. Before the first commit, cancel can abandon preparation and reopen the original store. After commit starts, rerun commit and verify to roll forward. A checksum discrepancy stops the operation for investigation. Preserve the transaction directory and fenced recovery set. Never manually remove a fence to start a partly converted store.
 
-Verification compares every declared installed file with its prepared digest and publishes a receipt under the data directory. This is a point-in-time inventory check. Live metadata and credentials may legitimately change after service resumes. Protect the receipt, any interrupted preparation directories and previously retained recovery materials.
+Verification compares every declared installed file with its prepared digest and publishes a receipt under the data directory. This is a point-in-time inventory check. Live metadata and credentials may legitimately change after service resumes. Protect the receipt and previously retained recovery materials. Cancel and successful verification discard temporary copies of the converted artifacts before clearing the fence. A cancelled transaction leaves its audit directory, and any completed preparation plan, under the data directory.
 
 ## Release the maintenance window
 

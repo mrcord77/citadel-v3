@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -194,6 +195,24 @@ def inventory(m, resuming):
     return sources
 
 
+def discard_staged_copies(state):
+    # Only the helper's private, numbered outputs in coordinator-created
+    # batches are disposable. Unexpected names stay fenced for investigation.
+    for batch in state.iterdir():
+        if not re.fullmatch(r"[0-9a-f]{32}", batch.name):
+            continue
+        st = batch.lstat()
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid()
+                and not st.st_mode & 0o077, f"invalid private batch: {batch}")
+        for item in batch.iterdir():
+            require(item.name.isascii() and item.name.isdecimal()
+                    or item.name.startswith(".citadel-rekey-"), f"unexpected batch file: {item}")
+            regular(item, private=True)
+            item.unlink()
+        batch.rmdir()
+    sync_dir(state)
+
+
 def prepare(args, m, state, sources):
     require(args.helper and args.tokens, "prepare requires --helper and --tokens")
     require(not (state / "plan.json").exists(), "already prepared; use commit")
@@ -211,6 +230,7 @@ def prepare(args, m, state, sources):
         sync_dir(state.parent)
     # A partial preparation has never published a target. Fresh stage names
     # avoid treating an interrupted helper output as a complete artifact.
+    discard_staged_copies(state)
     batch = state / uuid.uuid4().hex
     batch.mkdir(mode=0o700)
     rows = []
@@ -247,6 +267,7 @@ def run(args):
         if args.command == "cancel":
             require(state.is_dir() and not (state / "publishing").exists(),
                     "cancellation requires a preparation that has never started publishing")
+            discard_staged_copies(state)
             os.rename(state, data / (".external-master-cancelled-" + uuid.uuid4().hex))
             sync_dir(data)
             print("Preparation cancelled; original inventory remains in service")
@@ -276,11 +297,9 @@ def run(args):
         if args.command == "verify":
             if state.exists():
                 require(not receipt.exists(), "receipt already exists")
+                discard_staged_copies(state)
                 os.rename(state, receipt)
                 sync_dir(data)
-            for row in rows:
-                if row["stage"]:
-                    (receipt / row["stage"]).unlink(missing_ok=True)
             print("Verified declared inventory; startup fence cleared. Receipt:", receipt / "plan.json")
             return
         if not (state / "publishing").exists():
