@@ -262,12 +262,16 @@ func TestImportRejectsTransportDowngrade(t *testing.T) {
 				t.Fatal(err)
 			}
 			secret.Public.Suite = job.Suite
+			validEnvelope := filepath.Join(dir, "valid-envelope")
+			if err := importWrap(public, seed, validEnvelope, jobFingerprint(t, public)); err != nil {
+				t.Fatal(err)
+			}
 			lowerPrivate := filepath.Join(dir, "wrong-private-suite")
 			if err := importWriteJSON(lowerPrivate, secret, 0400); err != nil {
 				t.Fatal(err)
 			}
-			if err := importUnwrap(lowerPrivate, out, context, version, filepath.Join(dir, "credential")); err == nil {
-				t.Fatal("mismatched recipient suite accepted")
+			if err := importUnwrap(lowerPrivate, validEnvelope, context, version, filepath.Join(dir, "credential")); err == nil || !strings.Contains(err.Error(), "format or suite") {
+				t.Fatalf("mismatched recipient suite did not fail suite validation: %v", err)
 			}
 		})
 	}
