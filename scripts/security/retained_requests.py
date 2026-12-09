@@ -63,6 +63,10 @@ def run(api, cli, root):
     cred_op="/api/v1/revocations/credentials/"+credential["key_id"]
     backup(data,"create",root/"old.bak")
     with server_process(api,data,env) as (port,process):
+        later = call("POST", "/api/auth/keys",
+                     {"name":"after-snapshot","scopes":["record-read"],"allowed_domains":[domain]}, codes=(201,))
+        later_op = "/api/v1/revocations/credentials/" + later["key_id"]
+        assert call("PUT", later_op)["status"] == "completed"
         assert call("POST",route,record,credential["api_key"])["plaintext"]=="recover me"
         assert call("POST", route, record, warmed["api_key"])["plaintext"] == "recover me"
         call("PUT", "/api/v1/revocations/credentials/" + warmed["key_id"])
@@ -117,6 +121,10 @@ def run(api, cli, root):
         call("POST",route,record,warmed["api_key"],codes=(401,))
         assert call("GET",key_op)["status"]=="completed"
         assert call("GET",cred_op)["status"]=="completed"
+        # The restored JSON predates issuance, so only the checkpoint can
+        # establish the prior acknowledgement when this client retries.
+        assert call("GET", later_op)["status"] == "completed"
+        assert call("PUT", later_op)["status"] == "completed"
     print("PASS accepted key and credential denials survive outage, caller loss, restart and stale backup")
 
 

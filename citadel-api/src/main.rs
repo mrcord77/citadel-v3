@@ -3476,6 +3476,13 @@ async fn revoke_credential(
                                 if let Err(response) = require_global_admin(&current_auth) {
                                     return Err(Box::new(response));
                                 }
+                                // A previous checkpoint replacement may have reported
+                                // an ambiguous fsync before the credential file was restored.
+                                history
+                                    .retain_credentials(deployment, std::slice::from_ref(&id))
+                                    .map_err(|_| {
+                                        Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response())
+                                    })?;
                                 return Ok(());
                             }
                         }
