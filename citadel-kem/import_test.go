@@ -133,27 +133,47 @@ func TestImportBindingAndCorruption(t *testing.T) {
 }
 
 func TestImportIndependentHPKEWrapping(t *testing.T) {
-	// Direct standard-library HPKE sender bypasses the import-wrap command.
-	dir, context, seedPath, private, public, version := importFixture(t, "xwing")
-	var job importPublic
-	if err := importJSON(public, &job, false); err != nil {
-		t.Fatal(err)
-	}
-	key, err := hpke.MLKEM768().NewPublicKey(job.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seed, _ := os.ReadFile(seedPath)
-	ct, err := hpke.Seal(key, hpke.HKDFSHA256(), hpke.AES256GCM(), importInfo(job), seed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	envelope := filepath.Join(dir, "external")
-	if err = importWriteJSON(envelope, importEnvelope{"citadel-wrapped-seed-v1", job.JobID, ct}, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err = importUnwrap(private, envelope, context, version, filepath.Join(dir, "credential")); err != nil {
-		t.Fatal(err)
+	// Direct standard-library HPKE senders bypass the import-wrap command.
+	for _, algorithm := range []string{"xwing", "ml-kem-768", "ml-kem-1024"} {
+		t.Run(algorithm, func(t *testing.T) {
+			dir, context, seedPath, private, public, version := importFixture(t, algorithm)
+			var job importPublic
+			if err := importJSON(public, &job, false); err != nil {
+				t.Fatal(err)
+			}
+			var kem hpke.KEM
+			var encapsulationSize int
+			switch algorithm {
+			case "xwing":
+				kem = hpke.MLKEM768X25519()
+				encapsulationSize = 1120
+			case "ml-kem-768":
+				kem = hpke.MLKEM768()
+				encapsulationSize = 1088
+			case "ml-kem-1024":
+				kem = hpke.MLKEM1024()
+				encapsulationSize = 1568
+			}
+			key, err := kem.NewPublicKey(job.PublicKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed, _ := os.ReadFile(seedPath)
+			ct, err := hpke.Seal(key, hpke.HKDFSHA256(), hpke.AES256GCM(), importInfo(job), seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ct) != encapsulationSize+len(seed)+16 {
+				t.Fatal("wrong transport size")
+			}
+			envelope := filepath.Join(dir, "external")
+			if err = importWriteJSON(envelope, importEnvelope{"citadel-wrapped-seed-v1", job.JobID, ct}, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err = importUnwrap(private, envelope, context, version, filepath.Join(dir, "credential")); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -210,6 +230,72 @@ func TestImportedSeedsMatchStandardPublicIdentities(t *testing.T) {
 			actual, err := importSeedVersion(algorithm, seed)
 			if err != nil || actual != expected {
 				t.Fatal("CIRCL and Go standard library seed identities differ")
+			}
+		})
+	}
+}
+
+func TestImportRejectsTransportDowngrade(t *testing.T) {
+	for _, algorithm := range []string{"xwing", "ml-kem-1024"} {
+		t.Run(algorithm, func(t *testing.T) {
+			dir, context, seed, private, public, version := importFixture(t, algorithm)
+			var job importPublic
+			if err := importJSON(public, &job, false); err != nil {
+				t.Fatal(err)
+			}
+			job.Suite = "HPKE-ML-KEM-768-HKDF-SHA256-AES-256-GCM"
+			lower, _ := hpke.MLKEM768().GenerateKey()
+			job.PublicKey = lower.PublicKey().Bytes()
+			downgraded := filepath.Join(dir, "downgraded")
+			if err := importWriteJSON(downgraded, job, 0644); err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(dir, "packet")
+			if err := importWrap(downgraded, seed, out, jobFingerprint(t, downgraded)); err == nil {
+				t.Fatal("approved packet accepted mismatched suite")
+			}
+			if _, err := os.Stat(out); !os.IsNotExist(err) {
+				t.Fatal("downgrade wrote envelope")
+			}
+			var secret importPrivate
+			if err := importJSON(private, &secret, true); err != nil {
+				t.Fatal(err)
+			}
+			secret.Public.Suite = job.Suite
+			lowerPrivate := filepath.Join(dir, "wrong-private-suite")
+			if err := importWriteJSON(lowerPrivate, secret, 0400); err != nil {
+				t.Fatal(err)
+			}
+			if err := importUnwrap(lowerPrivate, out, context, version, filepath.Join(dir, "credential")); err == nil {
+				t.Fatal("mismatched recipient suite accepted")
+			}
+		})
+	}
+}
+
+func TestImportTransportTamperRejected(t *testing.T) {
+	for _, algorithm := range []string{"xwing", "ml-kem-768", "ml-kem-1024"} {
+		t.Run(algorithm, func(t *testing.T) {
+			dir, context, seed, private, public, version := importFixture(t, algorithm)
+			envelope := filepath.Join(dir, "wrapped")
+			if err := importWrap(public, seed, envelope, jobFingerprint(t, public)); err != nil {
+				t.Fatal(err)
+			}
+			var packet importEnvelope
+			if err := importJSON(envelope, &packet, false); err != nil {
+				t.Fatal(err)
+			}
+			packet.Wrapped[0] ^= 1
+			tampered := filepath.Join(dir, "tampered")
+			if err := importWriteJSON(tampered, packet, 0600); err != nil {
+				t.Fatal(err)
+			}
+			output := filepath.Join(dir, "credential")
+			if err := importUnwrap(private, tampered, context, version, output); err == nil {
+				t.Fatal("tampered transport accepted")
+			}
+			if _, err := os.Stat(output); !os.IsNotExist(err) {
+				t.Fatal("tampered transport created credential")
 			}
 		})
 	}

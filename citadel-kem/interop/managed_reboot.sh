@@ -122,6 +122,11 @@ for phase in prepare restore; do
     for algorithm in xwing ml-kem-768 ml-kem-1024; do
         if [[ "$scenario" == import ]]; then
             if [[ "$phase" == prepare ]]; then
+                if [[ "$algorithm" == xwing ]]; then
+                    for moment in credential enroll-committed; do
+                        grep -q "^IMPORT_CANCEL_INTERRUPTED xwing $moment old_exact=true" "$results/$phase.serial.log"
+                    done
+                fi
                 for stage in packet unwrapped activated consumed; do
                     grep -q "^IMPORT_CUT_PASS $algorithm $stage" "$results/$phase.serial.log"
                 done

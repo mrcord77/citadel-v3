@@ -93,6 +93,71 @@ def rejection_keeps_old(root, original_version, old_fixture, operation, envelope
     assert open_message(root, "original", old_fixture) == original_version
 
 
+def cancel_interrupted(root, old, old_fixture):
+    """Verify cancellation on both sides of the first durable enrollment."""
+    algorithm = root.name
+    for stage in ("credential", "enroll-committed"):
+        name = "cancel-" + stage
+        fixture, version = customer(root, algorithm, name + "-customer")
+        create(root, name, algorithm, version, old)
+        packet = fixture / "wrapped"
+        wrap(root / "imports" / name / "job.public", fixture / "raw-seed", packet)
+        driver = """
+import os, sys
+from pathlib import Path
+import managed_import as m
+import managed_provision as p
+stage, root, operation, packet = sys.argv[1:]
+def cut(label):
+    if stage == 'credential' and label == 'credential':
+        os._exit(77)
+p.checkpoint = cut
+original_run = p.subprocess.run
+def interrupted_run(command, *args, **kwargs):
+    result = original_run(command, *args, **kwargs)
+    if stage == 'enroll-committed' and len(command) > 1 and command[1] == 'enroll':
+        os._exit(77)
+    return result
+p.subprocess.run = interrupted_run
+m.activate(Path(root), operation, Path(packet))
+"""
+        result = subprocess.run([sys.executable, "-c", driver, stage, str(root), name, str(packet)],
+                                capture_output=True)
+        assert result.returncode == 77, (stage, result.returncode, result.stderr[-1500:])
+        operation = root / "operations" / name
+        assert (operation / "credential").exists()
+        if stage == "enroll-committed":
+            assert (operation / "authority" / version / "active").is_file()
+        invoke([sys.executable, MANAGER, "cancel", root, name])
+        assert open_message(root, "original", old_fixture) == old
+        assert not (root / "imports" / name / "imported/credential").exists()
+        if stage == "credential":
+            assert not (operation / "credential").exists()
+            create(root, name + "-retry", algorithm, version, old)
+            invoke([sys.executable, MANAGER, "cancel", root, name + "-retry"])
+        else:
+            assert not (operation / "authority" / version / "active").exists()
+            listener_path = root / "cancel-denial"
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(str(listener_path))
+                listener_path.chmod(0o666)
+                listener.listen()
+                process = check.start(listener, algorithm, operation / "credential", operation / "authority")
+                try:
+                    check.request(listener_path, version, "decapsulate",
+                                  (fixture / "ciphertext").read_bytes(), status=403)
+                finally:
+                    process.terminate()
+                    process.wait(timeout=5)
+                    listener_path.unlink()
+            result = subprocess.run([sys.executable, MANAGER, "create", str(root), name + "-retry", algorithm,
+                                     version, "--provider", SERVER, "--client", CLIENT,
+                                     "--runtime-uid", str(check.RUNTIME), "--application-uid", str(check.APPLICATION),
+                                     "--expected", old], capture_output=True)
+            assert result.returncode != 0
+        print("IMPORT_CANCEL_INTERRUPTED", algorithm, stage, "old_exact=true", flush=True)
+
+
 def prepare(root):
     root.mkdir(mode=0o755)
     algorithm = root.name
@@ -112,7 +177,17 @@ def prepare(root):
     # Authentication tag modification must keep the existing selected key working.
     modified = fixture / "modified"
     payload = json.loads(envelope.read_bytes())
+    suite, public_size, kem_ct_size = {
+        "xwing": ("X-Wing", 1216, 1120),
+        "ml-kem-768": ("ML-KEM-768", 1184, 1088),
+        "ml-kem-1024": ("ML-KEM-1024", 1568, 1568),
+    }[algorithm]
+    descriptor = json.loads(job.read_bytes())
+    assert descriptor["suite"] == f"HPKE-{suite}-HKDF-SHA256-AES-256-GCM"
+    assert len(base64.b64decode(descriptor["public_key"], validate=True)) == public_size
     ciphertext = bytearray(base64.b64decode(payload["wrapped"], validate=True))
+    assert len(ciphertext) == kem_ct_size + 16 + (fixture / "raw-seed").stat().st_size
+    print("IMPORT_TRANSPORT", algorithm, descriptor["suite"], flush=True)
     ciphertext[-1] ^= 1
     payload["wrapped"] = base64.b64encode(ciphertext).decode("ascii")
     modified.write_text(json.dumps(payload))
@@ -153,6 +228,9 @@ def prepare(root):
         job.write_bytes(approved_bytes)
     assert json.loads(create(root, "accepted", algorithm, version, old).stdout)["job_public_sha256"] == response["job_public_sha256"]
     assert open_message(root, "original", old_fixture) == old
+
+    if algorithm == "xwing":
+        cancel_interrupted(root, old, old_fixture)
 
     # Repeat the same activation after each durable import boundary.
     for stage in ("packet", "unwrapped", "activated", "consumed"):

@@ -1,6 +1,6 @@
 # Customer key import
 
-The Linux software provider accepts a customer-owned seed for X-Wing, ML-KEM-768 or ML-KEM-1024 through a recipient-bound import job. The transport uses the standard library's HPKE implementation with ML-KEM-768, HKDF-SHA256 and AES-256-GCM. The import envelope authenticates the job ID, recipient, operation ID, target algorithm, customer version, expected predecessor and expiration.
+The Linux software provider accepts a customer-owned seed for X-Wing, ML-KEM-768 or ML-KEM-1024 through a recipient-bound import job. The transport uses the standard library's HPKE implementation with a wrapping KEM selected to match the target, HKDF-SHA256, and AES-256-GCM. X-Wing keys use X-Wing wrapping; ML-KEM-768 and ML-KEM-1024 keys use their respective ML-KEM parameter sets. The import envelope authenticates the job ID, recipient, operation ID, target algorithm, customer version, expected predecessor and expiration.
 
 The customer must possess the algorithm's raw seed. X-Wing uses 32 bytes. ML-KEM uses 64 bytes in d||z order. Importing an expanded private key without that seed requires another supported representation. The seed is supplied through an owner-private regular file. Seed bytes never belong in command-line arguments.
 
@@ -40,7 +40,7 @@ Recovery uses the existing command.
 sudo python3 managed_provision.py --recover /var/lib/citadel-recipient
 ```
 
-The import job's expiry prevents activation of an unpublished key. If publication committed before an interrupted response, retry can finish acknowledgement after expiry. The current published operation remains subject to normal provider lifecycle and recovery. Cancel an unused job explicitly.
+The operator checks the deadline when activation begins. A check started before expiry can finish after the deadline. An expired job cannot start a new activation for an unpublished key. If publication committed before an interrupted response, retry can finish acknowledgement after expiry. The current published operation remains subject to normal provider lifecycle and recovery. Cancel an unused job explicitly.
 
 ```sh
 sudo python3 managed_import.py cancel /var/lib/citadel-recipient customer-key-001

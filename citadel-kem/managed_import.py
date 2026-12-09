@@ -93,7 +93,9 @@ def reject_duplicate(root, operation_id, version):
                 continue
             if (operation / "operation.json").exists():
                 config = managed.configuration(operation)
-                if config.get("version") == version or config.get("imported_version") == version:
+                if (config.get("version") == version
+                        or (config.get("imported_version") == version
+                            and not config.get("cancelled_unenrolled"))):
                     raise ValueError("key already belongs to another retained operation")
             authority = operation / "authority"
             if os.path.lexists(authority):
@@ -316,9 +318,32 @@ def cancel(root, operation_id):
         validate_import_operation(operation, state)
         if operation.exists() and (operation / "operation.json").exists():
             config = managed.configuration(operation)
-            if config.get("version"):
-                subprocess.run([state["provider"], "disable", str(operation / "authority"),
-                                config["version"]], check=True)
+            authority = operation / "authority"
+            enrolled = []
+            if os.path.lexists(authority):
+                managed.managed_directory(authority, create=False)
+                enrolled = [entry for entry in authority.iterdir()
+                            if not entry.name.startswith(".enrolling-")]
+            expected_version = state["customer_version"]
+            if config.get("version") not in (None, expected_version):
+                raise ValueError("recorded enrollment differs from the imported key")
+            if enrolled:
+                if len(enrolled) != 1 or enrolled[0].name != expected_version:
+                    raise ValueError("actual enrollment differs from the imported key")
+                managed.managed_directory(enrolled[0], create=False)
+                subprocess.run([state["provider"], "disable", str(authority),
+                                expected_version], check=True)
+                # Reconcile a successful enroll whose acknowledgement was lost
+                # before operation.json acquired the version.
+                config["version"] = expected_version
+                config.pop("cancelled_unenrolled", None)
+            elif config.get("version"):
+                raise ValueError("recorded enrollment is missing; restore it before cancellation")
+            else:
+                config["cancelled_unenrolled"] = True
+                (operation / "credential").unlink(missing_ok=True)
+                managed.sync_directory(operation)
+            managed.write_json(operation / "operation.json", config)
         state["cancelled"] = True
         managed.write_json(job / "intent.json", state)
         (job / "job.private").unlink(missing_ok=True)

@@ -19,7 +19,24 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const importSuite = "HPKE-ML-KEM-768-HKDF-SHA256-AES-256-GCM"
+type importTransport struct {
+	kem               hpke.KEM
+	suite             string
+	encapsulationSize int
+}
+
+func importTransportFor(algorithm string) (importTransport, error) {
+	switch algorithm {
+	case "xwing":
+		return importTransport{hpke.MLKEM768X25519(), "HPKE-X-Wing-HKDF-SHA256-AES-256-GCM", 1120}, nil
+	case "ml-kem-768":
+		return importTransport{hpke.MLKEM768(), "HPKE-ML-KEM-768-HKDF-SHA256-AES-256-GCM", 1088}, nil
+	case "ml-kem-1024":
+		return importTransport{hpke.MLKEM1024(), "HPKE-ML-KEM-1024-HKDF-SHA256-AES-256-GCM", 1568}, nil
+	default:
+		return importTransport{}, errors.New("unsupported imported key algorithm")
+	}
+}
 
 type importPublic struct {
 	Format    string `json:"format"`
@@ -126,7 +143,11 @@ func importWriteJSON(path string, value any, mode os.FileMode) error {
 }
 
 func importValidatePublic(job importPublic) error {
-	if job.Format != "citadel-import-job-v1" || job.Suite != importSuite {
+	transport, err := importTransportFor(job.Algorithm)
+	if err != nil {
+		return err
+	}
+	if job.Format != "citadel-import-job-v1" || job.Suite != transport.suite {
 		return errors.New("unsupported import job format or suite")
 	}
 	if job.Algorithm != "xwing" && job.Algorithm != "ml-kem-768" && job.Algorithm != "ml-kem-1024" {
@@ -142,7 +163,7 @@ func importValidatePublic(job importPublic) error {
 	if len(job.Context) == 0 || len(job.Context) > 4096 {
 		return errors.New("invalid import destination context")
 	}
-	_, err = hpke.MLKEM768().NewPublicKey(job.PublicKey)
+	_, err = transport.kem.NewPublicKey(job.PublicKey)
 	return err
 }
 
@@ -169,7 +190,11 @@ func importCreate(algorithm, version, contextPath, privatePath, publicPath strin
 	if err != nil {
 		return err
 	}
-	key, err := hpke.MLKEM768().GenerateKey()
+	transport, err := importTransportFor(algorithm)
+	if err != nil {
+		return err
+	}
+	key, err := transport.kem.GenerateKey()
 	if err != nil {
 		return err
 	}
@@ -182,7 +207,7 @@ func importCreate(algorithm, version, contextPath, privatePath, publicPath strin
 	if _, err = rand.Read(id); err != nil {
 		return err
 	}
-	job := importPublic{"citadel-import-job-v1", importSuite, hex.EncodeToString(id), algorithm, version, context, key.PublicKey().Bytes()}
+	job := importPublic{"citadel-import-job-v1", transport.suite, hex.EncodeToString(id), algorithm, version, context, key.PublicKey().Bytes()}
 	if err = importValidatePublic(job); err != nil {
 		return err
 	}
@@ -225,7 +250,11 @@ func importWrap(jobPath, seedPath, envelopePath, approvedDigest string) error {
 	if version != job.Version {
 		return errors.New("customer seed differs from approved imported key")
 	}
-	public, err := hpke.MLKEM768().NewPublicKey(job.PublicKey)
+	transport, err := importTransportFor(job.Algorithm)
+	if err != nil {
+		return err
+	}
+	public, err := transport.kem.NewPublicKey(job.PublicKey)
 	if err != nil {
 		return err
 	}
@@ -252,7 +281,11 @@ func importUnwrap(privatePath, envelopePath, contextPath, version, credentialPat
 	if !bytes.Equal(context, secret.Public.Context) || version != secret.Public.Version {
 		return errors.New("import destination or approved key differs from job")
 	}
-	key, err := hpke.MLKEM768().NewPrivateKey(secret.Seed)
+	transport, err := importTransportFor(secret.Public.Algorithm)
+	if err != nil {
+		return err
+	}
+	key, err := transport.kem.NewPrivateKey(secret.Seed)
 	if err != nil {
 		return errors.New("invalid import wrapping credential")
 	}
@@ -266,7 +299,7 @@ func importUnwrap(privatePath, envelopePath, contextPath, version, credentialPat
 	if envelope.Format != "citadel-wrapped-seed-v1" || envelope.JobID != secret.Public.JobID {
 		return errors.New("wrapped seed belongs to a different import job")
 	}
-	expectedSize := 1088 + 16 + algorithms[secret.Public.Algorithm].seedSize
+	expectedSize := transport.encapsulationSize + 16 + algorithms[secret.Public.Algorithm].seedSize
 	if len(envelope.Wrapped) != expectedSize {
 		return errors.New("invalid wrapped seed length")
 	}
