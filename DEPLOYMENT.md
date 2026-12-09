@@ -82,6 +82,8 @@ To preserve credential denials across a restore of that file, configure the same
 
 Shared credentials and Redis replay coordinate those pieces only. Retain one writer per managed-key/audit data volume. The supplied Kubernetes manifest deliberately uses one API replica. Independent or asynchronously replicated copies of the credential file cannot establish the tested acknowledgement guarantee.
 
+The [three-VM rehearsal](docs/DISTRIBUTED_CREDENTIAL_AUTHORITY.md) exercises the actual stored-record API against a separate credential authority and checkpoint, with a network disconnect, restart and stale restore.
+
 ## Replay, revocation and retained state
 
 | State | Operator requirement |
