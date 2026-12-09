@@ -167,6 +167,20 @@ struct ApiKeyStore {
     keys: Vec<ApiKeyEntry>,
 }
 
+type CredentialRevocations = Option<(citadel_keystore::revocations::Revocations, String)>;
+
+fn credential_revocations(state: &AppState) -> CredentialRevocations {
+    state
+        .external_credentials
+        .then(|| {
+            state
+                .revocations
+                .clone()
+                .zip(state.authority_deployment.clone())
+        })
+        .flatten()
+}
+
 #[derive(Serialize)]
 struct ApiKeyInfo {
     id: String,
@@ -278,8 +292,21 @@ impl ApiKeyStore {
         Ok(store)
     }
 
-    async fn snapshot(path: String) -> Result<Self, StatusCode> {
-        tokio::task::spawn_blocking(move || Self::read_current(&path))
+    fn read_effective(path: &str, authority: &CredentialRevocations) -> std::io::Result<Self> {
+        let mut store = Self::read_current(path)?;
+        if let Some((history, deployment)) = authority {
+            let revoked = history.revoked_credentials(deployment)?;
+            for entry in &mut store.keys {
+                if revoked.contains(&entry.id) {
+                    entry.active = false;
+                }
+            }
+        }
+        Ok(store)
+    }
+
+    async fn snapshot(path: String, authority: CredentialRevocations) -> Result<Self, StatusCode> {
+        tokio::task::spawn_blocking(move || Self::read_effective(&path, &authority))
             .await
             .ok()
             .and_then(Result::ok)
@@ -300,12 +327,13 @@ impl ApiKeyStore {
 
     async fn update(
         path: String,
+        authority: CredentialRevocations,
         edit: impl FnOnce(&mut Self) -> Result<(), Box<axum::response::Response>> + Send + 'static,
     ) -> Result<(), axum::response::Response> {
         tokio::task::spawn_blocking(move || {
             let unavailable = || Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response());
             let _guard = Self::writer_lock(&path).map_err(|_| unavailable())?;
-            let mut current = Self::read_current(&path).map_err(|_| unavailable())?;
+            let mut current = Self::read_effective(&path, &authority).map_err(|_| unavailable())?;
             edit(&mut current)?;
             current.save(&path).map_err(|_| unavailable())
         })
@@ -325,6 +353,23 @@ impl ApiKeyStore {
         })
     }
 
+    fn current_admin(&self, auth: &AuthContext) -> Result<AuthContext, Box<Response>> {
+        let entry = self
+            .keys
+            .iter()
+            .find(|entry| entry.id == auth.key_id && entry.active)
+            .ok_or_else(|| Box::new(StatusCode::UNAUTHORIZED.into_response()))?;
+        if !entry.scopes.contains(&Scope::Admin) {
+            return Err(Box::new(StatusCode::FORBIDDEN.into_response()));
+        }
+        Ok(AuthContext {
+            key_id: entry.id.clone(),
+            key_name: entry.name.clone(),
+            scopes: entry.scopes.clone(),
+            allowed_domains: entry.allowed_domains.clone(),
+        })
+    }
+
     fn add(&mut self, entry: ApiKeyEntry) {
         self.keys.push(entry);
     }
@@ -340,7 +385,10 @@ impl ApiKeyStore {
 
     // Usage metadata is best effort. Bound its queue and batch durable writes so
     // telemetry cannot fill the blocking pool while credential reads wait behind it.
-    fn usage_writer(path: String) -> tokio::sync::mpsc::Sender<(String, jiff::Timestamp)> {
+    fn usage_writer(
+        path: String,
+        authority: CredentialRevocations,
+    ) -> tokio::sync::mpsc::Sender<(String, jiff::Timestamp)> {
         let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
         tokio::spawn(async move {
             while let Some(first) = rx.recv().await {
@@ -351,7 +399,7 @@ impl ApiKeyStore {
                     let previous = latest.entry(id).or_insert(at);
                     *previous = std::cmp::max(*previous, at);
                 }
-                let _ = Self::update(path.clone(), move |store| {
+                let _ = Self::update(path.clone(), authority.clone(), move |store| {
                     for entry in &mut store.keys {
                         if let Some(at) = latest.get(&entry.id) {
                             let previous = entry
@@ -384,6 +432,62 @@ impl ApiKeyStore {
                 allowed_domains: k.allowed_domains.clone(), // P221
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod credential_mutation_tests {
+    use super::*;
+
+    fn issuer() -> (ApiKeyStore, AuthContext) {
+        let entry = ApiKeyEntry {
+            id: "ck_0123456789abcdef".into(),
+            name: "operator".into(),
+            key_hash: "00".repeat(32),
+            scopes: vec![Scope::Admin],
+            created_at: jiff::Timestamp::now().to_string(),
+            active: true,
+            last_used: None,
+            allowed_domains: None,
+        };
+        let auth = AuthContext {
+            key_id: entry.id.clone(),
+            key_name: entry.name.clone(),
+            scopes: entry.scopes.clone(),
+            allowed_domains: entry.allowed_domains.clone(),
+        };
+        (ApiKeyStore { keys: vec![entry] }, auth)
+    }
+
+    #[test]
+    fn previously_authenticated_admin_must_still_be_active_at_mutation() {
+        let (mut store, captured) = issuer();
+        assert!(store.current_admin(&captured).is_ok());
+        store.deactivate(&captured.key_id);
+        assert_eq!(
+            store.current_admin(&captured).unwrap_err().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[test]
+    fn captured_global_admin_cannot_ignore_current_domain_and_scope_limits() {
+        let (mut store, captured) = issuer();
+        store.keys[0].allowed_domains = Some(vec!["tenant-a".into()]);
+        let current = store.current_admin(&captured).unwrap();
+        assert!(authorize_api_key_admin_action(
+            &current,
+            ApiKeyAction::CreateApiKey {
+                scopes: vec![Scope::Admin],
+                allowed_domains: None,
+            }
+        )
+        .is_err());
+        store.keys[0].scopes = vec![Scope::RecordRead];
+        assert_eq!(
+            store.current_admin(&captured).unwrap_err().status(),
+            StatusCode::FORBIDDEN
+        );
     }
 }
 
@@ -1229,10 +1333,13 @@ async fn auth_middleware(
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let store = match ApiKeyStore::snapshot(state.api_keys_path.clone()).await {
-        Ok(store) => store,
-        Err(status) => return status.into_response(),
-    };
+    let store =
+        match ApiKeyStore::snapshot(state.api_keys_path.clone(), credential_revocations(&state))
+            .await
+        {
+            Ok(store) => store,
+            Err(status) => return status.into_response(),
+        };
     if store.keys.is_empty() {
         // No API keys configured — fail closed.
         // Operators must set CITADEL_API_KEY_HASH before the server accepts requests.
@@ -2139,10 +2246,26 @@ async fn retained_credential_request(
             return response;
         }
     }
-    let store = match ApiKeyStore::snapshot(state.api_keys_path.clone()).await {
-        Ok(s) => s,
-        Err(status) => return status.into_response(),
-    };
+    let store =
+        match ApiKeyStore::snapshot(state.api_keys_path.clone(), credential_revocations(&state))
+            .await
+        {
+            Ok(s) => s,
+            Err(status) => return status.into_response(),
+        };
+    if let Some((history, deployment)) = credential_revocations(&state) {
+        let target = id.clone();
+        match tokio::task::spawn_blocking(move || history.revoked_credentials(&deployment)).await {
+            Ok(Ok(revoked)) if revoked.contains(&target) => {
+                return Json(serde_json::json!({
+                    "operation_id":id,"target":"credential","status":"completed"
+                }))
+                .into_response()
+            }
+            Ok(Ok(_)) => (),
+            _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    }
     match store.keys.iter().find(|k| k.id == id && !k.active) {
         Some(_) => {
             Json(serde_json::json!({"operation_id":id,"target":"credential","status":"completed"}))
@@ -3160,10 +3283,13 @@ async fn list_api_keys(
         return response;
     }
 
-    let store = match ApiKeyStore::snapshot(state.api_keys_path.clone()).await {
-        Ok(store) => store,
-        Err(status) => return status.into_response(),
-    };
+    let store =
+        match ApiKeyStore::snapshot(state.api_keys_path.clone(), credential_revocations(&state))
+            .await
+        {
+            Ok(store) => store,
+            Err(status) => return status.into_response(),
+        };
     let all_keys = store.list_info();
 
     // P240: Filter by allowed_domains for scoped admins
@@ -3278,10 +3404,24 @@ async fn create_api_key(
         allowed_domains: req.allowed_domains.clone(), // P230: Set from request
     };
 
-    if let Err(response) = ApiKeyStore::update(state.api_keys_path.clone(), move |store| {
-        store.add(entry);
-        Ok(())
-    })
+    let issuer = auth.clone();
+    if let Err(response) = ApiKeyStore::update(
+        state.api_keys_path.clone(),
+        credential_revocations(&state),
+        move |store| {
+            let current = store.current_admin(&issuer)?;
+            authorize_api_key_admin_action(
+                &current,
+                ApiKeyAction::CreateApiKey {
+                    scopes: entry.scopes.clone(),
+                    allowed_domains: entry.allowed_domains.clone(),
+                },
+            )
+            .map_err(Box::new)?;
+            store.add(entry);
+            Ok(())
+        },
+    )
     .await
     {
         return response;
@@ -3318,54 +3458,91 @@ async fn revoke_credential(
 ) -> Response {
     let auth = auth.clone();
     let revoked_id = id.clone();
-    if let Err(response) = ApiKeyStore::update(state.api_keys_path.clone(), move |store| {
-        let target = store.keys.iter().find(|k| k.id == id);
-        let target_entry = match target {
-            None => {
-                return Err(Box::new(
-                    err(format!("API key '{}' not found", id)).into_response(),
-                ))
+    let retained = credential_revocations(state);
+    if let Err(response) = ApiKeyStore::update(
+        state.api_keys_path.clone(),
+        credential_revocations(state),
+        move |store| {
+            let current_auth = store.current_admin(&auth)?;
+            let target = store.keys.iter().find(|k| k.id == id);
+            let target_entry = match target {
+                None => {
+                    if idempotent {
+                        if let Some((history, deployment)) = &retained {
+                            let denied = history.revoked_credentials(deployment).map_err(|_| {
+                                Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response())
+                            })?;
+                            if denied.contains(&id) {
+                                if let Err(response) = require_global_admin(&current_auth) {
+                                    return Err(Box::new(response));
+                                }
+                                return Ok(());
+                            }
+                        }
+                    }
+                    return Err(Box::new(
+                        err(format!("API key '{}' not found", id)).into_response(),
+                    ));
+                }
+                Some(entry) => entry.clone(), // Clone to avoid borrow issues
+            };
+
+            // P240: Authorize revocation before proceeding
+            if let Err(response) = authorize_api_key_admin_action(
+                &current_auth,
+                ApiKeyAction::RevokeApiKey {
+                    target_key: target_entry.clone(),
+                },
+            ) {
+                return Err(Box::new(response));
             }
-            Some(entry) => entry.clone(), // Clone to avoid borrow issues
-        };
 
-        // P240: Authorize revocation before proceeding
-        if let Err(response) = authorize_api_key_admin_action(
-            &auth,
-            ApiKeyAction::RevokeApiKey {
-                target_key: target_entry.clone(),
-            },
-        ) {
-            return Err(Box::new(response));
-        }
-
-        // Check if already revoked
-        if !target_entry.active {
-            if idempotent {
-                return Ok(());
-            }
-            return Err(Box::new(
-                err(format!("API key '{}' already revoked", id)).into_response(),
-            ));
-        }
-
-        // Check last admin protection
-        if target_entry.scopes.contains(&Scope::Admin) {
-            let other_admins = store
-                .keys
-                .iter()
-                .filter(|k| k.id != id && k.active && k.scopes.contains(&Scope::Admin))
-                .count();
-            if other_admins == 0 {
+            // Check if already revoked
+            if !target_entry.active {
+                if idempotent {
+                    if let Some((history, deployment)) = &retained {
+                        history
+                            .retain_credentials(deployment, std::slice::from_ref(&id))
+                            .map_err(|_| {
+                                Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response())
+                            })?;
+                    }
+                    return Ok(());
+                }
                 return Err(Box::new(
-                    err("cannot revoke the last admin key").into_response(),
+                    err(format!("API key '{}' already revoked", id)).into_response(),
                 ));
             }
-        }
 
-        store.deactivate(&id);
-        Ok(())
-    })
+            // Check last admin protection
+            if target_entry.scopes.contains(&Scope::Admin) {
+                let other_admins = store
+                    .keys
+                    .iter()
+                    .filter(|k| {
+                        k.id != id
+                            && k.active
+                            && k.scopes.contains(&Scope::Admin)
+                            && (target_entry.allowed_domains.is_some()
+                                || k.allowed_domains.is_none())
+                    })
+                    .count();
+                if other_admins == 0 {
+                    return Err(Box::new(
+                        err("cannot revoke the last admin key").into_response(),
+                    ));
+                }
+            }
+
+            if let Some((history, deployment)) = &retained {
+                history
+                    .retain_credentials(deployment, std::slice::from_ref(&id))
+                    .map_err(|_| Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response()))?;
+            }
+            store.deactivate(&id);
+            Ok(())
+        },
+    )
     .await
     {
         return response;
@@ -3897,6 +4074,25 @@ pub async fn build_app() -> Router {
     let authority_deployment = revocations
         .as_ref()
         .map(|r| r.deployment().expect("invalid revocation authority"));
+    let credential_authority = std::env::var_os("CITADEL_API_KEYS_PATH")
+        .and_then(|_| revocations.clone().zip(authority_deployment.clone()));
+    if let Some((history, deployment)) = &credential_authority {
+        let _guard = ApiKeyStore::writer_lock(&api_keys_path)
+            .expect("cannot lock credential store for retained-denial enrollment");
+        let current = ApiKeyStore::read_current(&api_keys_path)
+            .expect("cannot read credential store for retained-denial enrollment");
+        let inactive = current
+            .keys
+            .iter()
+            .filter(|entry| !entry.active)
+            .map(|entry| entry.id.clone())
+            .collect::<Vec<_>>();
+        if !inactive.is_empty() {
+            history
+                .retain_credentials(deployment, &inactive)
+                .expect("cannot retain existing credential denials");
+        }
+    }
     #[cfg(not(all(target_os = "linux", feature = "kem-records", not(feature = "fips"))))]
     if std::env::var_os("CITADEL_KEM_BINDINGS").is_some() {
         panic!("provider records require Linux kem-records without fips");
@@ -3911,7 +4107,7 @@ pub async fn build_app() -> Router {
         external_credentials: std::env::var_os("CITADEL_API_KEYS_PATH").is_some(),
         revocations,
         keystore: ks,
-        usage_writer: ApiKeyStore::usage_writer(api_keys_path.clone()),
+        usage_writer: ApiKeyStore::usage_writer(api_keys_path.clone(), credential_authority),
         api_keys_path,
         rate_limiter: RateLimiter::new(rate_rps, rate_burst),
         enforcer, // P247.2: Add enforcer to state
