@@ -1,6 +1,6 @@
 # Supply-chain review
 
-Updated December 8, 2026.
+Updated December 9, 2026.
 
 The Rust workspace, Linux Go service and independent Rust client have separate
 dependency graphs. A test-only dependency in a workspace lockfile can remain
@@ -102,3 +102,23 @@ Record source and submodule commits, enabled features, compiler/tool versions,
 binary hashes and raw test results. Run the default and selected deployment
 configurations, known-answer tests, retained-data compatibility and recovery
 checks before changing provider versions.
+
+## Signed Linux candidates
+
+The [release candidate procedure](scripts/release/README.md) builds the default
+Rust API, CLI, offline master-key rekey helper and Linux Go software provider
+from a clean committed checkout. It packages the source archive, exact build
+commands, tool versions, lockfile hashes and resolved dependency inventories.
+The SPDX 2.3 inventory includes the full resolved Cargo graph, including optional
+and development dependencies. The default Cargo normal/build graph and Go
+binary module information provide additional build-scope records.
+
+An operator's detached signature binds the complete SHA-256 file manifest,
+including the SBOM and provenance. Verification requires a trusted public key and
+an expected full source commit supplied independently of the candidate. The
+rehearsal executes packaged tools and checks rejection of altered binaries,
+provenance and manifests, added files, a wrong signer and a wrong source revision.
+
+Local rehearsal signatures use a disposable test key. The provenance describes
+an operator-controlled local build. Hosted builder attestation, reproducible
+binary comparison and operational release-key custody require separate evidence.
