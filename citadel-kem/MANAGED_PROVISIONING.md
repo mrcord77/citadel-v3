@@ -34,7 +34,7 @@ The built-in supervisor holds a lifetime lock and passes a listener to a provide
 sudo python3 managed_provision.py --recover /var/lib/citadel-recipient
 ```
 
-Recovery validates managed storage ownership, starts retained active providers, and waits for their expected public identities. It prints an explicit skip for unenrolled or retired operations. It leaves incomplete provisioning for a retry of its original command. A service manager can supervise a particular enrolled operation using `python3 managed_provision.py --serve-operation /var/lib/citadel-recipient/operations/OPERATION_ID` as its foreground command, with the manager's usual child-process cleanup and restart policy.
+Recovery validates managed storage ownership, starts retained active providers, and waits for their expected public identities. It prints an explicit skip for unenrolled or retired operations. A published version must correspond to an active recovered operation before recovery reports success. An operation with retained integral files and missing metadata requires restoration. Recovery leaves incomplete provisioning for a retry of its original command. A service manager can supervise a particular enrolled operation using `python3 managed_provision.py --serve-operation /var/lib/citadel-recipient/operations/OPERATION_ID` as its foreground command, with the manager's usual child-process cleanup and restart policy.
 
 To retire an ordinary managed version, use its own retained authority directory.
 
@@ -48,3 +48,16 @@ This command uses the existing single-authority provider workflow. Restoring an 
 Provisioning holds the same shared version-directory lock used by provider requests throughout readiness, functional verification, publication, and durable completion. An operator disable requires its exclusive lock and waits for that transaction to finish. The active marker is checked again after taking the lock.
 
 The durable stage boundaries are intent, credential, enrolled, started, verified, published, and complete. The interruption qualification replaces the module's checkpoint callback in a separate test driver and exits the process at those boundaries. It retains the same disk for retry and reboot. The production command contains no CLI fault-injection switch.
+
+## Replay the disk-backed acceptance test
+
+Use Linux, the Citadel VM lab's kernel, matching virtio block driver, QEMU, BIOS files, BusyBox and provider guest image. Point the runner at the lab input directory and a new results directory. Use the same branch to build the service and the independent Rust client. Both executables must run with the guest's system libraries. Optional KVM acceleration can speed up local functional runs.
+
+```sh
+export MANAGED_PROVIDER=/absolute/path/to/citadel-kem
+export MANAGED_CLIENT=/absolute/path/to/citadel-kem-independent-client
+export CITADEL_VM_ACCEL=kvm
+bash citadel-kem/interop/managed_reboot.sh "$LAB_INPUTS" "$NEW_RESULTS"
+```
+
+The guest prints the hashes of the actual service, client and test files. It uses a disposable ext4 disk. It tests two callers using the same operation ID; failed message verification; interruptions before and after publication; a prepared operation that spans reboot; exact decryption of retained and new messages; explicit denial from a restarted retired provider; and missing durable state. The host requires different kernel boot IDs and successful controls for all three algorithms. Treat the raw disk as private because it contains synthetic credentials. A successful run covers a clean guest reboot and process interruption at recorded stage boundaries.

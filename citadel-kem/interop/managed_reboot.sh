@@ -30,7 +30,12 @@ mkdir -p "$results/overlay"
 g="$results/overlay"
 cp "$here/managed_guest.py" "$here/check.py" "$source_root/sender_publication.py" "$g/"
 cp "$source_root"/managed*.py "$g/"
-cp "$inputs/guest/client" "$g/client"
+cp "${MANAGED_CLIENT:-$inputs/guest/client}" "$g/client"
+# Overlay a fresh build when the base image carries an earlier provider.
+if [[ -n ${MANAGED_PROVIDER:-} ]]; then
+    mkdir "$g/bin"
+    cp "$MANAGED_PROVIDER" "$g/bin/service"
+fi
 cp "$module" "$g/virtio_blk.ko"
 cat >"$g/init" <<'INIT'
 #!/bin/sh
@@ -58,13 +63,14 @@ if ! mount -t ext4 /dev/vda /store; then
     echo MANAGED_GUEST_SETUP=store_mount_failed
     poweroff -f
 fi
+sha256sum /bin/service /client /managed_provision.py /managed_guest.py
 phase=$(cat /phase)
 python3 /managed_guest.py "$phase"
 result=$?
 for process in /proc/[0-9]*; do
     pid=${process##*/}
     [ "$pid" = 1 ] && continue
-    if tr '\0' ' ' <"$process/cmdline" 2>/dev/null | grep -Eq '/managed_provision.py|/bin/service'; then
+    if tr '\0' ' ' 2>/dev/null <"$process/cmdline" | grep -Eq '/managed_provision.py|/bin/service'; then
         kill "$pid" 2>/dev/null || true
     fi
 done
