@@ -1,6 +1,6 @@
 # Citadel security maturity
 
-Updated December 8, 2026.
+Updated December 9, 2026. The [upgrade record](docs/releases/2026-12-09.md) covers offline recovery, device custody, distributed credentials and the known availability and timing limits.
 
 Citadel is an unaudited key management system with a working local deployment rehearsal. The default Rust envelope supports A3 and A4 hybrid encryption. An opt-in Linux deployment adds versioned X-Wing providers and an experimental HQC provider. Selecting that deployment requires its provider services, bindings and custody configuration.
 

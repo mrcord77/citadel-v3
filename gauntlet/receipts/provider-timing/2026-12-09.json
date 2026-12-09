@@ -1,0 +1,244 @@
+{
+  "rows": [
+    {
+      "session": 1,
+      "provider": "citadel_rust",
+      "mean_ticks": 156612.83215555554,
+      "gap_ticks": 159.08112210204126,
+      "retained": [
+        45134,
+        44866
+      ],
+      "status": "PASS",
+      "validity": "valid",
+      "aa_fails": 0,
+      "placebo_fails": 0,
+      "positive_counts": [
+        0,
+        0,
+        3
+      ],
+      "fixture_and_schedule_hashes": [
+        [
+          "882b7825dbfbcc66c7578ebbc768eae48315b105f4d3e3abcea566f00e3e690a",
+          "487965b9fc00439de3f5430b67b48ef1565d8bdf47d1dd6de531cbbbc0c33026",
+          "eb43c865198a62146245ba7474f07a8f078fc111e5e891e30720c1e6bd7947bb"
+        ],
+        "599f81bc372e29fa8ba0667e353bb84dbcb866923f1102dae46335aa63612eea"
+      ]
+    },
+    {
+      "session": 1,
+      "provider": "mlkem_native",
+      "mean_ticks": 200262.27387777777,
+      "gap_ticks": -189.28953625526628,
+      "retained": [
+        45134,
+        44866
+      ],
+      "status": "PASS",
+      "validity": "valid",
+      "aa_fails": 0,
+      "placebo_fails": 0,
+      "positive_counts": [
+        0,
+        0,
+        3
+      ],
+      "fixture_and_schedule_hashes": [
+        [
+          "882b7825dbfbcc66c7578ebbc768eae48315b105f4d3e3abcea566f00e3e690a",
+          "487965b9fc00439de3f5430b67b48ef1565d8bdf47d1dd6de531cbbbc0c33026",
+          "eb43c865198a62146245ba7474f07a8f078fc111e5e891e30720c1e6bd7947bb"
+        ],
+        "599f81bc372e29fa8ba0667e353bb84dbcb866923f1102dae46335aa63612eea"
+      ]
+    },
+    {
+      "session": 2,
+      "provider": "citadel_rust",
+      "mean_ticks": 155051.25178888888,
+      "gap_ticks": -50.91268279304495,
+      "retained": [
+        45055,
+        44945
+      ],
+      "status": "PASS",
+      "validity": "valid",
+      "aa_fails": 0,
+      "placebo_fails": 0,
+      "positive_counts": [
+        0,
+        0,
+        3
+      ],
+      "fixture_and_schedule_hashes": [
+        [
+          "4b4af641a5f2bd870a378406909ccb5dbd719cca2671ef40279597b9018a623f",
+          "fd2062e070a23120c60a90708b27cdc3e3a713bb00b2a60b3764fa94c7a4b96a",
+          "06973ab32eb301cf1f29a1bb016644756121121a64f411cfaff24a34321313ba"
+        ],
+        "bdd4b46490dea0060fa986306634bea87a53d4f649f4b58220c86ff922824cce"
+      ]
+    },
+    {
+      "session": 2,
+      "provider": "mlkem_native",
+      "mean_ticks": 199606.12615555557,
+      "gap_ticks": 1271.868297220557,
+      "retained": [
+        45055,
+        44945
+      ],
+      "status": "PASS",
+      "validity": "valid",
+      "aa_fails": 0,
+      "placebo_fails": 0,
+      "positive_counts": [
+        0,
+        0,
+        3
+      ],
+      "fixture_and_schedule_hashes": [
+        [
+          "4b4af641a5f2bd870a378406909ccb5dbd719cca2671ef40279597b9018a623f",
+          "fd2062e070a23120c60a90708b27cdc3e3a713bb00b2a60b3764fa94c7a4b96a",
+          "06973ab32eb301cf1f29a1bb016644756121121a64f411cfaff24a34321313ba"
+        ],
+        "bdd4b46490dea0060fa986306634bea87a53d4f649f4b58220c86ff922824cce"
+      ]
+    },
+    {
+      "session": 3,
+      "provider": "citadel_rust",
+      "mean_ticks": 157061.54576666668,
+      "gap_ticks": -952.7669224601996,
+      "retained": [
+        44927,
+        45073
+      ],
+      "status": "PASS",
+      "validity": "valid",
+      "aa_fails": 0,
+      "placebo_fails": 0,
+      "positive_counts": [
+        0,
+        0,
+        3
+      ],
+      "fixture_and_schedule_hashes": [
+        [
+          "9ba9813388f27e60835f286899e9d7ea2fa73574805338de58f0ac198358f988",
+          "a048f23099e065e3747a50ac6d40e9b90909baf42d18cab7a9d9477b26fba538",
+          "110ffb8df75c50ff207320dea7ba8f08249d88605d65fcb0530ec347d9864d8e"
+        ],
+        "9cfe05a61fa4e07131276fadb35869544fb20c20e33643251dce9bfdd05b702a"
+      ]
+    },
+    {
+      "session": 3,
+      "provider": "mlkem_native",
+      "mean_ticks": 197400.12337777778,
+      "gap_ticks": 523.8006670329487,
+      "retained": [
+        44927,
+        45073
+      ],
+      "status": "PASS",
+      "validity": "valid",
+      "aa_fails": 0,
+      "placebo_fails": 0,
+      "positive_counts": [
+        0,
+        0,
+        3
+      ],
+      "fixture_and_schedule_hashes": [
+        [
+          "9ba9813388f27e60835f286899e9d7ea2fa73574805338de58f0ac198358f988",
+          "a048f23099e065e3747a50ac6d40e9b90909baf42d18cab7a9d9477b26fba538",
+          "110ffb8df75c50ff207320dea7ba8f08249d88605d65fcb0530ec347d9864d8e"
+        ],
+        "9cfe05a61fa4e07131276fadb35869544fb20c20e33643251dce9bfdd05b702a"
+      ]
+    },
+    {
+      "session": 4,
+      "provider": "citadel_rust",
+      "mean_ticks": 157417.03356666668,
+      "gap_ticks": -172.25912768064882,
+      "retained": [
+        45012,
+        44988
+      ],
+      "status": "PASS",
+      "validity": "valid",
+      "aa_fails": 0,
+      "placebo_fails": 0,
+      "positive_counts": [
+        0,
+        0,
+        3
+      ],
+      "fixture_and_schedule_hashes": [
+        [
+          "4824ffab79810bee377d866e0ffda8f37190147a7ba8d0216fcf065fac00ad60",
+          "3be97cab5da29f8bd4602edae8e60ec306600886e4333d70c45dd8389fc4fcd0",
+          "819b86378c3d8639ead6c4dbe6b7427652f7fec9bf895b247bad8436ecdfc605"
+        ],
+        "5de50aa09d18d0bb120680b2cfe19bec83df49af5deff3775d36d42e70e12f61"
+      ]
+    },
+    {
+      "session": 4,
+      "provider": "mlkem_native",
+      "mean_ticks": 198420.57347777777,
+      "gap_ticks": -652.302473864489,
+      "retained": [
+        45012,
+        44988
+      ],
+      "status": "PASS",
+      "validity": "valid",
+      "aa_fails": 0,
+      "placebo_fails": 0,
+      "positive_counts": [
+        0,
+        0,
+        3
+      ],
+      "fixture_and_schedule_hashes": [
+        [
+          "4824ffab79810bee377d866e0ffda8f37190147a7ba8d0216fcf065fac00ad60",
+          "3be97cab5da29f8bd4602edae8e60ec306600886e4333d70c45dd8389fc4fcd0",
+          "819b86378c3d8639ead6c4dbe6b7427652f7fec9bf895b247bad8436ecdfc605"
+        ],
+        "5de50aa09d18d0bb120680b2cfe19bec83df49af5deff3775d36d42e70e12f61"
+      ]
+    }
+  ],
+  "c_minus_rust_session_ticks": [
+    43649.441722222226,
+    44554.874366666685,
+    40338.577611111104,
+    41003.53991111109
+  ],
+  "mean_c_minus_rust": 42386.608402777776,
+  "descriptive_95_interval": [
+    39151.10821466501,
+    45622.108590890544
+  ],
+  "scope": "Archived H1 valid identical inputs; one physical host, four alternating matched pairs, three processes each",
+  "archived_citadel_revision": "b25abee498e1eeeb98bea319ca911c540af7542f",
+  "instrumented_source_revision": "5c0afa0dba10567924b6ebba2cbecf3a7018de09",
+  "memcheck": {
+    "binary_sha256": "ac8f13f186ffff8c845f256fb728ee24ac58410d2e96a932067629e004bd2491",
+    "control_errors": 0,
+    "marked_errors": 0
+  },
+  "archives_sha256": {
+    "Citadel_Public_Control_20261209_135532.zip": "b2f6ee66d3868e3776a18369fbd4ea1725d4e26fdcda185b76e2f141ce39b24b",
+    "Citadel_Matched_Providers_20261209_141101.zip": "f19af67e8aca9df3dc91e12302be9c43d9fba714f314c31c85773b07321870a9"
+  },
+  "private_byte_elapsed_time": "open"
+}

@@ -222,6 +222,12 @@ The [recorded confirmation run](gauntlet/receipts/api-decrypt/README.md)
 qualified at 8 concurrent requests and was inconclusive at 32. The runner writes
 `summary.json`; with `--check-budget` it exits 2 if either limit is unqualified.
 
+#### Matched valid inputs on December 9
+
+On one WSL2 host, the saved Rust and portable C executables processed identical valid inputs with matched fixture and label sequences. Four paired sessions alternated provider order. Across session means, Rust used 156,536 timer ticks per operation and portable C used 198,922. This measures the archived adapters at Citadel revision `b25abee`. Each of the eight runs detected the 16,384-tick injection in all three repeats. None detected the 64- or 512-tick injection. Fresh witnesses verified all 3,072 slot occurrences, including duplicates.
+
+A separate optimized Rust Memcheck run on `5c0afa0` reported zero errors in the control and secret-marked valid decapsulation. The rejection secret was included in the mark. These results describe aggregate performance and the exercised branch/address behavior. Neither experiment measures elapsed time as a function of a private byte. [Per-session data, controls and archive hashes](gauntlet/receipts/provider-timing/2026-12-09.json)
+
 #### Evidence available for the private-byte finding
 
 The full default-branch history at `f2d0c98` traces the account in

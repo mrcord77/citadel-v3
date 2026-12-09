@@ -1,5 +1,8 @@
 # Citadel validation matrix
 
+The [December 9 release record](docs/releases/2026-12-09.md) maps the integrated upgrades to their operating guides and qualification limits.
+
+
 Updated December 9, 2026.
 
 This edition replaces the older alpha-promotion checklist with the implemented
