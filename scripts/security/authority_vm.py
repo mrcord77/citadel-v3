@@ -220,6 +220,13 @@ async def main():
     inputs, tools, api, cli, scenario, output = map(lambda s: Path(s).resolve(), sys.argv[1:])
     output.mkdir(exist_ok=False)
     overlay = build_overlay(inputs, tools, api, cli, scenario, output)
+    provenance = {"files": {str(path.relative_to(overlay)): hashlib.sha256(path.read_bytes()).hexdigest()
+                            for path in sorted(overlay.rglob("*")) if path.is_file()},
+                  "kernel_sha256": hashlib.sha256((inputs / "inputs/kernel").read_bytes()).hexdigest(),
+                  "base_initrd_sha256": hashlib.sha256((inputs / "inputs/provider-initrd.gz").read_bytes()).hexdigest(),
+                  "host_runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                  "nfs_packages": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in tools.parent.glob("*.deb")}}
+    (output / "input-manifest.json").write_text(json.dumps(provenance, indent=2))
     ports = [available_port(), available_port()]
     children = []
     try:
@@ -228,7 +235,7 @@ async def main():
         await authority.command(["echo", "authority-control-ready"])
         first = await launch(inputs, output, overlay, "first", ports, children)
         second = await launch(inputs, output, overlay, "second", ports, children)
-        diagnostic = await authority.command(["sh", "-c", "exportfs -v; cat /proc/fs/nfsd/versions /proc/fs/nfsd/portlist /proc/net/rpc/nfsd /local/nfs.log; cat /proc/net/dev"])
+        diagnostic = await authority.command(["sh", "-c", "exportfs -v; cat /proc/fs/nfsd/versions /proc/fs/nfsd/portlist /proc/fs/nfsd/nfsv4gracetime /proc/fs/nfsd/nfsv4leasetime /proc/net/rpc/nfsd /local/nfs.log; cat /proc/net/dev"])
         (output / "authority-diagnostics.json").write_text(json.dumps(diagnostic, indent=2))
         async def later_diagnostic():
             await asyncio.sleep(30)
@@ -260,10 +267,12 @@ async def main():
         blocked = await second.python("import fcntl; f=open('/shared/qualification/lock','r+');\ntry: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); print('UNEXPECTED')\nexcept BlockingIOError: print('BLOCKED')")
         assert blocked["stdout"].strip() == "BLOCKED", blocked
         await first.python("open('/local/release','w').close()")
+        acquired = await second.python("import fcntl,time; f=open('/shared/qualification/lock','r+');\nfor i in range(100):\n try: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB); print('ACQUIRED'); break\n except BlockingIOError: time.sleep(.1)\nelse: raise RuntimeError('released lock remained unavailable')")
+        assert acquired["stdout"].strip() == "ACQUIRED", acquired
         await first.python("import os; p='/shared/qualification'; f=open(p+'/next','w'); f.write('coherent-rename'); f.flush(); os.fsync(f.fileno()); f.close(); os.rename(p+'/next',p+'/current'); d=os.open(p,os.O_DIRECTORY); os.fsync(d); os.close(d)")
         visible = await second.python("print(open('/shared/qualification/current').read())")
         assert visible["stdout"].strip() == "coherent-rename", visible
-        (output / "storage-controls.json").write_text(json.dumps(dict(cross_kernel_exclusive_lock=blocked, atomic_rename_visibility=visible, directory_fsync=True), indent=2))
+        (output / "storage-controls.json").write_text(json.dumps(dict(cross_kernel_exclusive_lock=blocked, after_release=acquired, atomic_rename_visibility=visible, directory_fsync=True), indent=2))
         (output / "infrastructure-pass.json").write_text(json.dumps({"passed": True, "facts": facts}, indent=2))
         if os.environ.get("CITADEL_A5_INFRA_ONLY") != "1":
             from distributed_credential_trial import run
@@ -276,6 +285,9 @@ async def main():
                 await guests[role].command(["ip", "link", "set", "eth0", "up"])
                 await guests[role].command(["stat", "/shared"], timeout=180)
             decisions = await run(rpc, partition, reconnect)
+            await asyncio.gather(first.scenario("stop"), second.scenario("stop"))
+            for vm in (first, second, authority):
+                await vm.command(["sync"])
             (output / "decisions.json").write_text(json.dumps(decisions, indent=2))
             (output / "PASS.json").write_text(json.dumps(dict(passed=True, cases=len(decisions), api_sha256=hashlib.sha256(api.read_bytes()).hexdigest()), indent=2))
     finally:
