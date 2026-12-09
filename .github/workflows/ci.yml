@@ -74,6 +74,19 @@ jobs:
       - name: Exercise independent revocation recovery
         run: python3 scripts/security/recovery_revocation.py target/debug/citadel-api target/debug/citadel
 
+      - name: Verify parent revocation denies stored invoices and preserves healthy siblings
+        run: >-
+          python3 scripts/security/parent_revocation.py target/debug/citadel-api target/debug/citadel
+          "$RUNNER_TEMP/parent-revocation"
+
+      - name: Retain parent revocation decisions
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parent-revocation-decisions
+          path: ${{ runner.temp }}/parent-revocation/result.json
+          if-no-files-found: ignore
+
       - name: Test workspace
         run: cargo test --workspace -- --test-threads=1
 
