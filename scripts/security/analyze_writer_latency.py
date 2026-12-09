@@ -4,6 +4,7 @@ from collections import Counter
 import datetime
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from analyze_integrated_workload import distribution, guest_content_checks, runtime_profile
@@ -44,7 +45,8 @@ def read_outcome(result, status, exact):
     require(result["status"] == status and result["exact"] is exact
             and result["plaintext_returned"] is exact, "incorrect plaintext or denial outcome")
     expected = result["expected_plaintext_sha256"]
-    require(isinstance(expected, str) and len(expected) == 64, "missing expected plaintext digest")
+    require(isinstance(expected, str) and re.fullmatch(r"[a-f0-9]{64}", expected),
+            "missing expected plaintext digest")
     require(result["plaintext_sha256"] == expected if exact else result["plaintext_sha256"] is None,
             "plaintext digest disagrees with claimed outcome")
 
@@ -83,6 +85,9 @@ def workload(directory, result, role):
 def summarize_directory(directory, expected_api, expected_cli):
     directory = Path(directory)
     result = read(directory / "writer-results.json")
+    require(isinstance(result["host_measurement_sha256"], str)
+            and re.fullmatch(r"[a-f0-9]{64}", result["host_measurement_sha256"]),
+            "missing host measurement identity")
     require(result["passed"] is True and not result.get("retention_errors"),
             "incomplete host campaign or evidence retention error")
     environment = read(directory / "environment.json")
@@ -128,8 +133,8 @@ def summarize_directory(directory, expected_api, expected_cli):
                 "acknowledgement body differs from target credential")
         require(revoke["key_id"] not in ids and revoke["alias"] not in aliases,
                 "credential reused between revocations")
-        require(isinstance(revoke["key_id"], str) and len(revoke["key_id"]) > 8,
-                "missing public credential identity")
+        require(isinstance(revoke["key_id"], str) and re.fullmatch(r"ck_[a-f0-9]{16}", revoke["key_id"])
+                and revoke["alias"] == f"writer-target-{index:04d}", "invalid public credential identity")
         ids.add(revoke["key_id"])
         aliases.add(revoke["alias"])
         per_role[role] += 1
@@ -185,7 +190,8 @@ def summarize_directory(directory, expected_api, expected_cli):
                 budget_checks=budgets, admin_http=admin, host_ack_to_both_denials=denials,
                 boot_ids=boots, profile=profile, first_writer=first_writer, trials=records,
                 input_identity=dict(kernel=manifest["kernel_sha256"], initrd=manifest["base_initrd_sha256"],
-                                    runner=manifest["host_runner_sha256"], files=manifest["files"]),
+                                    runner=manifest["host_runner_sha256"], measurement=result["host_measurement_sha256"],
+                                    files=manifest["files"]),
                 traffic={role: len(traffic[role][0]) for role in ROLES})
 
 

@@ -37,7 +37,7 @@ def fixture(root, label, first_writer):
     write(folder / "input-manifest.json", manifest)
     write(folder / "environment.json", env)
     write(folder / "infrastructure-pass.json", {"passed": True})
-    result = dict(passed=True, duration_seconds=480, concurrency_per_service=4, base_seed=90701,
+    result = dict(passed=True, host_measurement_sha256="e" * 64, duration_seconds=480, concurrency_per_service=4, base_seed=90701,
                   host_load_start_ns=0, host_load_end_ns=490 * 10**9, raw_sha256={}, requested_trials=32,
                   warmup_seconds=20, trial_spacing_seconds=10, first_writer=("first","second")[first_writer])
     for i, role in enumerate(("first", "second")):
@@ -66,7 +66,8 @@ def fixture(root, label, first_writer):
     trials = []
     for index in range(32):
         base = (22 + index * 10) * 10**9
-        identity = dict(index=index, alias=f"writer-{index}", key_id=f"ck_{label}_unique_{index:03}", record_index=index)
+        identity = dict(index=index, alias=f"writer-target-{index:04d}",
+                        key_id="ck_" + hashlib.sha256(f"{label}-{index}".encode()).hexdigest()[:16], record_index=index)
         def event(role, offset, status, exact):
             start = base + offset * 10**6
             reply = dict(identity, status=status, exact=exact, plaintext_returned=exact,
