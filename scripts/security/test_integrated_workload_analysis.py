@@ -64,6 +64,7 @@ class WorkloadAnalysisTests(unittest.TestCase):
                        end_monotonic_ns=1_000_001, elapsed_ms=1, status=200,
                        expected_status=200, exact=False, verified=True)
             summary = dict(completed=1, dispatched=1, outstanding=0, elapsed_seconds=1,
+                           seconds=1, concurrency=1,
                            correctness_passed=True, preflight=[dict(verified=True)],
                            sampling_errors=[], start_monotonic_ns=0, end_monotonic_ns=2_000_000)
             resource = dict(data_allocated_bytes=1, rss_kib=1, threads=1, fds=1)
@@ -71,7 +72,8 @@ class WorkloadAnalysisTests(unittest.TestCase):
                 (root / name).write_text(json.dumps(value) + "\n")
             replica = dict(name="first", requests="requests", summary="summary", resources="resources",
                            disk_before_bytes=1, disk_after_bytes=1)
-            rows = analysis.native_inputs({"runs": [dict(id="test", replicas=[replica])]}, root)
+            rows = analysis.native_inputs({"runs": [dict(id="test", replicas=[replica],
+                                                         duration_seconds=1, concurrency_per_service=1)]}, root)
             self.assertFalse(rows[0]["correct"])
 
 

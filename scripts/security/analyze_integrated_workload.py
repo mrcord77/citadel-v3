@@ -60,6 +60,10 @@ def native_inputs(metadata, base):
                 raise ValueError("unfinished requests remain in the workload")
             if summary["elapsed_seconds"] <= 0:
                 raise ValueError("invalid guest measurement duration")
+            if (summary["seconds"] != run["duration_seconds"]
+                    or summary["concurrency"] != run["concurrency_per_service"]
+                    or summary["elapsed_seconds"] < summary["seconds"]):
+                raise ValueError("guest measurement budget differs from the declared run")
             resources = [json.loads(line) for line in (base / replica["resources"]).read_text().splitlines() if line.strip()]
             if not resources:
                 raise ValueError("missing resource observations")
@@ -88,6 +92,9 @@ def native_inputs(metadata, base):
                 elapsed = raw_row["end_monotonic_ns"] - raw_row["start_monotonic_ns"]
                 if elapsed < 0 or abs(elapsed / 1e6 - raw_row["elapsed_ms"]) > 1e-6:
                     raise ValueError("inconsistent guest request duration")
+                if (raw_row["start_monotonic_ns"] < summary["start_monotonic_ns"]
+                        or raw_row["end_monotonic_ns"] > summary["end_monotonic_ns"]):
+                    raise ValueError("request lies outside the retained guest measurement window")
                 verified = raw_row["verified"] is True
                 if raw_row["operation"] in ("stored-decrypt", "new-decrypt"):
                     verified = verified and raw_row["exact"] is True
@@ -130,6 +137,8 @@ def from_directories(pilots, confirmations):
                                  disk_after_bytes=result["disk_after"][role]["/local"]["used"]))
         confirmation = directory in [item.resolve() for item in confirmations]
         if confirmation:
+            if result["duration_seconds"] != 300 or result["concurrency_per_service"] != 4:
+                raise ValueError("confirmation requires the declared 300-second, four-client profile")
             profiles.add((result["duration_seconds"], result["concurrency_per_service"]))
         definitions.append(dict(id=directory.name, confirmation=confirmation,
                                 host_elapsed_ns=result["host_load_end_ns"] - result["host_load_start_ns"],
@@ -214,12 +223,13 @@ def summarize(rows, metadata):
             raise ValueError("host run interval must be positive")
         cells = defaultdict(list)
         for row in observations:
-            cells[(row["replica"], row["stage"], row["operation"])].append(row)
+            cells[(row["replica"], row["stage"], row["operation"], row["status"], row["expected_status"])].append(row)
         grouped = []
-        for (replica, stage, operation), cell in sorted(cells.items()):
+        for (replica, stage, operation, status, expected_status), cell in sorted(cells.items()):
             unexpected = sum(not row["correct"] or row["status"] != row["expected_status"] for row in cell)
             grouped.append({
                 "replica": replica, "stage": stage, "operation": operation,
+                "status": status, "expected_status": expected_status,
                 "attempts": len(cell), "unexpected": unexpected,
                 "fraction_of_run_requests": len(cell) / len(observations),
                 "status_counts": dict(sorted(Counter(str(row["status"]) for row in cell).items())),
