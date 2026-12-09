@@ -278,7 +278,9 @@ impl ApiKeyStore {
 
     fn read_current(path: &str) -> std::io::Result<Self> {
         let file = std::fs::File::open(path)?;
-        let store: Self = serde_json::from_reader(file)?;
+        // Serde's reader parses byte by byte. Buffer this one freshly opened
+        // snapshot so NFS does not perform a file read for each JSON byte.
+        let store: Self = serde_json::from_reader(std::io::BufReader::new(file))?;
         if store
             .keys
             .iter()
@@ -457,6 +459,41 @@ mod credential_mutation_tests {
             allowed_domains: entry.allowed_domains.clone(),
         };
         (ApiKeyStore { keys: vec![entry] }, auth)
+    }
+
+    #[test]
+    fn credential_snapshot_reopens_replacements_and_rejects_incomplete_json() {
+        let directory = std::env::temp_dir().join(format!(
+            "citadel-credential-snapshot-{}-{}",
+            std::process::id(),
+            generate_key_id()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("api-keys.json");
+        let path_str = path.to_str().unwrap();
+        let (mut store, captured) = issuer();
+        // Exercise buffer refills, including a multibyte credential name.
+        store.keys[0].name = "operator \u{03bb}".repeat(2_000);
+        store.save(path_str).unwrap();
+        let first = ApiKeyStore::read_current(path_str).unwrap();
+        assert!(first.current_admin(&captured).is_ok());
+        assert_eq!(first.keys[0].name, store.keys[0].name);
+
+        store.deactivate(&captured.key_id);
+        store.save(path_str).unwrap();
+        let replaced = ApiKeyStore::read_current(path_str).unwrap();
+        assert_eq!(
+            replaced.current_admin(&captured).unwrap_err().status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let mut incomplete = std::fs::read(&path).unwrap();
+        incomplete.pop();
+        std::fs::write(&path, incomplete).unwrap();
+        assert!(ApiKeyStore::read_current(path_str).is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert!(ApiKeyStore::read_current(path_str).is_err());
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
