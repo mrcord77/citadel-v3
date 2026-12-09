@@ -16,3 +16,23 @@ The application retains its ciphertexts. The backup command archives key metadat
 Clients use a closed loop. Each worker starts its next operation when its previous one finishes. Record encrypt and readback as separate HTTP requests, and count authorized business work separately from expected denials. Report durations including outstanding requests at shutdown. The combined rate needs a common host interval because the two guest clocks have separate origins.
 
 Report request counts, response statuses, exact-content results, and p50, p95 and p99 latencies by operation. Measure growth of the application data files separately from the guest filesystem that also contains measurement logs and the backup. Guest emulation, the client running inside each service VM, virtual storage and the one physical host are part of the measured configuration.
+
+## Replay
+
+Use the input layout from the [distributed authority rehearsal](DISTRIBUTED_CREDENTIAL_AUTHORITY.md). Choose fresh output and disk directories for each attempt. For a KVM deployment, verify the host can create a KVM guest and that the selected disk directory is on the intended filesystem. Keep the authority, checkpoint and guest images private.
+
+```sh
+export CITADEL_VM_ACCEL=kvm
+export CITADEL_VM_DISK_ROOT="$FRESH_DISKS"
+export CITADEL_A6_SECONDS=300 CITADEL_A6_CONCURRENCY=4 CITADEL_A6_SEED=90701
+export CITADEL_A6_LIFECYCLE=1
+python3 scripts/security/sustained_credential_vm.py "$VM_INPUTS" "$NFS_TOOLS_ROOT" \
+  "$API" "$CLI" scripts/security/distributed_credential_guest.py "$FRESH_OUTPUT"
+```
+
+For the low-concurrency baseline, use one client per service and disable the management actions. For confirmation, check two separately initialized runs with the same settings. The analysis verifies the per-request files against the hashes recorded by the controller.
+
+```sh
+python3 scripts/security/analyze_integrated_workload.py comparison.json \
+  --pilot "$BASELINE" --confirmation "$FIRST_RUN" --confirmation "$SECOND_RUN"
+```

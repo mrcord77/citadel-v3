@@ -36,6 +36,7 @@ async def workload_trial(guests, output, facts):
     duration = int(os.environ.get("CITADEL_A6_SECONDS", "300"))
     concurrency = int(os.environ.get("CITADEL_A6_CONCURRENCY", "4"))
     seed = int(os.environ.get("CITADEL_A6_SEED", "90701"))
+    lifecycle = os.environ.get("CITADEL_A6_LIFECYCLE", "1") == "1"
     label = "mixed"
     events = []
 
@@ -73,7 +74,7 @@ async def workload_trial(guests, output, facts):
     host_load_start = time.monotonic_ns()
     await asyncio.gather(*(event("workload-launch", role, control(vm, "launch", seconds=duration,
         concurrency=concurrency, seed=seed + index, label=label)) for index, (role, vm) in enumerate(guests.items())))
-    if duration >= 60:
+    if lifecycle:
         await asyncio.sleep(min(60, duration / 4))
         for role, vm in guests.items():
             result = await event("rotate-under-load", role, control(vm, "rotate"))
@@ -115,11 +116,12 @@ async def workload_trial(guests, output, facts):
     for role, vm in guests.items():
         after[role] = await control(vm, "disk", paths=["/local"])
     after["authority"] = await control(guests["first"], "disk", paths=["/shared", "/shared/checkpoint"])
-    if duration >= 60:
+    if lifecycle:
         for role, vm in guests.items():
             restored = await event("offline-backup-restore", role, control(vm, "restore"))
             assert restored["restore_returncode"] == 0, restored
     result = dict(duration_seconds=duration, concurrency_per_service=concurrency, base_seed=seed,
+                  lifecycle_enabled=lifecycle,
                   host_load_start_ns=host_load_start, host_load_end_ns=host_load_end,
                   summaries=summaries, disk_before=before, disk_after=after, raw_sha256=raw)
     (output / "workload-results.json").write_text(json.dumps(result, indent=2))

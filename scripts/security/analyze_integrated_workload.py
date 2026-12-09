@@ -43,6 +43,41 @@ def request_stage(run, role, started, ended):
     return "before-lifecycle"
 
 
+def guest_content_checks(raw):
+    coverage = Counter()
+    pairs = defaultdict(list)
+    for row in raw:
+        valid = row["verified"] is True and row["status"] == row["expected_status"]
+        operation = row["operation"]
+        if valid and row["status"] == 200:
+            if operation == "encrypt" or row["exact"] is True:
+                coverage[operation] += 1
+        if valid and operation == "denied-decrypt" and row["exact"] is False:
+            if row["alias"] == "outsider" and row["status"] == 400:
+                coverage["wrong-domain-denial"] += 1
+            if row["alias"] == "warmed" and row["status"] == 401:
+                coverage["revoked-credential-denial"] += 1
+        if operation in ("encrypt", "new-decrypt"):
+            pairs[(row["worker"], row["sequence"])].append(row)
+    required = ("stored-decrypt", "encrypt", "new-decrypt",
+                "wrong-domain-denial", "revoked-credential-denial")
+    missing = [name for name in required if not coverage[name]]
+    unmatched = []
+    for (worker, sequence), group in sorted(pairs.items()):
+        encrypts = [row for row in group if row["operation"] == "encrypt"]
+        decrypts = [row for row in group if row["operation"] == "new-decrypt"]
+        paired = (len(encrypts) == len(decrypts) == 1
+                  and encrypts[0]["verified"] is True and encrypts[0]["status"] == 200
+                  and decrypts[0]["verified"] is True and decrypts[0]["status"] == 200
+                  and decrypts[0]["exact"] is True
+                  and decrypts[0]["start_monotonic_ns"] >= encrypts[0]["end_monotonic_ns"])
+        if not paired:
+            unmatched.append(dict(worker=worker, sequence=sequence,
+                                  encrypts=len(encrypts), decrypts=len(decrypts)))
+    return dict(passed=not missing and not unmatched, coverage=dict(coverage),
+                missing_classes=missing, roundtrip_pairs=len(pairs), unmatched_roundtrips=unmatched)
+
+
 def native_inputs(metadata, base):
     """Load guest logs using a host-timed manifest for each simultaneous run."""
     rows = []
@@ -84,6 +119,8 @@ def native_inputs(metadata, base):
                                              and not summary["sampling_errors"])
             replica["preflight"] = summary["preflight"]
             replica["sampling_errors"] = summary["sampling_errors"]
+            replica["content_checks"] = guest_content_checks(raw)
+            replica["correctness_passed"] = replica["correctness_passed"] and replica["content_checks"]["passed"]
             replica["guest_elapsed_seconds"] = summary["elapsed_seconds"]
             replica["guest_completed_per_second"] = len(raw) / summary["elapsed_seconds"]
             replica["guest_start_ns"] = summary["start_monotonic_ns"]
@@ -266,6 +303,8 @@ def summarize(rows, metadata):
                           for replica in definition.get("replicas", [])},
             "sampling_errors": {replica["name"]: replica["sampling_errors"]
                                  for replica in definition.get("replicas", [])},
+            "measured_content_checks": {replica["name"]: replica.get("content_checks")
+                                        for replica in definition.get("replicas", [])},
             "management_operations": [dict(event=row["event"], replica=row["role"],
                                             elapsed_ms=(row["host_end_ns"] - row["host_start_ns"]) / 1e6,
                                             result=row["result"])

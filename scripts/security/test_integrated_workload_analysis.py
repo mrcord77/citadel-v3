@@ -41,6 +41,25 @@ def confirmation():
 
 
 class WorkloadAnalysisTests(unittest.TestCase):
+    def test_both_denial_classes_and_each_write_readback_are_required(self):
+        raw = []
+        for operation, alias, status, exact, start in (
+                ("stored-decrypt", "reader", 200, True, 1),
+                ("encrypt", "admin", 200, False, 10),
+                ("new-decrypt", "reader", 200, True, 20),
+                ("denied-decrypt", "outsider", 400, False, 30),
+                ("denied-decrypt", "warmed", 401, False, 40)):
+            raw.append(dict(operation=operation, alias=alias, status=status, expected_status=status,
+                            exact=exact, verified=True, worker=0, sequence=1,
+                            start_monotonic_ns=start, end_monotonic_ns=start + 5))
+        self.assertTrue(analysis.guest_content_checks(raw)["passed"])
+        missing_denial = analysis.guest_content_checks(raw[:-1])
+        self.assertFalse(missing_denial["passed"])
+        self.assertIn("revoked-credential-denial", missing_denial["missing_classes"])
+        missing_readback = analysis.guest_content_checks([row for row in raw if row["operation"] != "new-decrypt"])
+        self.assertFalse(missing_readback["passed"])
+        self.assertEqual(len(missing_readback["unmatched_roundtrips"]), 1)
+
     def test_controls_need_traffic_before_after_and_valid_results(self):
         definition, rows = confirmation()
         self.assertTrue(analysis.lifecycle_checks(definition, rows)["passed"])

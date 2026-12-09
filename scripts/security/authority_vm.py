@@ -187,19 +187,24 @@ async def launch(inputs, results, guest, role, ports, children):
         for source in (inputs / "inputs/provider-initrd.gz", overlay):
             with source.open("rb") as data:
                 shutil.copyfileobj(data, stream)
-    local = results / f"{role}.raw"
-    with local.open("wb") as stream:
+    disk_root = Path(os.environ.get("CITADEL_VM_DISK_ROOT", str(results))).resolve()
+    disk_root.mkdir(parents=True, exist_ok=True)
+    local = disk_root / f"{role}.raw"
+    with local.open("xb") as stream:
         stream.truncate(128 * 1024 * 1024)
     subprocess.run(["mkfs.ext4", "-q", "-F", local], check=True)
-    args = [str(inputs / "tools/qemu-system-x86_64"), "-machine", "pc,accel=tcg", "-cpu", "max", "-m", "512M", "-smp", "1", "-L", str(inputs / "tools/bios"), "-nodefaults", "-display", "none", "-monitor", "none", "-no-reboot", "-serial", "stdio", "-kernel", str(inputs / "inputs/kernel"), "-initrd", str(initrd), "-append", "console=ttyS0 rdinit=/init panic=1 quiet", "-drive", f"file={local},format=raw,if=virtio,cache=none"]
+    acceleration = os.environ.get("CITADEL_VM_ACCEL", "tcg")
+    if acceleration not in ("tcg", "kvm"):
+        raise ValueError("unsupported VM acceleration")
+    args = [str(inputs / "tools/qemu-system-x86_64"), "-machine", "pc,accel=" + acceleration, "-cpu", "host" if acceleration == "kvm" else "max", "-m", "512M", "-smp", "1", "-L", str(inputs / "tools/bios"), "-nodefaults", "-display", "none", "-monitor", "none", "-no-reboot", "-serial", "stdio", "-kernel", str(inputs / "inputs/kernel"), "-initrd", str(initrd), "-append", "console=ttyS0 rdinit=/init panic=1 quiet", "-drive", f"file={local},format=raw,if=virtio,cache=none"]
     if role == "authority":
-        authority = results / "authority-state.raw"
-        with authority.open("wb") as stream:
+        authority = disk_root / "authority-state.raw"
+        with authority.open("xb") as stream:
             stream.truncate(128 * 1024 * 1024)
         subprocess.run(["mkfs.ext4", "-q", "-F", authority], check=True)
         args += ["-drive", f"file={authority},format=raw,if=virtio,cache=none"]
-        checkpoint = results / "checkpoint-state.raw"
-        with checkpoint.open("wb") as stream:
+        checkpoint = disk_root / "checkpoint-state.raw"
+        with checkpoint.open("xb") as stream:
             stream.truncate(64 * 1024 * 1024)
         subprocess.run(["mkfs.ext4", "-q", "-F", checkpoint], check=True)
         args += ["-drive", f"file={checkpoint},format=raw,if=virtio,cache=none"]
@@ -239,6 +244,8 @@ async def main(trial=None, overlay_files=()):
                   "kernel_sha256": hashlib.sha256((inputs / "inputs/kernel").read_bytes()).hexdigest(),
                   "base_initrd_sha256": hashlib.sha256((inputs / "inputs/provider-initrd.gz").read_bytes()).hexdigest(),
                   "host_runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                  "virtualization": {"acceleration": os.environ.get("CITADEL_VM_ACCEL", "tcg"),
+                                     "disk_root": str(Path(os.environ.get("CITADEL_VM_DISK_ROOT", str(output))).resolve())},
                   "nfs_packages": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in tools.parent.glob("*.deb")}}
     (output / "input-manifest.json").write_text(json.dumps(provenance, indent=2))
     ports = [available_port(), available_port()]
