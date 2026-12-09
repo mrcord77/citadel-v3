@@ -112,7 +112,7 @@ def build(args):
         "name": "Citadel Linux candidate resolved dependency inventory",
         "documentNamespace": f"https://github.com/mrcord77/citadel-v3/sbom/{uuid.uuid4()}",
         "creationInfo": {"created": created, "creators": ["Tool: citadel-candidate.py"]},
-        "documentComment": "Includes the full resolved Cargo workspace graph, including development and optional dependencies. Go modules describe the default software service. This inventory does not assert every listed package is linked into every binary.",
+        "comment": "Includes the full resolved Cargo workspace graph, including development and optional dependencies. Go modules describe the default software service. This inventory does not assert every listed package is linked into every binary.",
         "documentDescribes": described, "packages": packages, "relationships": relationships})
     if run(["git", "status", "--porcelain", "--untracked-files=all"], repo) or run(["git", "rev-parse", "HEAD"], repo) != revision:
         raise ValueError("Source checkout changed during the build; discard this unsigned candidate")
