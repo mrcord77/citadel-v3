@@ -1,0 +1,54 @@
+# Linux release candidate verification
+
+This procedure packages the default Rust API and CLI, the offline rekey helper,
+and the default Go software provider. The candidate includes the exact committed
+source archive, lockfiles inside that archive, build commands and tool versions,
+resolved dependency inventories, and an SPDX 2.3 package inventory. The Cargo
+inventory includes optional and development dependencies. The accompanying Cargo
+tree records the default normal/build graph and the Go build information records
+modules in the service executable.
+
+The signed manifest covers every delivered file, including the provenance and
+SBOM. Verification checks the complete file inventory, SHA-256 hashes, signature,
+and an independently supplied expected source commit. Supply the trusted public
+key through a separate trusted channel. A public key received only inside a
+candidate would let a substituted candidate choose its own signer.
+
+Run on Linux with Python 3.10 or later, OpenSSL with Ed25519 support, Git, Cargo,
+Rust, and the Go toolchain required by `citadel-kem/go.mod`. Commit the intended
+candidate inputs first. Choose new output directories outside the checkout and
+place target and evidence directories on the intended evidence disk.
+
+```sh
+umask 077
+openssl genpkey -algorithm ED25519 -out /secure/operator-release.pem
+openssl pkey -in /secure/operator-release.pem -pubout -out /trusted/operator-release.pub
+python3 scripts/release/candidate.py build \
+  --repo "$PWD" --target /evidence/build-target \
+  --output /evidence/candidate --signing-key /secure/operator-release.pem
+python3 scripts/release/candidate.py verify \
+  --candidate /evidence/candidate \
+  --public-key /trusted/operator-release.pub \
+  --source-commit COMMIT_FROM_REVIEWED_RELEASE_RECORD
+python3 scripts/release/rehearse.py \
+  --candidate /evidence/candidate \
+  --public-key /trusted/operator-release.pub \
+  --source-commit COMMIT_FROM_REVIEWED_RELEASE_RECORD \
+  --results /evidence/verification-results
+```
+
+For a rehearsal, generate a disposable signing key and record its public-key
+fingerprint as a test key. An operational release requires the operator's release
+key and its established distribution and revocation process. Keep the private key
+outside the candidate and evidence archive.
+
+Copy the candidate, trusted public key and independently recorded source commit
+to a clean VM. Use a verifier obtained from the reviewed source. Run verification
+before executing candidate tools. The rehearsal executes the CLI and rekey
+helper, rejects an altered binary, altered provenance, altered manifest, added
+file, wrong signing key and wrong expected source revision. Retain its logs.
+
+The provenance is an operator-signed local build record. It identifies the source
+and build inputs supplied by that operator. A hosted builder attestation,
+reproducible binary comparison, physical signing device and independent audit
+require their corresponding qualification.
