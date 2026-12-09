@@ -66,3 +66,10 @@ The original recovery trial stopped when an active reader received the exact inv
 [Machine-readable comparison and trace counts](../gauntlet/receipts/integrated-workload/2026-12-09-domain-traversal.json).
 
 The [repeated credential revocation rehearsal](CREDENTIAL_REVOCATION_LATENCY.md) measures acknowledgement and the first denied read on each replica during concurrent invoice traffic. It uses the same buffered, single-snapshot domain traversal binary.
+## Operator diagnostics for authority errors
+
+When a snapshot fails, the API emits an operator warning named `authority dependency unavailable`. The `stage` field identifies either `revocation_snapshot` (the journal and retained checkpoint) or `credential_snapshot` (the current credential store and its retained denials). For an I/O failure, inspect the error kind and optional OS code. For a blocking-task failure, inspect the cancellation and panic flags. The two stages can depend on the same checkpoint.
+
+Clients continue to receive the existing HTTP 503. The warning records a category and stage without copying the underlying error text, path, bearer token, key material or invoice into the event. The integration check starts the real API, interrupts each dependency separately, and checks the client response, operator event, restored service and exact plaintext.
+
+These events are available beginning with product revision 61f34fd. The earlier repeated-revocation run used ae136bd and recorded one unattributed HTTP 503. A later-build diagnostic cannot identify that earlier response retroactively.

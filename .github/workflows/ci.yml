@@ -90,6 +90,19 @@ jobs:
           path: ${{ runner.temp }}/parent-revocation/result.json
           if-no-files-found: ignore
 
+      - name: Verify opaque authority failures and operator diagnostics
+        run: >-
+          python3 scripts/security/authority_failure_diagnostics.py target/debug/citadel-api target/debug/citadel
+          "$RUNNER_TEMP/authority-failure-diagnostics"
+
+      - name: Retain authority diagnostic decisions
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: authority-failure-diagnostics
+          path: ${{ runner.temp }}/authority-failure-diagnostics/result.json
+          if-no-files-found: ignore
+
       - name: Test workspace
         run: cargo test --workspace -- --test-threads=1
 
