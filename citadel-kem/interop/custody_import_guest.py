@@ -1,4 +1,5 @@
 """Qualify imported customer keys against retained witnesses across two kernels."""
+import base64
 import hashlib
 import json
 import os
@@ -98,10 +99,13 @@ def exercise(custody, algorithm, phase):
         original.wrap(job, fixture / "raw-seed", envelope)
         # A damaged ciphertext must leave the import available for correction.
         damaged = fixture / "damaged"
-        data = bytearray(envelope.read_bytes())
-        data[len(data) // 2] ^= 1
-        damaged.write_bytes(data)
-        original.activate(root, "accepted", damaged, False)
+        data = json.loads(envelope.read_bytes())
+        ciphertext = bytearray(base64.b64decode(data["wrapped"], validate=True))
+        ciphertext[-1] ^= 1
+        data["wrapped"] = base64.b64encode(ciphertext).decode("ascii")
+        damaged.write_text(json.dumps(data))
+        refusal = original.activate(root, "accepted", damaged, False)
+        assert b"wrapped seed authentication failed" in refusal.stderr, refusal.stderr[-2500:]
         assert not (root / "publication/current.json").exists()
         # Restore after the first durable credential/enrollment boundary.
         driver = """
@@ -118,11 +122,13 @@ imports.activate(Path(sys.argv[1]), 'accepted', Path(sys.argv[2]))
         result = subprocess.run([sys.executable, "-c", driver, str(root), str(envelope)], capture_output=True)
         assert result.returncode == 77, result.stderr[-2500:]
         if custody == "release":
-            original.activate(root, "accepted", envelope, False)
+            refusal = original.activate(root, "accepted", envelope, False)
+            assert b"HTTP 403" in refusal.stderr, refusal.stderr[-2500:]
             assert not (root / "publication/current.json").exists()
             for signer in (0, 1):
                 signed_lease(witness, version, fixture, (signer, signer))
-                original.activate(root, "accepted", envelope, False)
+                refusal = original.activate(root, "accepted", envelope, False)
+                assert b"HTTP 403" in refusal.stderr, refusal.stderr[-2500:]
                 assert not (root / "publication/current.json").exists()
             signed_lease(witness, version, fixture)
         original.activate(root, "accepted", envelope)
@@ -146,11 +152,13 @@ imports.activate(Path(sys.argv[1]), 'accepted', Path(sys.argv[2]))
     assert hashlib.sha256(credential.read_bytes()).hexdigest() == expected["credential_sha256"]
     authority = root / "operations/accepted/authority"
     invoke([SERVER, "disable-guarded", authority, version, witness])
+    print("CUSTODY_REVOKED", custody, algorithm, flush=True)
     check.request(root / "operations/accepted/socket", version, "decapsulate",
                   (fixture / "ciphertext").read_bytes(), status=403)
     # Roll back only the local authority, retaining the independently durable witness.
     authority.rename(root / "disabled-authority")
     shutil.copytree(root / "saved-authority", authority)
+    print("CUSTODY_STALE_RESTORE", custody, algorithm, flush=True)
     original.activate(root, "accepted", fixture / "wrapped", False)
     check.request(root / "operations/accepted/socket", version, "decapsulate",
                   (fixture / "ciphertext").read_bytes(), status=403)

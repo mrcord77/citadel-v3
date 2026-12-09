@@ -25,6 +25,11 @@ func writeMarker(path, value string) error {
 		return err
 	}
 	defer f.Close()
+	// Markers contain public lifecycle metadata and must remain readable by
+	// the runtime identity even when the operator uses umask 077.
+	if err = f.Chmod(0444); err != nil {
+		return err
+	}
 	if _, err = f.WriteString(value); err != nil {
 		return err
 	}

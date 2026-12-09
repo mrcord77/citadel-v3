@@ -62,6 +62,8 @@ Each component import and publication is a separate durable operation. If one fa
 
 If the operator cancels after the witness committed enrollment and before the local slot was created, cancellation disables the witness and retains the version reservation. A stale local backup cannot override that decision. An inaccessible local store still needs recovery and a retry.
 
+During recovery, an authenticated witness slot with its active marker removed identifies a retired version. Citadel can skip that historical key and bring the current key back online, even if the old local files were restored from an earlier backup. Recovery fails if the published key is retired, the required witness is missing, or its role marker has been altered.
+
 ## Compatibility and acceptance
 
 The transport shares primitive choices with Google's preview of quantum-safe import. The authenticated context and packet format belong to Citadel. This implementation accepts seeds for the three recipient algorithms above. It does not accept general-purpose AES keys or Google import packets. [Google Cloud KMS quantum-safe key import](https://docs.cloud.google.com/kms/docs/quantum-safe-key-import)
