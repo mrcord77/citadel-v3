@@ -82,6 +82,13 @@ def workload(directory, result, role):
     return raw, window
 
 
+def require_overlapping_traffic(raw, guest, operation):
+    require(any(row["verified"] is True and row["status"] == row["expected_status"]
+                and row["start_monotonic_ns"] < guest[1]
+                and row["end_monotonic_ns"] > guest[0] for row in raw),
+            f"no verified workload request overlapped {operation}")
+
+
 def summarize_directory(directory, expected_api, expected_cli):
     directory = Path(directory)
     result = read(directory / "writer-results.json")
@@ -150,6 +157,8 @@ def summarize_directory(directory, expected_api, expected_cli):
                 reply, host, guest = timed_result(event)
                 require(event["role"] == replica, "probe role differs from evidence")
                 read_outcome(reply, status, exact)
+                if phase == "survivor":
+                    require(reply["alias"] == "reader", "survivor probe did not use the healthy reader")
                 if phase != "survivor":
                     require(reply["index"] == index and reply["key_id"] == revoke["key_id"]
                             and reply["alias"] == revoke["alias"], "probe credential differs from revoked one")
@@ -159,6 +168,7 @@ def summarize_directory(directory, expected_api, expected_cli):
                             "record differs between prevalidation and post-ack probe")
                 raw, window = traffic[replica]
                 require(window[0] <= guest[0] <= guest[1] <= window[1], "probe outside active workload")
+                require_overlapping_traffic(raw, guest, "probe")
                 require(any(r["end_monotonic_ns"] <= guest[0] for r in raw)
                         and any(r["start_monotonic_ns"] >= guest[1] for r in raw),
                         "missing verified traffic before or after probe")
@@ -176,6 +186,7 @@ def summarize_directory(directory, expected_api, expected_cli):
         previous_end = trial_end
         own_window = traffic[role][1]
         require(own_window[0] <= ack_guest[0] <= ack_guest[1] <= own_window[1], "writer outside load")
+        require_overlapping_traffic(traffic[role][0], ack_guest, "admin acknowledgement")
         require(not revoke.get("transport_error"), "revocation transport failed")
         revokes.append(ack_guest[1] - ack_guest[0])
         upper = max(p[1] for p in phase_results["post_ack_probe"].values()) - ack_host[1]

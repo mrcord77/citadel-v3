@@ -49,9 +49,10 @@ def fixture(root, label, first_writer):
                      ("denied-decrypt", "warmed", 401)]
             for offset, (operation, alias, status) in enumerate(cases):
                 start = base + offset * 10**6
+                duration_ns = 100 * 10**6 if operation == "stored-decrypt" else 1000
                 raw.append(dict(operation=operation, alias=alias, status=status, expected_status=status,
                                 verified=True, exact=status == 200, worker=0, sequence=second,
-                                start_monotonic_ns=start, end_monotonic_ns=start + 1000, elapsed_ms=.001))
+                                start_monotonic_ns=start, end_monotonic_ns=start + duration_ns, elapsed_ms=duration_ns / 1e6))
         summary = dict(completed=len(raw), dispatched=len(raw), verified=len(raw), outstanding=0,
                        seconds=480, concurrency=4, seed=90701 + i, correctness_passed=True,
                        sampling_errors=[], preflight=[{"verified": True}],
@@ -84,6 +85,9 @@ def fixture(root, label, first_writer):
                            revoke=revoke,
                            post_ack_probe={r:event(r,4,401,False) for r in ("first","second")},
                            survivor={r:event(r,6,200,True) for r in ("first","second")}))
+    for trial in trials:
+        for event in trial["survivor"].values():
+            event["result"]["alias"] = "reader"
     write(folder / "writer-trials.json", trials)
     events = [dict(event="prepare", result=dict(complete=True,count=32,credentials=[
         {k:trial["revoke"]["result"][k] for k in ("index","alias","key_id")} for trial in trials]))]
@@ -114,7 +118,7 @@ class WriterEvidenceTests(unittest.TestCase):
     def test_plaintext_alias_reuse_and_pre_ack_probe_each_reject(self):
         path = self.first / "writer-trials.json"
         original = json.loads(path.read_bytes())
-        for damage in ("plaintext", "identity", "order", "digest"):
+        for damage in ("plaintext", "identity", "order", "digest", "survivor-alias"):
             trials = copy.deepcopy(original)
             if damage == "plaintext":
                 trials[0]["post_ack_probe"]["second"]["result"]["plaintext_returned"] = True
@@ -122,12 +126,53 @@ class WriterEvidenceTests(unittest.TestCase):
                 trials[1]["revoke"]["result"]["key_id"] = trials[0]["revoke"]["result"]["key_id"]
             elif damage == "order":
                 trials[0]["post_ack_probe"]["first"]["host_start_ns"] = trials[0]["revoke"]["host_start_ns"]
+            elif damage == "survivor-alias":
+                trials[0]["survivor"]["second"]["result"]["alias"] = "writer-target-0000"
             else:
                 trials[0]["prevalidate"]["second"]["result"]["plaintext_sha256"] = "d" * 64
             replace_trials(self.first, trials)
             with self.subTest(damage=damage), self.assertRaises(ValueError):
                 summarize_directory(self.first, API, CLI)
         replace_trials(self.first, original)
+
+    def test_idle_probe_and_writer_gaps_reject_despite_traffic_before_and_after(self):
+        trial_path = self.first / "writer-trials.json"
+        original_trials = json.loads(trial_path.read_bytes())
+        request_path = self.first / "first.requests.jsonl"
+        original_raw = [json.loads(line) for line in request_path.read_bytes().splitlines()]
+        for phase, description in (("post_ack_probe", "probe"), ("revoke", "admin acknowledgement")):
+            trials = copy.deepcopy(original_trials)
+            event = trials[0][phase]["first"] if phase == "post_ack_probe" else trials[0][phase]
+            for field in ("host_start_ns", "host_end_ns"):
+                event[field] += 500000
+            for field in ("start_monotonic_ns", "end_monotonic_ns"):
+                event["result"][field] += 500000
+            replace_trials(self.first, trials)
+            guest_start = event["result"]["start_monotonic_ns"]
+            guest_end = event["result"]["end_monotonic_ns"]
+            raw = copy.deepcopy(original_raw)
+            for row in raw:
+                if (row["operation"] == "stored-decrypt"
+                        and row["start_monotonic_ns"] < guest_end
+                        and row["end_monotonic_ns"] > guest_start):
+                    row["end_monotonic_ns"] = row["start_monotonic_ns"] + 1000
+                    row["elapsed_ms"] = .001
+            if phase == "revoke":
+                for row in raw:
+                    if (row["alias"] == "warmed" and row["operation"] == "denied-decrypt"
+                            and guest_end < row["start_monotonic_ns"] < guest_end + 2 * 10**6):
+                        row["end_monotonic_ns"] = row["start_monotonic_ns"] + 10 * 10**6
+                        row["elapsed_ms"] = 10
+            self.assertTrue(any(row["end_monotonic_ns"] < guest_start for row in raw))
+            self.assertTrue(any(row["start_monotonic_ns"] > guest_end for row in raw))
+            self.assertFalse(any(row["start_monotonic_ns"] < guest_end
+                                 and row["end_monotonic_ns"] > guest_start for row in raw))
+            request_path.write_text("\n".join(json.dumps(row) for row in raw))
+            result = json.loads((self.first / "writer-results.json").read_bytes())
+            result["raw_sha256"][request_path.name] = hashlib.sha256(request_path.read_bytes()).hexdigest()
+            write(self.first / "writer-results.json", result)
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, "overlapped " + description):
+                summarize_directory(self.first, API, CLI)
 
     def test_slow_correct_acknowledgements_fail_only_the_latency_budget(self):
         path = self.first / "writer-trials.json"
