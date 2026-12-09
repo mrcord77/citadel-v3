@@ -1560,38 +1560,8 @@ impl Keystore {
     /// avoids Box::pin indirection, and adds a depth guard (max 10 hops) to
     /// fail-closed on corrupted or cyclical parent chains.
     pub async fn resolve_domain_for_key(&self, key_id: &KeyId) -> Result<KeyId, KeystoreError> {
-        const MAX_DEPTH: usize = 10;
-        let mut current = key_id.clone();
-
-        for depth in 0..MAX_DEPTH {
-            let meta = self.get(&current).await?;
-
-            match meta.key_type {
-                KeyType::Domain => return Ok(meta.id.clone()),
-
-                KeyType::Root => {
-                    return Err(KeystoreError::HierarchyViolation(
-                        "Root key has no Domain ancestor".to_string(),
-                    ));
-                }
-
-                // KEK, DEK, HybridIdentity — walk up to parent
-                _ => {
-                    let parent_id = meta.parent_id.ok_or_else(|| {
-                        KeystoreError::HierarchyViolation(format!(
-                            "Key {} is orphaned (no parent) and not a Domain (depth {})",
-                            current, depth
-                        ))
-                    })?;
-                    current = parent_id;
-                }
-            }
-        }
-
-        Err(KeystoreError::HierarchyViolation(format!(
-            "resolve_domain_for_key exceeded max depth ({}) starting from {} — possible cycle in parent chain",
-            MAX_DEPTH, key_id
-        )))
+        self.storage
+            .resolve_domain(key_id, &|metadata| self.check_custody_metadata(metadata))
     }
 
     // -----------------------------------------------------------------------

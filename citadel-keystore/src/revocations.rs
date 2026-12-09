@@ -229,9 +229,21 @@ impl Revocations {
         Ok(history)
     }
 
+    /// Keep acknowledged revocations ordered after this synchronous read operation.
+    /// The snapshot and its shared authority lock cannot escape the callback.
+    pub(crate) fn with_snapshot<T>(&self, read: impl FnOnce(&History) -> T) -> io::Result<T> {
+        let (_guard, history) = self.locked_snapshot()?;
+        Ok(read(&history))
+    }
+
+    fn locked_snapshot(&self) -> io::Result<(File, History)> {
+        let guard = self.lock(false)?;
+        let history = self.checked(&self.checkpoint()?)?;
+        Ok((guard, history))
+    }
+
     pub fn snapshot(&self) -> io::Result<History> {
-        let _lock = self.lock(false)?;
-        self.checked(&self.checkpoint()?)
+        Ok(self.locked_snapshot()?.1)
     }
 
     fn commit(&self, history: &History, cp: &mut Checkpoint) -> io::Result<()> {
@@ -394,10 +406,10 @@ impl Revocations {
 }
 
 #[cfg(test)]
-mod credential_tests {
+pub(crate) mod credential_tests {
     use super::*;
 
-    fn authority() -> (tempfile::TempDir, Revocations, String) {
+    pub(crate) fn authority() -> (tempfile::TempDir, Revocations, String) {
         let root = tempfile::tempdir().unwrap();
         let journal_dir = root.path().join("journal");
         let checkpoint_dir = root.path().join("checkpoint");
@@ -410,6 +422,46 @@ mod credential_tests {
         history.initialize(&[]).unwrap();
         let deployment = history.deployment().unwrap();
         (root, history, deployment)
+    }
+
+    #[test]
+    fn scoped_snapshot_excludes_writers_and_releases_on_every_return() {
+        let (_root, history, deployment) = authority();
+        let writer = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(history.checkpoint_dir.join("authority.lock"))
+            .unwrap();
+        let key = "0123456789abcdef0123456789abcdef";
+        history
+            .with_snapshot(|snapshot| {
+                assert_eq!(snapshot.deployment(), deployment);
+                assert!(matches!(
+                    writer.try_lock(),
+                    Err(fs::TryLockError::WouldBlock)
+                ));
+                assert!(!snapshot.requests.contains(key));
+            })
+            .unwrap();
+        writer.try_lock().unwrap();
+        writer.unlock().unwrap();
+        history.request(&deployment, key).unwrap();
+        let error: Result<(), &str> = history
+            .with_snapshot(|snapshot| {
+                assert!(snapshot.requests.contains(key));
+                assert!(matches!(
+                    writer.try_lock(),
+                    Err(fs::TryLockError::WouldBlock)
+                ));
+                Err("metadata rejected")
+            })
+            .unwrap();
+        assert!(error.is_err());
+        writer.try_lock().unwrap();
+        writer.unlock().unwrap();
+        fs::write(history.journal_dir.join("revocations.json"), b"invalid").unwrap();
+        assert!(history.with_snapshot(|_| ()).is_err());
+        writer.try_lock().unwrap();
     }
 
     #[test]

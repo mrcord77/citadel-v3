@@ -4,7 +4,7 @@
 
 use crate::error::KeystoreError;
 use crate::revocations::{History, Revocations};
-use crate::types::{KeyId, KeyMetadata, KeyState};
+use crate::types::{KeyId, KeyMetadata, KeyState, KeyType};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,18 @@ use std::sync::{Mutex, RwLock};
 /// - HSM wrapper (compliance)
 pub trait StorageBackend: Send + Sync {
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError>;
+    /// Resolve one bounded parent chain, validating custody on every loaded key.
+    /// Backends may hold a consistent authority snapshot until this call returns.
+    /// The validator must run synchronously and must not re-enter storage or the
+    /// revocation authority, because the file backend holds its shared read lock.
+    fn resolve_domain(
+        &self,
+        id: &KeyId,
+        validate: &dyn Fn(&KeyMetadata) -> Result<(), KeystoreError>,
+    ) -> Result<KeyId, KeystoreError> {
+        resolve_domain(id, |id| self.get(id), validate)
+    }
+
     fn put(&self, meta: &KeyMetadata) -> Result<(), KeystoreError>;
     fn delete(&self, id: &KeyId) -> Result<(), KeystoreError>;
     fn list(&self) -> Result<Vec<KeyMetadata>, KeystoreError>;
@@ -38,6 +50,39 @@ pub trait StorageBackend: Send + Sync {
     fn overwrite_key_file(&self, _id: &KeyId) -> Result<(), KeystoreError> {
         Ok(())
     }
+}
+
+fn resolve_domain(
+    key_id: &KeyId,
+    mut read: impl FnMut(&KeyId) -> Result<Option<KeyMetadata>, KeystoreError>,
+    validate: &dyn Fn(&KeyMetadata) -> Result<(), KeystoreError>,
+) -> Result<KeyId, KeystoreError> {
+    const MAX_DEPTH: usize = 10;
+    let mut current = key_id.clone();
+    for depth in 0..MAX_DEPTH {
+        let meta = read(&current)?.ok_or_else(|| KeystoreError::KeyNotFound(current.clone()))?;
+        validate(&meta)?;
+        match meta.key_type {
+            KeyType::Domain => return Ok(meta.id),
+            KeyType::Root => {
+                return Err(KeystoreError::HierarchyViolation(
+                    "Root key has no Domain ancestor".to_string(),
+                ));
+            }
+            _ => {
+                current = meta.parent_id.ok_or_else(|| {
+                    KeystoreError::HierarchyViolation(format!(
+                        "Key {} is orphaned (no parent) and not a Domain (depth {})",
+                        current, depth
+                    ))
+                })?;
+            }
+        }
+    }
+    Err(KeystoreError::HierarchyViolation(format!(
+        "resolve_domain_for_key exceeded max depth ({}) starting from {} — possible cycle in parent chain",
+        MAX_DEPTH, key_id
+    )))
 }
 
 // ---------------------------------------------------------------------------
@@ -173,6 +218,23 @@ impl FileBackend {
             .map_err(journal_error)
     }
 
+    fn get_with_history(
+        &self,
+        id: &KeyId,
+        history: Option<&History>,
+    ) -> Result<Option<KeyMetadata>, KeystoreError> {
+        let mut key = Self::inspect_key(&self.dir, id)?;
+        if let (Some(history), Some(key)) = (history, &mut key) {
+            history.apply_requests(key);
+            if history.blocks(key) {
+                return Err(journal_error(
+                    "local key state conflicts with revocation history",
+                ));
+            }
+        }
+        Ok(key)
+    }
+
     pub fn new(dir: impl Into<PathBuf>) -> Result<Self, KeystoreError> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir)
@@ -292,19 +354,22 @@ impl FileBackend {
 impl StorageBackend for FileBackend {
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
         let history = self.history()?;
-        let mut key = Self::inspect_key(&self.dir, id)?;
-        if let (Some(h), Some(k)) = (&history, &mut key) {
-            h.apply_requests(k);
+        self.get_with_history(id, history.as_ref())
+    }
+
+    fn resolve_domain(
+        &self,
+        id: &KeyId,
+        validate: &dyn Fn(&KeyMetadata) -> Result<(), KeystoreError>,
+    ) -> Result<KeyId, KeystoreError> {
+        match &self.revocations {
+            Some(authority) => authority
+                .with_snapshot(|history| {
+                    resolve_domain(id, |id| self.get_with_history(id, Some(history)), validate)
+                })
+                .map_err(journal_error)?,
+            None => resolve_domain(id, |id| self.get_with_history(id, None), validate),
         }
-        if key
-            .as_ref()
-            .is_some_and(|k| history.as_ref().is_some_and(|h| h.blocks(k)))
-        {
-            return Err(journal_error(
-                "local key state conflicts with revocation history",
-            ));
-        }
-        Ok(key)
     }
 
     fn put(&self, meta: &KeyMetadata) -> Result<(), KeystoreError> {
@@ -450,6 +515,160 @@ mod file_backend_concurrency_tests {
             usage_count,
             tags: HashMap::new(),
         }
+    }
+
+    fn domain_hierarchy() -> Vec<KeyMetadata> {
+        let mut domain = metadata(0);
+        domain.id = KeyId::new("domain");
+        domain.key_type = KeyType::Domain;
+        let mut kek = metadata(0);
+        kek.id = KeyId::new("kek");
+        kek.key_type = KeyType::KeyEncrypting;
+        kek.parent_id = Some(domain.id.clone());
+        let mut dek = metadata(0);
+        dek.id = KeyId::new("dek");
+        dek.key_type = KeyType::DataEncrypting;
+        dek.parent_id = Some(kek.id.clone());
+        vec![domain, kek, dek]
+    }
+
+    fn check_domain_traversal(backend: &dyn StorageBackend) {
+        use std::cell::RefCell;
+        let hierarchy = domain_hierarchy();
+        for key in &hierarchy {
+            backend.put(key).unwrap();
+        }
+        let checked = RefCell::new(Vec::new());
+        let validator = |key: &KeyMetadata| {
+            checked.borrow_mut().push(key.id.as_str().to_owned());
+            Ok(())
+        };
+        assert_eq!(
+            backend
+                .resolve_domain(&KeyId::new("dek"), &validator)
+                .unwrap(),
+            KeyId::new("domain")
+        );
+        assert_eq!(*checked.borrow(), vec!["dek", "kek", "domain"]);
+        checked.borrow_mut().clear();
+        let refused = |key: &KeyMetadata| {
+            checked.borrow_mut().push(key.id.as_str().to_owned());
+            if key.id == KeyId::new("kek") {
+                return Err(KeystoreError::StorageError("custody mismatch".into()));
+            }
+            Ok(())
+        };
+        assert!(backend
+            .resolve_domain(&KeyId::new("dek"), &refused)
+            .is_err());
+        assert_eq!(*checked.borrow(), vec!["dek", "kek"]);
+
+        let mut root = metadata(0);
+        root.id = KeyId::new("root");
+        backend.put(&root).unwrap();
+        assert!(backend
+            .resolve_domain(&root.id, &validator)
+            .unwrap_err()
+            .to_string()
+            .contains("Root key has no Domain ancestor"));
+        assert!(matches!(
+            backend.resolve_domain(&KeyId::new("missing"), &validator),
+            Err(KeystoreError::KeyNotFound(_))
+        ));
+        let mut orphan = hierarchy[2].clone();
+        orphan.parent_id = None;
+        backend.put(&orphan).unwrap();
+        assert!(backend
+            .resolve_domain(&orphan.id, &validator)
+            .unwrap_err()
+            .to_string()
+            .contains("is orphaned"));
+        orphan.parent_id = Some(orphan.id.clone());
+        backend.put(&orphan).unwrap();
+        checked.borrow_mut().clear();
+        assert!(backend
+            .resolve_domain(&orphan.id, &validator)
+            .unwrap_err()
+            .to_string()
+            .contains("exceeded max depth (10)"));
+        assert_eq!(checked.borrow().len(), 10);
+    }
+
+    #[test]
+    fn domain_traversal_keeps_default_backend_checks_and_depth_limit() {
+        check_domain_traversal(&InMemoryBackend::new());
+    }
+
+    #[test]
+    fn domain_traversal_keeps_file_backend_checks_and_depth_limit() {
+        let temporary = tempfile::tempdir().unwrap();
+        check_domain_traversal(&FileBackend::new(temporary.path()).unwrap());
+    }
+
+    #[test]
+    fn domain_traversal_holds_authority_lock_and_observes_next_revocation() {
+        use std::cell::RefCell;
+        let (authority_files, authority, deployment) =
+            crate::revocations::credential_tests::authority();
+        let keys = tempfile::tempdir().unwrap();
+        let backend = FileBackend {
+            dir: keys.path().to_path_buf(),
+            revocations: Some(authority.clone()),
+            mutation_lock: Mutex::new(()),
+        };
+        let mut hierarchy = domain_hierarchy();
+        for (index, key) in hierarchy.iter_mut().enumerate() {
+            key.id = KeyId::new(format!("{:032x}", index + 1));
+            key.parent_id = (index > 0).then(|| KeyId::new(format!("{:032x}", index)));
+            backend.put(key).unwrap();
+        }
+        let writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(authority_files.path().join("checkpoint/authority.lock"))
+            .unwrap();
+        let seen = RefCell::new(Vec::new());
+        let validate = |key: &KeyMetadata| {
+            assert!(matches!(
+                writer.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            seen.borrow_mut().push((key.id.clone(), key.state));
+            Ok(())
+        };
+        assert_eq!(
+            backend.resolve_domain(&hierarchy[2].id, &validate).unwrap(),
+            hierarchy[0].id
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                (hierarchy[2].id.clone(), KeyState::Active),
+                (hierarchy[1].id.clone(), KeyState::Active),
+                (hierarchy[0].id.clone(), KeyState::Active),
+            ]
+        );
+        writer.try_lock().unwrap();
+        writer.unlock().unwrap();
+        authority
+            .request(&deployment, hierarchy[1].id.as_str())
+            .unwrap();
+        seen.borrow_mut().clear();
+        backend.resolve_domain(&hierarchy[2].id, &validate).unwrap();
+        assert_eq!(
+            seen.borrow()[1],
+            (hierarchy[1].id.clone(), KeyState::Revoked)
+        );
+
+        std::fs::write(
+            authority_files.path().join("journal/revocations.json"),
+            b"invalid",
+        )
+        .unwrap();
+        seen.borrow_mut().clear();
+        assert!(backend.resolve_domain(&hierarchy[2].id, &validate).is_err());
+        assert!(seen.borrow().is_empty());
+        writer.try_lock().unwrap();
     }
 
     #[test]
