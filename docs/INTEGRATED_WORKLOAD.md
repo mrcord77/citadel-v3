@@ -13,6 +13,15 @@ The application retains its ciphertexts. The backup command archives key metadat
 
 ## Interpreting capacity
 
+On December 9, 2026, two five-minute confirmations used four clients per service on an AMD Ryzen 7 9700X host with three KVM guests. Both services verified the release binaries inside their guests. The second run started from an extracted reviewer package on fresh disks. The [measurement receipt](../gauntlet/receipts/integrated-workload/2026-12-09.json) identifies the candidate and preserves the results.
+
+| Confirmation | Verified HTTP requests | Combined requests/s | Saved-invoice p95 | Unexpected outcomes |
+| --- | ---: | ---: | ---: | ---: |
+| Feature checkout | 4,322 | 14.10 | 2.240 s | 0 |
+| Extracted package | 4,461 | 14.44 | 2.244 s | 0 |
+
+Every measured encryption had a matching exact readback. Both restores returned the pre-rotation and post-rotation invoices and denied both revoked credentials. The max/min ratios for throughput and saved-read p95 were 1.024 and 1.002, within the preset limit of 1.25. An earlier release pilot using a QEMU socket network had three ten-second read timeouts in 100 requests. The successful figures above apply to the isolated TAP bridge.
+
 Clients use a closed loop. Each worker starts its next operation when its previous one finishes. Record encrypt and readback as separate HTTP requests, and count authorized business work separately from expected denials. Report durations including outstanding requests at shutdown. The combined rate needs a common host interval because the two guest clocks have separate origins.
 
 Report request counts, response statuses, exact-content results, and p50, p95 and p99 latencies by operation. Measure growth of the application data files separately from the guest filesystem that also contains measurement logs and the backup. Guest emulation, the client running inside each service VM, virtual storage and the one physical host are part of the measured configuration.
