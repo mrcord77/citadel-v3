@@ -36,6 +36,10 @@ A disk-backed QEMU rehearsal cut the preparation guest after the first durable r
 
 The local release rehearsal exercised a detached signature, an independently supplied expected commit and public key, a complete file manifest, an SPDX bill of materials and local build provenance. A substituted binary, manifest, signer, revision or provenance file, and an extra file each caused rejection. See [candidate verification](scripts/release/README.md).
 
+## Device-root custody rehearsal
+
+The opt-in Linux device-root profile runs credential HMACs and upper-hierarchy wrapping on separate PKCS#11 token objects. The SoftHSM provider suite exercises object attributes, refused export, replaced keys, binding to the ID and version, and successful recovery after trusted module relocation. The VM rehearsal exercises an actual authorized decrypt across boot, loss of the token during service, refusal of a substituted token, and recovery with the original one. See the [device operator guide](docs/DEVICE_ROOT_PROVIDER.md) and `scripts/security/device_root_vm.sh`. Results apply to this emulator. Hardware qualification and device backup recovery require separate work.
+
 ## Required behavior and replay entry points
 
 | Behavior | Assertions checked | Entry points |

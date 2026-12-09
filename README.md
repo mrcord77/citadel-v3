@@ -23,6 +23,7 @@ For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{recor
 | --- | --- |
 | Default record API | A3 uses X25519 + ML-KEM-768. A4 uses P-384 + ML-KEM-1024. Both use AES-256-GCM. Citadel manages key generation, versions, rotation, revocation and the wrapping hierarchy. |
 | Provider-backed Linux API | The optional `kem-records` feature binds a tenant key to an enrolled X-Wing provider. The standalone Linux KEM service also supports authorized shared-secret decapsulation. |
+| Device-root custody on Linux | An opt-in profile wraps Root and Domain secrets and computes credential verifiers on a PKCS#11 token. SoftHSM2 is the local rehearsal provider. [Setup and limits](docs/DEVICE_ROOT_PROVIDER.md) |
 | Experimental dual custody | The optional `hqc-records` build and HQC-enabled provider add HQC-1 v5.1 alongside X-Wing for selected records or project wrapping keys. Both providers must participate. Root and Domain keys retain their configured custody. |
 | FIPS-feature build | Reports the pinned AWS-LC module identity and operating mode. Primitive coverage, key generation, operating environment and deployment assurance have distinct boundaries. |
 

@@ -28,6 +28,17 @@ jobs:
       - name: Verify rehearsal trust and service identity checks
         run: sudo python3 scripts/security/test_rehearsal_gates.py
 
+      - name: Exercise nonextractable wrapping and credential keys on SoftHSM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y softhsm2 python3-pykcs11
+          trial=$(sudo mktemp -d /var/lib/citadel-device-trial-XXXXXXXX)
+          sudo chown "$(id -u):$(id -g)" "$trial"
+          install -m 0500 scripts/device_root_provider.py "$trial/helper.py"
+          /usr/bin/python3 scripts/security/device_provider_trial.py --helper "$trial/helper.py" --work-dir "$trial/run"
+          DEVICE_TEST_HELPER="$trial/helper.py" DEVICE_TEST_CONFIG="$trial/run/config.json" SOFTHSM2_CONF="$trial/run/softhsm.conf" \
+            cargo test --locked -p citadel-keystore --test device_root -- --include-ignored --test-threads=1
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 

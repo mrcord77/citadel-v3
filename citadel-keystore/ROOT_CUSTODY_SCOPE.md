@@ -2,6 +2,8 @@
 
 This document describes the implemented custody boundary and the recovery checks run on 2026-12-08. It applies to the Linux local pilot and experimental dual-provider profile.
 
+The separate [device-root profile](../docs/DEVICE_ROOT_PROVIDER.md) delegates upper-hierarchy wrapping and credential MAC operations to a PKCS#11 token. The file-provider hierarchy below applies to the local-pilot profile. Device enrollment uses a fresh store.
+
 ## Key hierarchy and custody
 
 | Material | Current custody | Recovery dependency |

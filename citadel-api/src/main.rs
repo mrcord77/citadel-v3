@@ -398,7 +398,13 @@ mod kem_records;
 #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
 mod record_inspector;
 
+mod device_enrollment;
+mod device_root;
+
 struct AppState {
+    #[cfg(target_os = "linux")]
+    _store_directory_lease: std::fs::File,
+    device_root: Option<Arc<DeviceRootProvider>>,
     #[cfg(all(target_os = "linux", feature = "kem-records"))]
     kem_bindings: kem_records::Bindings,
     authority_deployment: Option<String>,
@@ -724,6 +730,33 @@ fn hash_api_key(key: &str) -> [u8; 32] {
     let result = hmac_sha256(key, &master_key_bytes);
     master_key_bytes.zeroize();
     result
+}
+
+/// Run the token process outside the async worker pool. Bound concurrent
+/// launches, including unauthenticated callers and public readiness probes.
+async fn device_mac(
+    provider: Arc<DeviceRootProvider>,
+    bytes: Vec<u8>,
+) -> Result<[u8; 32], StatusCode> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let permit = SLOTS
+        .try_acquire()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let bytes = zeroize::Zeroizing::new(bytes);
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        provider.mac(&bytes)
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+async fn credential_hash(state: &AppState, token: &str) -> Result<[u8; 32], StatusCode> {
+    match &state.device_root {
+        Some(root) => device_mac(Arc::clone(root), token.as_bytes().to_vec()).await,
+        None => Ok(hash_api_key(token)),
+    }
 }
 
 /// Generate a random API key.
@@ -1229,7 +1262,10 @@ async fn auth_middleware(
     match auth_header {
         Some(val) if val.starts_with("Bearer ") => {
             let provided = &val[7..];
-            let provided_hash = hash_api_key(provided);
+            let provided_hash = match credential_hash(&state, provided).await {
+                Ok(value) => value,
+                Err(status) => return status.into_response(),
+            };
 
             match store.authenticate(&provided_hash) {
                 Some(entry) => {
@@ -1690,12 +1726,28 @@ async fn health(State(state): State<Shared>) -> impl IntoResponse {
         )
             .into_response();
     }
-    Json(serde_json::json!({
+    let mut body = serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "crypto_backend": crypto_backend_health(),
-    }))
-    .into_response()
+    });
+    if let Some(device) = &state.device_root {
+        if device_mac(Arc::clone(device), b"\xffcitadel readiness".to_vec())
+            .await
+            .is_err()
+        {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({"status":"device custody unavailable"})),
+            )
+                .into_response();
+        }
+        body["root_custody"] = serde_json::json!({
+            "provider": "pkcs11-v1", "non_exportable": true,
+            "physical_hardware_validated": false
+        });
+    }
+    Json(body).into_response()
 }
 
 /// Crypto-backend block of `/health` (packet 047).
@@ -3209,7 +3261,10 @@ async fn create_api_key(
     }
 
     let plaintext_key = generate_api_key();
-    let key_hash = hash_api_key(&plaintext_key);
+    let key_hash = match credential_hash(&state, &plaintext_key).await {
+        Ok(value) => value,
+        Err(status) => return status.into_response(),
+    };
     let key_id = generate_key_id();
 
     let entry = ApiKeyEntry {
@@ -3355,7 +3410,7 @@ async fn whoami(req: Request) -> impl IntoResponse {
 // Bootstrap
 // ---------------------------------------------------------------------------
 
-fn create_keystore(data_dir: &str) -> Keystore {
+fn create_keystore(data_dir: &str, device: Option<Arc<DeviceRootProvider>>) -> Keystore {
     // P151 — This function IS the consolidated production preflight gate.
     // All startup safety checks live here in one place:
     //   1. CITADEL_MASTER_KEY: validated (hex, 32 bytes) or explicit dev override
@@ -3375,7 +3430,7 @@ fn create_keystore(data_dir: &str) -> Keystore {
         None
     };
 
-    if !local_pilot {
+    if !local_pilot && device.is_none() {
         match std::env::var("CITADEL_MASTER_KEY") {
             Ok(val) => match hex::decode(val.trim()) {
                 Err(e) => {
@@ -3434,7 +3489,10 @@ fn create_keystore(data_dir: &str) -> Keystore {
             std::process::exit(1);
         }),
     );
-    let mut ks = if let Some(config) = pilot_config {
+    let mut ks = if let Some(device) = device {
+        Keystore::with_device_root_provider(storage, audit, device)
+            .expect("device custody unavailable")
+    } else if let Some(config) = pilot_config {
         let provider = LinuxFileRootKeyProvider::open(&config.root_key_file).unwrap_or_else(|e| {
             eprintln!("[FATAL] Linux root-key provider failed: {e}");
             std::process::exit(1);
@@ -3745,6 +3803,14 @@ pub async fn build_app() -> Router {
         .and_then(|v| v.parse().ok())
         .unwrap_or(50);
 
+    let device_root = device_root::configured().expect("invalid device custody configuration");
+    #[cfg(target_os = "linux")]
+    let store_directory_lease =
+        device_enrollment::enter(std::path::Path::new(&data_dir), device_root.as_deref())
+            .expect("device custody enrollment denied");
+    #[cfg(not(target_os = "linux"))]
+    device_enrollment::check(std::path::Path::new(&data_dir), device_root.as_deref())
+        .expect("device custody enrollment denied");
     let api_keys_path = {
         match std::env::var("CITADEL_API_KEYS_PATH") {
             Ok(path) => {
@@ -3768,7 +3834,7 @@ pub async fn build_app() -> Router {
         || std::fs::read_dir(&keys_dir)
             .map(|mut d| d.next().is_none())
             .unwrap_or(true);
-    let ks = create_keystore(&data_dir);
+    let ks = create_keystore(&data_dir, device_root.clone());
     #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
     let ks = {
         let bindings = proposal.bindings(1).expect("invalid KEK binding manifest");
@@ -3836,9 +3902,12 @@ pub async fn build_app() -> Router {
         panic!("provider records require Linux kem-records without fips");
     }
     let state: Shared = Arc::new(AppState {
+        #[cfg(target_os = "linux")]
+        _store_directory_lease: store_directory_lease,
         #[cfg(all(target_os = "linux", feature = "kem-records"))]
         kem_bindings: proposal.bindings(0).expect("invalid CITADEL_KEM_BINDINGS"),
         authority_deployment,
+        device_root,
         external_credentials: std::env::var_os("CITADEL_API_KEYS_PATH").is_some(),
         revocations,
         keystore: ks,
@@ -4150,7 +4219,10 @@ async fn main() {
         }
         let old = (!previous_ids.is_empty())
             .then_some(&previous as &dyn citadel_keystore::keystore::LiveKekCustody);
-        let store = create_keystore(&dir).with_live_custody(Arc::new(bindings));
+        let device = device_root::configured().expect("invalid device custody configuration");
+        device_enrollment::check(path, device.as_deref())
+            .expect("device custody enrollment denied");
+        let store = create_keystore(&dir, device).with_live_custody(Arc::new(bindings));
         let args: Vec<_> = std::env::args().skip(1).collect();
         if args[0] != "--migrate-live-keks" {
             assert_eq!(args.len(), 3, "provide KEK ID and candidate file");

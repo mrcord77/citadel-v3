@@ -255,6 +255,7 @@ def run(args):
     os.umask(0o077)
     m = load_manifest(args.manifest)
     data = Path(m["data_dir"])
+    require(not os.path.lexists(data / ".device-root-v1"), "file-key rotation cannot operate on a device-root keystore")
     state = data / ".external-master-rekey"
     regular(Path(m["next_master"]), private=True)
     receipt = data / (".external-master-receipt-" + file_hash(Path(m["next_master"])))

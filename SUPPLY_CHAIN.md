@@ -122,3 +122,7 @@ provenance and manifests, added files, a wrong signer and a wrong source revisio
 Local rehearsal signatures use a disposable test key. The provenance describes
 an operator-controlled local build. Hosted builder attestation, reproducible
 binary comparison and operational release-key custody require separate evidence.
+
+## Device-root runtime dependencies
+
+The optional Linux device-root profile invokes the packaged helper with isolated system Python and uses the installed PyKCS11 binding. It checks the configured PKCS#11 module against the operator-pinned SHA-256 digest. Track the system Python, binding, token module and firmware separately from the Rust and Go package inventory. The SoftHSM2 rehearsal records the emulator module identity. See the [device-root operator guide](docs/DEVICE_ROOT_PROVIDER.md).

@@ -19,6 +19,8 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use zeroize::Zeroize;
 
+mod device_root;
+
 type HmacSha256 = Hmac<Sha256>;
 
 fn main() {
@@ -40,9 +42,36 @@ fn main() {
         println!("KEY:{}", key);
         eprintln!();
         key
+    } else if args[1] == "--stdin" {
+        use std::io::Read;
+        let mut value = String::new();
+        std::io::stdin()
+            .take(8193)
+            .read_to_string(&mut value)
+            .expect("read API token");
+        if value.ends_with('\n') {
+            value.pop();
+            if value.ends_with('\r') {
+                value.pop();
+            }
+        }
+        if value.is_empty() || value.len() > 8191 || value.contains(['\r', '\n']) {
+            eprintln!("expected one API token on stdin");
+            std::process::exit(1);
+        }
+        value
     } else {
         args[1].clone()
     };
+
+    let key = zeroize::Zeroizing::new(key);
+    if let Some(device) = device_root::configured().expect("invalid device custody configuration") {
+        let hash = device
+            .mac(key.as_bytes())
+            .expect("device credential MAC unavailable");
+        println!("HASH:{}", hex::encode(hash));
+        return;
+    }
 
     let mut hmac_key = if std::env::var("CITADEL_PROFILE").as_deref() == Ok("local-pilot") {
         let config = LocalPilotConfig::from_env().unwrap_or_else(|e| {

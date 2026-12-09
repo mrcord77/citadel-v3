@@ -144,6 +144,31 @@ async fn main() {
             std::process::exit(1);
         });
 
+    if matches!(
+        &cli.command,
+        Commands::Key { .. } | Commands::Migrate { .. } | Commands::Backup { .. }
+    ) {
+        let enrolled = match std::fs::symlink_metadata(ctx.data_dir.join(".device-root-v1")) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => {
+                eprintln!("Cannot inspect custody enrollment: {e}");
+                std::process::exit(1);
+            }
+        };
+        let initialize_history = matches!(
+            &cli.command,
+            Commands::Backup {
+                action: backup::BackupAction::InitRevocations
+            }
+        );
+        if (enrolled || std::env::var("CITADEL_PROFILE").as_deref() == Ok("device-root"))
+            && !initialize_history
+        {
+            eprintln!("Device-root keystores require the device-aware API. File-key CLI operations are unavailable.");
+            std::process::exit(1);
+        }
+    }
     let exit_code = match cli.command {
         Commands::Doctor => doctor::run(&ctx).await,
         Commands::Key { action } => key::run(&ctx, action).await,

@@ -1,7 +1,7 @@
 # Linux release candidate verification
 
 This procedure packages the default Rust API and CLI, the offline rekey helper,
-and the default Go software provider. The candidate includes the exact committed
+the hash-apikey provisioning utility, the device-root helper script, and the default Go software provider. The optional device profile requires the documented system Python PKCS#11 binding and a provisioned module/token on the deployment host. The candidate includes the exact committed
 source archive, lockfiles inside that archive, build commands and tool versions,
 resolved dependency inventories, and an SPDX 2.3 package inventory. The Cargo
 inventory includes optional and development dependencies. The accompanying Cargo

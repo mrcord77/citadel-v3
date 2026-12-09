@@ -59,15 +59,15 @@ def build(args):
     environment = os.environ.copy()
     target = args.target.resolve()
     environment["CARGO_TARGET_DIR"] = str(target)
-    rust_command = ["cargo", "build", "--locked", "--release", "-p", "citadel-api", "-p", "citadel-cli", "-p", "citadel-keystore", "--bin", "citadel-api", "--bin", "citadel", "--bin", "citadel-rekey-artifact"]
+    rust_command = ["cargo", "build", "--locked", "--release", "-p", "citadel-api", "-p", "citadel-cli", "-p", "citadel-keystore", "--bin", "citadel-api", "--bin", "citadel", "--bin", "citadel-rekey-artifact", "--bin", "hash-apikey"]
     subprocess.run(rust_command, cwd=repo, env=environment, check=True)
-    for name in ("citadel-api", "citadel", "citadel-rekey-artifact"):
+    for name in ("citadel-api", "citadel", "citadel-rekey-artifact", "hash-apikey"):
         shutil.copy2(target / "release" / name, output / "bin" / name)
     go_command = ["go", "build", "-mod=readonly", "-trimpath", "-o", str(output / "bin/citadel-kem"), "."]
     subprocess.run(go_command, cwd=repo / "citadel-kem", check=True)
     subprocess.run(["git", "archive", "--format=tar", "--output", str(output / "source.tar"), revision], cwd=repo, check=True)
     (output / "tools").mkdir()
-    for relative in ("scripts/release/candidate.py", "scripts/release/rehearse.py", "scripts/release/README.md", "scripts/offline_master_rekey.py"):
+    for relative in ("scripts/release/candidate.py", "scripts/release/rehearse.py", "scripts/release/README.md", "scripts/offline_master_rekey.py", "scripts/device_root_provider.py"):
         shutil.copy2(repo / relative, output / "tools" / Path(relative).name)
     metadata = json.loads(run(["cargo", "metadata", "--locked", "--format-version", "1"], repo, environment))
     modules = read_json_stream(run(["go", "list", "-mod=readonly", "-m", "-json", "all"], repo / "citadel-kem"))
@@ -130,7 +130,7 @@ def build(args):
         "go_sum_sha256": digest(repo / "citadel-kem/go.sum"),
         "assurance": "Operator-signed local build record. No hosted builder or reproducible-build claim."})
     manifest = {str(path.relative_to(output)): digest(path) for path in sorted(output.rglob("*")) if path.is_file()}
-    write_json(output / "manifest.json", {"schema": "citadel-manifest-v1", "files": manifest})
+    write_json(output / "manifest.json", {"schema": "citadel-manifest-v2", "files": manifest})
     subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(key),
                     "-in", str(output / "manifest.json"), "-out", str(output / "manifest.sig")], check=True)
     print(json.dumps({"candidate": str(output), "source_commit": revision, "files": len(manifest)}))
@@ -141,10 +141,13 @@ def verify(args):
     subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(args.public_key.resolve()),
                     "-in", str(directory / "manifest.json"), "-sigfile", str(directory / "manifest.sig")], check=True)
     manifest = json.loads((directory / "manifest.json").read_text())
-    if manifest["schema"] != "citadel-manifest-v1":
+    if manifest["schema"] not in {"citadel-manifest-v1", "citadel-manifest-v2"}:
         raise ValueError("Unsupported manifest schema")
     expected = manifest["files"]
-    if not isinstance(expected, dict) or not {"source.tar", "provenance.json", "sbom.spdx.json", "bin/citadel", "bin/citadel-api", "bin/citadel-kem", "bin/citadel-rekey-artifact", "tools/candidate.py", "tools/offline_master_rekey.py"}.issubset(expected):
+    required = {"source.tar", "provenance.json", "sbom.spdx.json", "bin/citadel", "bin/citadel-api", "bin/citadel-kem", "bin/citadel-rekey-artifact", "tools/candidate.py", "tools/offline_master_rekey.py"}
+    if manifest["schema"] == "citadel-manifest-v2":
+        required.update({"bin/hash-apikey", "tools/device_root_provider.py"})
+    if not isinstance(expected, dict) or not required.issubset(expected):
         raise ValueError("Manifest lacks required candidate files")
     actual = set()
     for path in directory.rglob("*"):
