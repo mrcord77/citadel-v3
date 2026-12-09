@@ -1,15 +1,15 @@
 # Citadel validation matrix
 
-Updated December 8, 2026.
+Updated December 9, 2026.
 
 This edition replaces the older alpha-promotion checklist with the implemented
 test paths and their observed scope. The source repository and test commands
 identify the behavior to reproduce. Local evidence archives record each
 executable, source revision, input, output and failed setup attempt.
 
-## Completed local test configurations
+## December 8 baseline configurations
 
-| Configuration | Latest completed result | Interpretation |
+| Configuration | Recorded result | Interpretation |
 | --- | --- | --- |
 | Default Rust workspace | 461 passed, zero failures | Ordinary run initially listed nine ignores |
 | Experimental HQC Rust workspace | 462 passed, zero failures | Opt-in hqc-records configuration |
@@ -27,6 +27,14 @@ roundtrips, large-message roundtrips, an unprivileged permission-denial test and
 a quiet public-failure timing comparison. Three ignored examples passed with
 their intended features. Two keystore setup examples were repaired into
 executable documentation and passed separately.
+
+## December 9 offline rotation and recovery
+
+The Linux file-provider coordinator passed 35 interruption and refusal cases with real key and backup files. The campaign covers process exits immediately around publication, cancellation before publication, damaged inputs or staged outputs, and competing locks. Replay with `scripts/security/test_offline_master_rekey.py` against the built CLI, root-key utility and artifact helper.
+
+A disk-backed QEMU rehearsal cut the preparation guest after the first durable replacement, resumed the transaction in another guest, then restored two pre-revocation backups in a fresh guest with the source disk detached. It checked exact message recovery, credential and key denial and retained replay decisions. See [clean guest recovery](docs/CLEAN_VM_RECOVERY.md) and the [offline rotation procedure](citadel-keystore/OFFLINE_MASTER_ROTATION.md). These tests ran on one physical host.
+
+The local release rehearsal exercised a detached signature, an independently supplied expected commit and public key, a complete file manifest, an SPDX bill of materials and local build provenance. A substituted binary, manifest, signer, revision or provenance file, and an extra file each caused rejection. See [candidate verification](scripts/release/README.md).
 
 ## Required behavior and replay entry points
 
