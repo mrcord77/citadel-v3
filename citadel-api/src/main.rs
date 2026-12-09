@@ -308,11 +308,9 @@ impl ApiKeyStore {
     }
 
     async fn snapshot(path: String, authority: CredentialRevocations) -> Result<Self, StatusCode> {
-        tokio::task::spawn_blocking(move || Self::read_effective(&path, &authority))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+        let result =
+            tokio::task::spawn_blocking(move || Self::read_effective(&path, &authority)).await;
+        checked_snapshot("credential_snapshot", result)
     }
 
     // The lock lives at a stable path because save atomically replaces the JSON inode.
@@ -1853,13 +1851,38 @@ fn lname(level: ThreatLevel) -> &'static str {
 // Routes — crypto key management
 // ---------------------------------------------------------------------------
 
+// Log only the failure category. An underlying I/O error's text can contain
+// a credential path or other deployment details.
+fn checked_snapshot<T>(
+    stage: &'static str,
+    result: Result<std::io::Result<T>, tokio::task::JoinError>,
+) -> Result<T, StatusCode> {
+    match result {
+        Ok(Ok(value)) => return Ok(value),
+        Ok(Err(error)) => tracing::warn!(
+            stage,
+            failure = "io",
+            error_kind = ?error.kind(),
+            os_error = ?error.raw_os_error(),
+            "authority dependency unavailable"
+        ),
+        Err(error) => tracing::warn!(
+            stage,
+            failure = "blocking_task",
+            task_cancelled = error.is_cancelled(),
+            task_panic = error.is_panic(),
+            "authority dependency unavailable"
+        ),
+    }
+    Err(StatusCode::SERVICE_UNAVAILABLE)
+}
+
 async fn history_available(state: &Shared) -> bool {
     let Some(journal) = state.revocations.clone() else {
         return true;
     };
-    tokio::task::spawn_blocking(move || journal.snapshot().is_ok())
-        .await
-        .unwrap_or(false)
+    let result = tokio::task::spawn_blocking(move || journal.snapshot().map(|_| ())).await;
+    checked_snapshot("revocation_snapshot", result).is_ok()
 }
 
 async fn health(State(state): State<Shared>) -> impl IntoResponse {
