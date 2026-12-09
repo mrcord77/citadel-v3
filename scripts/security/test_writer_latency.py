@@ -29,7 +29,7 @@ def replace_trials(folder, trials):
 def fixture(root, label, first_writer):
     folder = root / label
     folder.mkdir()
-    manifest = dict(files={"bin/citadel-api": API, "bin/citadel": CLI}, kernel_sha256="kernel",
+    manifest = dict(files={"bin/citadel-api": API, "bin/citadel": CLI}, kernel_sha256="kernel", base_initrd_sha256="initrd", host_runner_sha256="runner",
                     virtualization=dict(acceleration="kvm", network="tap"))
     env = {role: dict(boot_id=label + role, kernel="linux") for role in ("authority", "first", "second")}
     for role in ("first", "second"):
@@ -37,7 +37,7 @@ def fixture(root, label, first_writer):
     write(folder / "input-manifest.json", manifest)
     write(folder / "environment.json", env)
     write(folder / "infrastructure-pass.json", {"passed": True})
-    result = dict(duration_seconds=480, concurrency_per_service=4, base_seed=90701,
+    result = dict(passed=True, duration_seconds=480, concurrency_per_service=4, base_seed=90701,
                   host_load_start_ns=0, host_load_end_ns=490 * 10**9, raw_sha256={}, requested_trials=32,
                   warmup_seconds=20, trial_spacing_seconds=10, first_writer=("first","second")[first_writer])
     for i, role in enumerate(("first", "second")):

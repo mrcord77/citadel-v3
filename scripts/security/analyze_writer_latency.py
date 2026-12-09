@@ -64,6 +64,8 @@ def workload(directory, result, role):
     require(summary["correctness_passed"] is True and not summary["sampling_errors"]
             and summary["preflight"] and all(x["verified"] is True for x in summary["preflight"]),
             "workload control failed")
+    resources = [json.loads(line) for line in (directory / f"{role}.resources.jsonl").read_bytes().splitlines() if line.strip()]
+    require(resources, "missing resource samples")
     window = interval(summary, "start_monotonic_ns", "end_monotonic_ns")
     require(window[1] - window[0] >= 480 * 10**9, "short workload")
     require(guest_content_checks(raw)["passed"], "missing traffic class or unmatched roundtrip")
@@ -81,6 +83,8 @@ def workload(directory, result, role):
 def summarize_directory(directory, expected_api, expected_cli):
     directory = Path(directory)
     result = read(directory / "writer-results.json")
+    require(result["passed"] is True and not result.get("retention_errors"),
+            "incomplete host campaign or evidence retention error")
     environment = read(directory / "environment.json")
     manifest = read(directory / "input-manifest.json")
     profile, boots = runtime_profile(result, manifest, environment)
@@ -180,6 +184,8 @@ def summarize_directory(directory, expected_api, expected_cli):
     return dict(functional_passed=True, failure_count=0, local_budget_passed=all(budgets.values()),
                 budget_checks=budgets, admin_http=admin, host_ack_to_both_denials=denials,
                 boot_ids=boots, profile=profile, first_writer=first_writer, trials=records,
+                input_identity=dict(kernel=manifest["kernel_sha256"], initrd=manifest["base_initrd_sha256"],
+                                    runner=manifest["host_runner_sha256"], files=manifest["files"]),
                 traffic={role: len(traffic[role][0]) for role in ROLES})
 
 
@@ -200,7 +206,11 @@ def analyze(directories, expected_api, expected_cli):
     require(len({s["first_writer"] for s in sessions.values()}) == 2, "starting writer order not reversed")
     require(len({json.dumps(s["profile"], sort_keys=True) for s in sessions.values()}) == 1,
             "confirmation profiles differ")
+    require(len({json.dumps(s["input_identity"], sort_keys=True) for s in sessions.values()}) == 1,
+            "executables or measuring scripts differ between confirmation sessions")
     return dict(functional_passed=True, failure_count=0,
+                limits=dict(admin_http_p95_ms=2000, admin_http_max_exclusive_ms=10000,
+                            host_ack_to_both_denials_p95_ms=3000),
                 local_budget_passed=all(s["local_budget_passed"] for s in sessions.values()),
                 sessions=sessions,
                 interpretation="Post-ack timing bounds when the two first probes returned denial, including orchestration. No transition time or instantaneous propagation is inferred.")
