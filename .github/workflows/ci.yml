@@ -34,6 +34,7 @@ jobs:
         run: |
           python3 -m unittest discover -s scripts/security -p test_integrated_workload_analysis.py -v
           python3 -m unittest discover -s scripts/security -p test_authority_read_comparison.py -v
+          python3 -m unittest discover -s scripts/security -p test_writer_latency.py -v
 
       - name: Exercise nonextractable wrapping and credential keys on SoftHSM
         run: |
