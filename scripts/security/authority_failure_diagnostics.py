@@ -115,8 +115,9 @@ with tempfile.TemporaryDirectory(prefix="citadel-dependency-diagnostics-") as te
         with ThreadPoolExecutor(max_workers=1) as pool, Path(str(credentials) + ".lock").open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             offset = (guest.LOCAL / "api.log").stat().st_size
-            hidden = guest.execute(dict(action="hide", name="credentials"))
-            require("publisher-window-open", hidden["absent_after_hide"])
+            staged = credentials.with_name("credentials-publisher-window")
+            credentials.rename(staged)
+            require("publisher-window-open", guest.path_is_missing(credentials))
             try:
                 pending = pool.submit(guest.execute, dict(action="read", index=3, token="reader"))
                 deadline = time.monotonic() + 5
@@ -139,7 +140,7 @@ with tempfile.TemporaryDirectory(prefix="citadel-dependency-diagnostics-") as te
                 require("reader-observed-missing-publication", observed and not pending.done())
             finally:
                 try:
-                    guest.execute(dict(action="show", name="credentials"))
+                    staged.rename(credentials)
                 finally:
                     fcntl.flock(lock, fcntl.LOCK_UN)
             reply = pending.result(timeout=10)
