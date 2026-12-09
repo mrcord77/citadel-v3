@@ -66,3 +66,17 @@ The executable path for the service must be traversable by the test service UID.
 This service provides local software custody. Production qualification still requires protected provisioning, lifecycle recovery, auditing and verification on the intended hosts. No Google Cloud project is contacted in these tests.
 
 [Experimental HQC provider and dual-custody qualification](hqc/README.md) documents the opt-in HQC-1 v5.1 build, the independent client and the application-layer migration trial.
+
+## Publish a stable public key location for senders
+
+An operator can publish the current recipient key as one atomic JSON file. Create one persistent directory per logical recipient, writable only by its trusted publisher and readable by the intended senders. Run the publisher as a UID authorized to fetch the provider public key. Supply the approved version ID from enrollment through a trusted channel.
+
+```sh
+python3 sender_publication.py "$DIRECTORY" "$SOCKET" xwing "$FIRST_VERSION" --expected none
+python3 sender_publication.py "$DIRECTORY" "$NEW_SOCKET" xwing "$NEW_VERSION" --expected "$FIRST_VERSION"
+```
+
+For each new message, read current.json once, validate the algorithm and the digest-based version against its decoded public_key (standard base64), and retain that version with the ciphertext for routing. Readers must trust the directory or its authenticated distribution channel. Use a local Linux filesystem supporting flock, atomic rename and directory fsync. Concurrent publishers using the same expected version can advance it only once to a different version. After an interrupted acknowledgement, read current.json before retrying. Publication changes the sender's selection. Operators still provision, start and retire provider versions separately, and must account for in-flight messages and offline copies before disabling the old key.
+For a single operator command that provisions, starts, verifies, and publishes a software-backed version, see [Resumable recipient provisioning](MANAGED_PROVISIONING.md).
+
+To bring an existing customer-owned X-Wing or ML-KEM seed into the single-authority service, use [customer key import](CUSTOMER_KEY_IMPORT.md). The customer wraps the seed before transferring it to the operator.
