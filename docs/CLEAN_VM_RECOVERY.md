@@ -10,8 +10,8 @@ The preparation guest creates a Root, Domain, project KEK and two data keys. It
 encrypts unique unread messages, retains two metadata backups, revokes one data
 key, and revokes the bootstrap credential after creating a surviving credential.
 The recovery package contains the custody key, current credential authority,
-current revocation journal and checkpoint, both metadata backups, ciphertexts
-and expected plaintexts. Its inventory hashes every declared file. It contains
+current revocation journal and checkpoint, replay claims, both metadata backups,
+ciphertexts and expected plaintexts. Its inventory hashes every declared file. It contains
 no copy of the live key database.
 
 For each backup, the recovery guest initializes an empty data directory, restores
@@ -19,6 +19,12 @@ the hierarchy, and makes HTTP requests to the actual API. It checks the exact
 UTF-8 bytes of the surviving message, denied access to the revoked key, and a
 401 response to decrypt with the revoked credential. That credential uses a
 separate unread envelope. Credential denial is checked again after API restart.
+One ciphertext is consumed before rotation and another is read through the live
+service after cutover. Both must be rejected as replays after each backup restore.
+The live cutover also checks revoked-credential denial before the successful read.
+A separate matched restore omits replay claims and confirms those same consumed
+ciphertexts decrypt. This identifies replay state as the cause of denial while
+preserving the API's uniform public error response.
 
 ## Replay
 
@@ -47,7 +53,10 @@ decrypt a rotated backup.
 
 When a release candidate is available, set all three of `RELEASE_CANDIDATE`,
 `RELEASE_PUBLIC_KEY` and `RELEASE_COMMIT`. The recovery guest verifies its signed
-manifest against the separately supplied public key and expected source commit.
+manifest against the separately supplied public key and expected source commit
+before executing candidate binaries in every guest. It compares every selected
+API, CLI and artifact-helper executable and the installed coordinator byte for
+byte with their signed counterparts.
 Pass the candidate's API, CLI and helper binaries to the runner so those exact
 binaries perform the functional recovery. The guest also executes the CLI and
 helper usage entry points after verification.

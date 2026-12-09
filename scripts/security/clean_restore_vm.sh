@@ -93,11 +93,20 @@ import subprocess
 import sys
 import time
 
+os.umask(0o077)
+
 def run(*args):
     subprocess.run(args, check=True)
 
 phase = sys.argv[1]
 rekey = Path('/rekey-enabled').read_text().strip() == '1'
+if Path('/release-candidate').exists():
+    run('python3', '/verify_candidate.py', 'verify', '--candidate', '/release-candidate',
+        '--public-key', '/release-public.pem', '--source-commit', Path('/release-commit').read_text().strip())
+    for name in ('citadel-api', 'citadel', 'citadel-rekey-artifact'):
+        assert Path('/bin', name).read_bytes() == Path('/release-candidate/bin', name).read_bytes(), name
+    assert Path('/offline_master_rekey.py').read_bytes() == Path('/release-candidate/tools/offline_master_rekey.py').read_bytes()
+    print('RELEASE_GUEST_VERIFIED phase=' + phase + ' signature=true source=true executed_bytes_match=true', flush=True)
 if phase == 'prepare':
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
@@ -171,8 +180,6 @@ elif phase == 'resume':
 else:
     run('python3', '/clean_restore_guest.py', 'restore')
     if Path('/release-candidate').exists():
-        run('python3', '/verify_candidate.py', 'verify', '--candidate', '/release-candidate',
-            '--public-key', '/release-public.pem', '--source-commit', Path('/release-commit').read_text().strip())
         run('/release-candidate/bin/citadel', '--help')
         # The helper uses positional arguments and may print usage with a nonzero exit.
         proc = subprocess.run(['/release-candidate/bin/citadel-rekey-artifact', '--help'], capture_output=True)
@@ -230,7 +237,7 @@ for phase in "${phases[@]}"; do
     status=$?
     set -e
     echo "$status" >"$results/$phase.host-exit"
-    grep -E '^GUEST_BOOT|^RESTORE_|^CLEAN_RESTORE_|^REKEY_|^RELEASE_' "$results/$phase.serial.log" || true
+    grep -E '^GUEST_BOOT|^RESTORE_|^CLEAN_RESTORE_|^REKEY_|^RELEASE_|^LIVE_CUTOVER_' "$results/$phase.serial.log" || true
     if (( cut )); then
         [[ "$status" == 137 ]]
     else

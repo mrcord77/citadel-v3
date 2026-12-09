@@ -79,16 +79,26 @@ def prepare(api, cli, source):
                                        dict(plaintext=plain, aad="archive", context="clean-restore"))
                 assert status == 200, blob
                 records.append(dict(key=kid, archive=index, plaintext=plain, blob=blob))
-        for index in range(2):
+        for index in range(3):
             status, blob = request(port, "POST", f"/api/keys/{control}/encrypt", bootstrap,
                                    dict(plaintext="revoked credential probe " + secrets.token_hex(32),
                                         aad="archive", context="clean-restore"))
             assert status == 200, blob
             credential_probes.append(blob)
+        probes = {}
+        for name in ("consumed", "live"):
+            plain = name + " cutover canary " + secrets.token_hex(32)
+            status, blob = request(port, "POST", f"/api/keys/{control}/encrypt", bootstrap,
+                                   dict(plaintext=plain, aad="archive", context="clean-restore"))
+            assert status == 200, blob
+            probes[name] = dict(plaintext=plain, blob=blob)
         status, result = request(port, "POST", "/api/auth/keys", bootstrap,
                                  dict(name="recovery-admin", scopes=["admin"]))
         assert status == 201, result
         survivor, survivor_id = result["api_key"], result["key_id"]
+        status, body = request(port, "POST", "/api/decrypt", survivor,
+                               dict(blob=probes["consumed"]["blob"], aad="archive", context="clean-restore"))
+        assert status == 200 and body["plaintext"] == probes["consumed"]["plaintext"]
     shutil.move(data / "api-keys.json", credentials)
     credentials.chmod(0o600)
     env = environment(root, credentials, journal, checkpoint)
@@ -102,7 +112,7 @@ def prepare(api, cli, source):
         assert request(port, "GET", "/api/auth/keys", bootstrap)[0] == 401
     fixture = dict(survivor=survivor, survivor_id=survivor_id, revoked=bootstrap,
                    control=control, terminal=terminal, records=records,
-                   credential_probes=credential_probes)
+                   credential_probes=credential_probes, probes=probes)
     (source / "fixture.json").write_text(json.dumps(fixture))
     (source / "tokens.json").write_text(json.dumps({survivor_id: survivor}))
     manifest = dict(data_dir=str(data), master=str(root), next_master=str(source / "next.key"),
@@ -111,7 +121,18 @@ def prepare(api, cli, source):
     print("RESTORE_PREPARED exact_records=4 retained_backups=2 credential_revoked=true", flush=True)
 
 
-def export_package(source, package):
+def export_package(source, package, api):
+    fixture = json.loads((source / "fixture.json").read_text())
+    env = environment(source / "root.key", source / "api-keys.json",
+                      source / "journal", source / "checkpoint")
+    with server(api, source / "data", env) as port:
+        status, body = request(port, "POST", "/api/decrypt", fixture["revoked"],
+                               dict(blob=fixture["credential_probes"][2], aad="archive", context="clean-restore"))
+        assert status == 401 and "plaintext" not in body, status
+        status, body = request(port, "POST", "/api/decrypt", fixture["survivor"],
+                               dict(blob=fixture["probes"]["live"]["blob"], aad="archive", context="clean-restore"))
+        assert status == 200 and body["plaintext"] == fixture["probes"]["live"]["plaintext"], status
+    print("LIVE_CUTOVER_PASS exact=true revoked_credential_denied=true", flush=True)
     package.mkdir(mode=0o700)
     for name in ("root.key", "api-keys.json", "fixture.json", "journal", "checkpoint",
                  "retained-0.ctdlbak", "retained-1.ctdlbak"):
@@ -120,6 +141,7 @@ def export_package(source, package):
             shutil.copytree(item, package / name)
         else:
             shutil.copy2(item, package / name)
+    shutil.copy2(source / "data" / "replay.json", package / "replay.json")
     hashes = {str(path.relative_to(package)): hashlib.sha256(path.read_bytes()).hexdigest()
               for path in sorted(package.rglob("*")) if path.is_file()}
     (package / "inventory.json").write_text(json.dumps(hashes, indent=2))
@@ -147,12 +169,17 @@ def restore(api, cli, package):
                           work / "journal", work / "checkpoint")
         data = work / "data"
         backup_command(cli, data, env, "restore", package / f"retained-{index}.ctdlbak")
+        shutil.copy2(package / "replay.json", data / "replay.json")
         with server(api, data, env) as port:
             assert request(port, "GET", "/api/auth/keys", fixture["revoked"])[0] == 401
             status, body = request(port, "POST", "/api/decrypt", fixture["revoked"],
                                    dict(blob=fixture["credential_probes"][index], aad="archive", context="clean-restore"))
             assert status == 401 and "plaintext" not in body, status
             assert request(port, "GET", "/api/auth/keys", fixture["survivor"])[0] == 200
+            for name in ("consumed", "live"):
+                status, body = request(port, "POST", "/api/decrypt", fixture["survivor"],
+                                       dict(blob=fixture["probes"][name]["blob"], aad="archive", context="clean-restore"))
+                assert status == 400 and "plaintext" not in body, (status, body)
             for record in fixture["records"]:
                 if record["archive"] != index:
                     continue
@@ -166,8 +193,19 @@ def restore(api, cli, package):
         with server(api, data, env) as port:
             assert request(port, "GET", "/api/auth/keys", fixture["revoked"])[0] == 401
             assert request(port, "GET", "/api/auth/keys", fixture["survivor"])[0] == 200
+        # A matched control omits only replay claims. These exact ciphertexts
+        # must now decrypt, identifying the cause of their prior denials despite
+        # the API's intentionally uniform public error message.
+        without_claims = work / "no-replay-control"
+        backup_command(cli, without_claims, env, "restore", package / f"retained-{index}.ctdlbak")
+        with server(api, without_claims, env) as port:
+            for name in ("consumed", "live"):
+                status, body = request(port, "POST", "/api/decrypt", fixture["survivor"],
+                                       dict(blob=fixture["probes"][name]["blob"], aad="archive", context="clean-restore"))
+                assert status == 200 and body["plaintext"] == fixture["probes"][name]["plaintext"], status
+        print(f"REPLAY_CONTROL_PASS archive={index} retained_claims_denied=true omitted_claims_accept=true", flush=True)
         print(f"CLEAN_RESTORE_PASS archive={index} exact=true revoked_key_denied=true "
-              "revoked_credential_denied=true restart_denied=true source_disk_absent=true", flush=True)
+              "revoked_credential_denied=true restart_denied=true replay_denied=true source_disk_absent=true", flush=True)
 
 
 if __name__ == "__main__":
@@ -184,6 +222,6 @@ if __name__ == "__main__":
     if args.phase == "prepare":
         prepare(args.api, args.cli, args.source)
     elif args.phase == "export":
-        export_package(args.source, args.package)
+        export_package(args.source, args.package, args.api)
     else:
         restore(args.api, args.cli, args.package)
