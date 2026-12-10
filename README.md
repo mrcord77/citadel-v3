@@ -24,6 +24,8 @@ For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{recor
 
 ## Architecture
 
+Managed AES-256-GCM keys encrypt application bytes with a fresh service nonce and authenticated domain, key, version and caller AAD. Their invocation budget is retained outside recoverable key metadata. [Managed symmetric encryption](docs/MANAGED_SYMMETRIC.md)
+
 Separate HMAC keys authenticate application messages with independent permissions for creating and verifying tags. [MAC operations](docs/HMAC_KEYS.md)
 
 Domain-scoped record credentials can have immutable validity windows backed by an independently retained policy digest. Pinned workload tokens also expire at the native operation boundary. [Conditional credentials](docs/CONDITIONAL_CREDENTIALS.md)

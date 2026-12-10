@@ -84,6 +84,8 @@ pub(super) fn required_scope(path: &str, method: &str) -> Option<Scope> {
         {
             if !key_id.is_empty() {
                 match operation {
+                    "symmetric-encrypt" => return Some(Scope::DataEncrypt),
+                    "symmetric-decrypt" => return Some(Scope::DataDecrypt),
                     "mac-sign" => return Some(Scope::MacSign),
                     "mac-verify" => return Some(Scope::MacVerify),
                     _ => {}

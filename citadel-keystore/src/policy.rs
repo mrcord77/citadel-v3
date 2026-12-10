@@ -60,6 +60,15 @@ pub struct KeyPolicy {
 }
 
 impl KeyPolicy {
+    /// Managed AES has a key-wide operation budget retained independently of backups.
+    pub fn managed_symmetric(limit: u64) -> Self {
+        let mut policy = Self::default_dek();
+        policy.id = PolicyId::new("default-managed-aes");
+        policy.name = "Managed AES operation budget".into();
+        policy.applies_to = vec![KeyType::Symmetric];
+        policy.max_usage_count = Some(limit);
+        policy
+    }
     /// P005: Default DEK policy with optional strict cryptoperiod enforcement.
     /// - Rotation trigger: 90 days
     /// - Grace period: 7 days

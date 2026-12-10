@@ -8,6 +8,9 @@ pub(super) async fn algorithms() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "scope": "native-keystore",
         "algorithms": [
+            {"id":"aes256-gcm", "purposes":["managed-symmetric-encryption"], "format":"citadel-managed-aes256gcm-v1",
+             "operations":["symmetric-encrypt","symmetric-decrypt"], "key_bytes":32, "nonce_bytes":12,
+             "tag_bytes":16, "nonce_owner":"server", "requirements":["retained-usage-authority"], "generation":true},
             {"id":"hmac-sha224", "purposes":["mac"], "format":"raw-28-byte-tag",
              "operations":["mac-sign","mac-verify"], "key_bytes":28, "tag_bytes":28,
              "message_semantics":"HMAC-SHA224 of exact message bytes", "generation":true},

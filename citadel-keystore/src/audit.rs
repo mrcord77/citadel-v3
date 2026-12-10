@@ -164,6 +164,11 @@ pub enum AuditAction {
         verification: bool,
         valid: Option<bool>,
     },
+    ManagedAesPerformed {
+        key_version: u32,
+        decryption: bool,
+        plaintext_bytes: usize,
+    },
 }
 
 /// A structured audit event.

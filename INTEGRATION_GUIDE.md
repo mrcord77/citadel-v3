@@ -117,6 +117,8 @@ Add `citadel-envelope` as a workspace/path dependency or use the intended releas
 
 ## Failure handling and monitoring
 
+Applications using managed AES can create a `Symmetric` key under their KEK, encrypt byte strings through `/api/v2/kms/keys/{id}/symmetric-encrypt` and store the returned blob and AAD in their record. Repeated reads use `/api/v2/kms/keys/{id}/symmetric-decrypt` with a separate `data-decrypt` credential. Preserve every referenced version during rotation and restore. The SQLite invoice rehearsal exercises this path with ciphertext stored in the application database. [Managed AES contract and replay](docs/MANAGED_SYMMETRIC.md)
+
 Check HTTP status before using any response as plaintext. Retry rules differ by operation, so preserve operation IDs for retained revocation requests and resume recorded migration state. A successful health request establishes service readiness within that handler's scope.
 
 Operators can run the [provider diagnostic](scripts/ops/README.md). An authorized record canary checks that its current policy and grants permit exact recovery. Deployments should observe both and retain the request ID from generic application failures.

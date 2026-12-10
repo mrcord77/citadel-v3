@@ -11,6 +11,7 @@ pub enum NativePurpose {
     DualProviderRecordOuter,
     AsymmetricSign,
     Mac,
+    ManagedSymmetricEncryption,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +30,8 @@ pub enum NativeAlgorithm {
     HmacSha512,
     #[serde(rename = "hmac-sha224")]
     HmacSha224,
+    #[serde(rename = "aes256-gcm")]
+    Aes256Gcm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +53,7 @@ impl KeyVersion {
         let purpose = match key_type {
             KeyType::Signing => AsymmetricSign,
             KeyType::Mac => Mac,
+            KeyType::Symmetric => ManagedSymmetricEncryption,
             KeyType::Root | KeyType::Domain | KeyType::KeyEncrypting => HierarchyProtection,
             KeyType::DataEncrypting | KeyType::HybridIdentity => {
                 if matches!(self.record_suite, Some(RecordSuite::DualProvider)) {
@@ -61,6 +65,8 @@ impl KeyVersion {
         };
         let algorithm = if key_type == KeyType::Signing {
             NativeAlgorithm::MlDsa65
+        } else if key_type == KeyType::Symmetric {
+            NativeAlgorithm::Aes256Gcm
         } else if key_type == KeyType::Mac {
             match self.mac_algorithm.unwrap_or_default() {
                 crate::types::MacAlgorithm::Sha224 => NativeAlgorithm::HmacSha224,

@@ -93,6 +93,8 @@ pub enum OperationType {
     Verify,
     /// Symmetric MAC operation. Verification also requires secret-key access.
     Mac,
+    /// Managed AES uses request-bound secret operations distinct from envelopes.
+    ManagedAes,
 }
 
 /// P329: ReplayToken removed — replay authority belongs to ReplayStore::claim()
@@ -127,7 +129,14 @@ pub enum OperationParams {
     Mac {
         request_hash: [u8; 32],
     },
+    ManagedAes {
+        request_hash: [u8; 32],
+    },
 }
+
+#[path = "symmetric_authorization.rs"]
+mod symmetric_authorization;
+pub use symmetric_authorization::SymmetricRequest;
 
 fn mac_request_hash(message: &[u8], verification: Option<(u32, &[u8])>) -> [u8; 32] {
     use sha2::{Digest, Sha256};

@@ -2,13 +2,15 @@
 
 Authenticated readers can query `GET /api/v2/kms/algorithms` for the native keystore algorithm IDs, supported purposes, formats and operation semantics. The catalog describes native operations available in this API. Permission to operate on any particular key is checked on that operation. Optional provider services publish their capabilities through their own service boundaries.
 
+The `aes256-gcm` algorithm provides the separate managed symmetric purpose. Its service nonce and authenticated blob bind domain, key, version and caller AAD. Retained invocation authority is required for file-backed encryption. [Managed symmetric operations](MANAGED_SYMMETRIC.md)
+
 The native IDs include `citadel-x25519-mlkem768`, `citadel-p384-mlkem1024`, `ml-dsa-65` and the `hmac-sha224`, `hmac-sha256`, `hmac-sha384`, `hmac-sha512` MAC algorithms. The two encryption IDs describe the complete Citadel hybrid envelope, including its authenticated context and server-generated AES-GCM nonce. A caller uses the existing envelope endpoints. Pure ML-DSA-65 signs the supplied message bytes with empty context and no prehash. HMAC authenticates exact message bytes under a separate immutable `Mac` purpose and algorithm. [MAC operations](HMAC_KEYS.md)
 
 ## Retrieve a historical signing public key
 
 `GET /api/v2/kms/keys/{id}/versions/{version}/public-key` returns the selected ML-DSA-65 public key, including after a newer version becomes primary. It requires `read` scope and access to the owning domain. The response contains the immutable key ID and numeric version, purpose, algorithm, `FIPS-204-raw` format, `hex` encoding, 1952-byte length and SHA-256 of the decoded public bytes.
 
-For an X.509 public-key container, append `?format=spki-der`. The response uses the same hex encoding and SHA-256 fields. It contains the 1,974-byte DER SubjectPublicKeyInfo with the ML-DSA-65 algorithm identifier and absent parameters. Save the decoded bytes to a DER file for use with a verifier that supports ML-DSA-65. The default raw export remains 1,952 bytes. [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881.html)
+For an X.509 public-key container, append `?format=spki-der`. The response uses the same hex encoding and SHA-256 fields. It contains the 1,974-byte DER SubjectPublicKeyInfo with the ML-DSA-65 algorithm identifier and absent parameters. Save the decoded bytes to a DER file for use with a verifier that supports ML-DSA-65. For PEM, request `?format=spki-pem` and save the `public_key_pem` string including its final newline. Its SHA-256 covers the exact 2,726 PEM bytes. The default raw export remains 1,952 bytes. [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881.html)
 
 The checksum detects accidental corruption. Applications must authenticate the API connection and retain the trusted key ID, version and expected algorithm when they distribute or cache a public key. A checksum received together with a replacement public key authenticates neither one.
 

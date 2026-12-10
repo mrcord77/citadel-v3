@@ -33,6 +33,36 @@ components:
       scheme: bearer
 
   schemas:
+    ManagedAesBlob:
+      type: object
+      additionalProperties: false
+      required: [format, key_id, key_version, nonce_hex, ciphertext_hex]
+      properties:
+        format: {const: citadel-managed-aes256gcm-v1}
+        key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        nonce_hex: {type: string, pattern: '^[0-9a-f]{24}$'}
+        ciphertext_hex: {type: string, minLength: 32, maxLength: 1048608, pattern: '^(?:[0-9a-f]{2})*$'}
+    ManagedAesEncryptRequest:
+      type: object
+      additionalProperties: false
+      required: [plaintext_hex, aad_hex]
+      properties:
+        plaintext_hex: {type: string, maxLength: 1048576, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+        aad_hex: {type: string, maxLength: 131072, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+    ManagedAesDecryptRequest:
+      type: object
+      additionalProperties: false
+      required: [blob, aad_hex]
+      properties:
+        blob: {$ref: '#/components/schemas/ManagedAesBlob'}
+        aad_hex: {type: string, maxLength: 131072, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+    ManagedAesPlaintext:
+      type: object
+      additionalProperties: false
+      required: [plaintext_hex]
+      properties:
+        plaintext_hex: {type: string, maxLength: 1048576, pattern: '^(?:[0-9a-f]{2})*$'}
     MacSignRequest:
       type: object
       additionalProperties: false
@@ -145,10 +175,10 @@ components:
       properties:
         purpose:
           type: string
-          enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign, mac]
+          enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign, mac, managed-symmetric-encryption]
         algorithm:
           type: string
-          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512]
+          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm]
 
     ApiError:
       type: object
@@ -161,7 +191,7 @@ components:
 
     KeyType:
       type: string
-      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, Mac]
+      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, Mac, Symmetric]
 
     KeyState:
       type: string
@@ -506,6 +536,62 @@ paths:
     $ref: 'kms_metadata_postgres_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1outbox~1claim'
   /api/v2/kms/tenants/{tenant}/outbox/{event}/ack:
     $ref: 'kms_metadata_postgres_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1outbox~1%7Bevent%7D~1ack'
+  /api/v2/kms/keys/{id}/symmetric-encrypt:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Encrypt with a managed AES-256-GCM key and fresh service nonce
+      description: Requires data-encrypt scope, domain access and retained invocation authority. The Symmetric purpose is distinct from hybrid envelopes and MAC keys. Every invocation is reserved before encryption.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ManagedAesEncryptRequest'}
+      responses:
+        '200':
+          description: Authenticated managed AES blob with exact key and version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ManagedAesBlob'}
+        '400': {description: "Invalid request or purpose, state, version or encryption budget denied"}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Required scope or domain denied}
+        '404': {description: Key unavailable}
+        '413': {description: "Request body, plaintext or AAD exceeds limit"}
+        '503': {description: "Custody, retained usage authority, storage or admission unavailable"}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+  /api/v2/kms/keys/{id}/symmetric-decrypt:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Recover bytes from a managed AES blob under its retained version
+      description: Requires data-decrypt scope and domain access. Format, key, domain, version and caller AAD are bound. Functional errors use the same opaque response and the existing response floor. Encryption budget exhaustion preserves authorized historical reads.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ManagedAesDecryptRequest'}
+      responses:
+        '200':
+          description: Exact recovered bytes
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ManagedAesPlaintext'}
+        '400':
+          description: Opaque decryption rejection
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: {const: operation failed}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Required data-decrypt scope denied}
+        '413': {$ref: '#/components/responses/RequestBody413'}
+        '503': {description: "Authentication authority, audit, rate capacity or admission unavailable"}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
   /api/v2/kms/keys/{id}/mac-sign:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}

@@ -59,7 +59,7 @@ jobs:
       - name: Exercise nonextractable wrapping and credential keys on SoftHSM
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y softhsm2 python3-pykcs11
+          sudo apt-get install -y softhsm2 python3-pykcs11 python3-cryptography
           trial=$(sudo mktemp -d /var/lib/citadel-device-trial-XXXXXXXX)
           sudo chown "$(id -u):$(id -g)" "$trial"
           install -m 0500 scripts/device_root_provider.py "$trial/helper.py"
@@ -156,6 +156,11 @@ jobs:
         run: |
           python3 scripts/security/hmac_vectors.py
           python3 scripts/security/mac_recovery.py target/debug/citadel-api
+
+      - name: Verify managed AES vectors, SQLite recovery and retained invocation limits
+        run: |
+          /usr/bin/python3 scripts/security/managed_aes_vectors.py
+          python3 scripts/security/managed_aes_recovery.py target/debug/citadel-api target/debug/citadel
 
       - uses: actions/setup-go@v5
         with:

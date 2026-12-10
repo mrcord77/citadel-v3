@@ -6,8 +6,8 @@ key-state, purpose and revocation checks still apply.
 
 | Permission | Native operations |
 | --- | --- |
-| data-encrypt | POST /api/keys/:id/encrypt |
-| data-decrypt | POST /api/decrypt |
+| data-encrypt | POST /api/keys/:id/encrypt and /api/v2/kms/keys/:id/symmetric-encrypt |
+| data-decrypt | POST /api/decrypt and /api/v2/kms/keys/:id/symmetric-decrypt |
 | sign | POST /api/keys/:id/sign and /api/assertions/issue |
 | mac-sign | POST /api/v2/kms/keys/:id/mac-sign |
 | mac-verify | POST /api/v2/kms/keys/:id/mac-verify; uses secret material |
