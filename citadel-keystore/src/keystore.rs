@@ -3194,6 +3194,13 @@ impl Keystore {
         self.audit.check_health()
     }
 
+    fn record_required_operation(&self, event: AuditEvent) -> Result<(), KeystoreError> {
+        self.audit
+            .try_record(event)
+            .and_then(|()| self.audit_health())
+            .map_err(|e| KeystoreError::StorageError(format!("audit append failed: {e}")))
+    }
+
     pub fn record_audit_event(&self, action: crate::audit::AuditAction) {
         self.audit
             .record(crate::audit::AuditEvent::system_event(action));

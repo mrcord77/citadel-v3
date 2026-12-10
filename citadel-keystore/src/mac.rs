@@ -89,6 +89,8 @@ impl Keystore {
             .map_err(KeystoreError::PolicyViolation)?;
         let id = KeyId::new(authz.key_id());
         let _guard = self.lock_mutation(&id).await;
+        self.audit_health()
+            .map_err(|e| KeystoreError::StorageError(e.to_string()))?;
         self.enforce_authorized_domain(authz.domain(), &id)
             .await
             .map_err(KeystoreError::PolicyViolation)?;
@@ -167,7 +169,7 @@ impl Keystore {
             .ok_or_else(|| KeystoreError::PolicyViolation("MAC usage exhausted".into()))?;
         meta.updated_at = Timestamp::now();
         self.storage.put(&meta)?;
-        self.audit.record(AuditEvent::key_event(
+        self.record_required_operation(AuditEvent::key_event(
             &id,
             meta.key_type,
             meta.state,
@@ -177,7 +179,7 @@ impl Keystore {
                 verification: verification.is_some(),
                 valid,
             },
-        ));
+        ))?;
         Ok(output)
     }
 }
