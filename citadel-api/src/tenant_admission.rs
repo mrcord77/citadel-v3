@@ -25,7 +25,9 @@ impl TenantAdmission {
     pub(super) fn configured() -> Result<Self, &'static str> {
         match std::env::var("CITADEL_TENANT_ADMISSION_JSON") {
             Ok(json) => Self::parse(&json),
-            Err(std::env::VarError::NotPresent) => Ok(Self { by_credential: None }),
+            Err(std::env::VarError::NotPresent) => Ok(Self {
+                by_credential: None,
+            }),
             Err(_) => Err("invalid configuration encoding"),
         }
     }
@@ -34,11 +36,13 @@ impl TenantAdmission {
         if json.len() > 65536 {
             return Err("configuration too large");
         }
-        let tenants: Vec<Tenant> = serde_json::from_str(json).map_err(|_| "invalid tenant configuration")?;
+        let tenants: Vec<Tenant> =
+            serde_json::from_str(json).map_err(|_| "invalid tenant configuration")?;
         let mut seen = HashSet::new();
         let mut ids = HashMap::new();
         for tenant in tenants {
-            if tenant.tenant.trim().is_empty() || !seen.insert(tenant.tenant)
+            if tenant.tenant.trim().is_empty()
+                || !seen.insert(tenant.tenant)
                 || !(1..=super::MAX_IN_FLIGHT_REQUESTS).contains(&tenant.max_active)
                 || tenant.credentials.is_empty()
             {
@@ -46,20 +50,30 @@ impl TenantAdmission {
             }
             let slots = Arc::new(Semaphore::new(tenant.max_active));
             for id in tenant.credentials {
-                if !id.starts_with("ck_") || id.trim() != id || id.len() <= 3
+                if !id.starts_with("ck_")
+                    || id.trim() != id
+                    || id.len() <= 3
                     || ids.insert(id, slots.clone()).is_some()
                 {
                     return Err("invalid or duplicate credential ID");
                 }
             }
         }
-        Ok(Self { by_credential: Some(ids) })
+        Ok(Self {
+            by_credential: Some(ids),
+        })
     }
 
     pub(super) fn acquire(&self, id: &str) -> Result<Option<OwnedSemaphorePermit>, Denied> {
-        let Some(ids) = &self.by_credential else { return Ok(None) };
+        let Some(ids) = &self.by_credential else {
+            return Ok(None);
+        };
         let slots = ids.get(id).ok_or(Denied::Unassigned)?;
-        slots.clone().try_acquire_owned().map(Some).map_err(|_| Denied::Busy)
+        slots
+            .clone()
+            .try_acquire_owned()
+            .map(Some)
+            .map_err(|_| Denied::Busy)
     }
 }
 
@@ -77,6 +91,11 @@ mod tests {
         ] {
             assert!(TenantAdmission::parse(invalid).is_err());
         }
-        assert!(matches!(TenantAdmission::parse("[]").unwrap().acquire("ck_bootstrap"), Err(Denied::Unassigned)));
+        assert!(matches!(
+            TenantAdmission::parse("[]")
+                .unwrap()
+                .acquire("ck_bootstrap"),
+            Err(Denied::Unassigned)
+        ));
     }
 }
