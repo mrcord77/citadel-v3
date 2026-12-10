@@ -89,6 +89,9 @@ impl Keystore {
             .map_err(KeystoreError::PolicyViolation)?;
         let id = KeyId::new(authz.key_id());
         let _guard = self.lock_mutation(&id).await;
+        self.check_execution_freshness(Some(authz))
+            .await
+            .map_err(KeystoreError::PolicyViolation)?;
         self.audit_health()
             .map_err(|e| KeystoreError::StorageError(e.to_string()))?;
         self.enforce_authorized_domain(authz.domain(), &id)
@@ -145,6 +148,9 @@ impl Keystore {
                 "invalid MAC key material".into(),
             ));
         }
+        self.check_execution_freshness(Some(authz))
+            .await
+            .map_err(KeystoreError::PolicyViolation)?;
         let output = match algorithm {
             MacAlgorithm::Sha224 => {
                 compute::<Hmac<Sha224>>(&secret, message, version, algorithm, verification)

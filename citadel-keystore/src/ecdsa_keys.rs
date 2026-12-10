@@ -111,6 +111,9 @@ impl Keystore {
             .map_err(SignError)?;
         let id = KeyId::new(authz.key_id());
         let _guard = self.lock_mutation(&id).await;
+        self.check_execution_freshness(Some(authz))
+            .await
+            .map_err(SignError)?;
         self.enforce_authorized_domain(authz.domain(), &id)
             .await
             .map_err(SignError)?;
@@ -145,6 +148,9 @@ impl Keystore {
         let version = key.version;
         let private = self
             .unwrap_key_version(&id, key, 0)
+            .await
+            .map_err(SignError)?;
+        self.check_execution_freshness(Some(authz))
             .await
             .map_err(SignError)?;
         let signature = input.sign(meta.key_type, &private)?;

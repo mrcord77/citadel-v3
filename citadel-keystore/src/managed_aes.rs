@@ -151,7 +151,13 @@ impl Keystore {
         }
         let id = KeyId::new(authz.key_id());
         let _guard = self.lock_mutation(&id).await;
+        self.check_execution_freshness(Some(authz))
+            .await
+            .map_err(KeystoreError::PolicyViolation)?;
         let (mut meta, version, secret, domain) = self.managed_aes_key(authz, &id, None).await?;
+        self.check_execution_freshness(Some(authz))
+            .await
+            .map_err(KeystoreError::PolicyViolation)?;
         let mut nonce = [0u8; 12];
         rand_core::OsRng
             .try_fill_bytes(&mut nonce)
@@ -242,9 +248,15 @@ impl Keystore {
             .map_err(KeystoreError::PolicyViolation)?;
         let id = KeyId::new(authz.key_id());
         let _guard = self.lock_mutation(&id).await;
+        self.check_execution_freshness(Some(authz))
+            .await
+            .map_err(KeystoreError::PolicyViolation)?;
         let (meta, version, secret, domain) = self
             .managed_aes_key(authz, &id, Some(blob.key_version))
             .await?;
+        self.check_execution_freshness(Some(authz))
+            .await
+            .map_err(KeystoreError::PolicyViolation)?;
         let plaintext = Zeroizing::new(
             Aes256Gcm::new_from_slice(&secret)
                 .map_err(|_| KeystoreError::StorageError("invalid AES key".into()))?

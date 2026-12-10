@@ -38,7 +38,9 @@ empty-message signature bytes are also covered by the RFC vector test.
 
 Rotation produces an independent seed and public key. Historical enabled public
 versions remain available for verification. The native capability binds the
-exact message bytes and is consumed on use. Domain, key state, version state,
+exact message bytes and is consumed on use. Its time bounds are rechecked after
+key-lock and custody waits. [Execution authorization](EXECUTION_AUTHORIZATION.md)
+Domain, key state, version state,
 policy, wrapping-parent and audit gates precede signing. Disabled, revoked,
 destroyed or retired material is denied. The encrypted backup retains wrapped
 seeds. Recovery requires the configured master custody, retained credential
