@@ -770,8 +770,26 @@ def run(api, output, cli=None):
                 from catalog_outbox_consumer import apply_event
 
                 projection = root / "consumer.sqlite"
+                call(
+                    a,
+                    "PATCH",
+                    ta + "/projects/expiry-delivery",
+                    token_a,
+                    dict(expected_revision=1, labels={"projection": "latest"}),
+                    "expiry-update",
+                )
+                newer = claim(b, token_a, ta, "projection-newer")
                 check(
-                    "external consumer commits its first event",
+                    "consumer receives the newer revision while the old event is leased",
+                    newer["event"]["payload"]["revision"] == 2,
+                )
+                check(
+                    "external consumer commits the newer event first",
+                    apply_event(projection, newer["event"]),
+                )
+                ack(a, token_a, ta, "projection-newer", newer)
+                check(
+                    "external consumer records the delayed earlier event",
                     apply_event(projection, expired["event"]),
                 )
                 time.sleep(1.2)
@@ -787,17 +805,17 @@ def run(api, output, cli=None):
                 )
                 with sqlite3.connect(projection) as connection:
                     check(
-                        "consumer keeps one durable event and exact metadata",
+                        "consumer keeps two unique event receipts and the exact highest revision",
                         connection.execute(
                             "SELECT count(*) FROM consumed_events"
                         ).fetchone()[0]
-                        == 1
+                        == 2
                         and json.loads(
                             connection.execute(
                                 "SELECT metadata_json FROM resource_metadata"
                             ).fetchone()[0]
                         )
-                        == renewed["event"]["payload"],
+                        == newer["event"]["payload"],
                     )
                 ack(a, token_a, ta, "old-worker", expired, 409)
                 ack(a, token_a, ta, "new-worker", renewed)
