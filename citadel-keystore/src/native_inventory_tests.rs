@@ -766,6 +766,8 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
         KeyType::EcdsaP256,
         KeyType::EcdsaP384,
         KeyType::EcdsaSecp256k1,
+        KeyType::RsaPss3072Sha256,
+        KeyType::RsaPkcs13072Sha256,
         KeyType::Ed25519,
         KeyType::RsaOaep3072Sha256,
         KeyType::Symmetric,
@@ -863,6 +865,10 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 NativeAlgorithm::EcdsaSecp256k1
             } else if kind == KeyType::EcdsaP384 {
                 NativeAlgorithm::EcdsaP384
+            } else if kind == KeyType::RsaPss3072Sha256 {
+                NativeAlgorithm::RsaPss3072Sha256
+            } else if kind == KeyType::RsaPkcs13072Sha256 {
+                NativeAlgorithm::RsaPkcs13072Sha256
             } else if kind == KeyType::Ed25519 {
                 NativeAlgorithm::Ed25519
             } else if kind == KeyType::RsaOaep3072Sha256 {
@@ -883,6 +889,8 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 | KeyType::EcdsaP256
                 | KeyType::EcdsaP384
                 | KeyType::EcdsaSecp256k1
+                | KeyType::RsaPss3072Sha256
+                | KeyType::RsaPkcs13072Sha256
                 | KeyType::Ed25519 => NativePurpose::AsymmetricSign,
                 KeyType::Symmetric => NativePurpose::ManagedSymmetricEncryption,
                 KeyType::RawAes128Gcm | KeyType::RawAes256Gcm => {
@@ -946,7 +954,9 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                         assert!(public.is_empty());
                         assert_eq!(secret.len(), 16);
                     }
-                    NativeAlgorithm::RsaOaep3072Sha256 => {
+                    NativeAlgorithm::RsaOaep3072Sha256
+                    | NativeAlgorithm::RsaPss3072Sha256
+                    | NativeAlgorithm::RsaPkcs13072Sha256 => {
                         assert!(super::rsa_oaep::valid_public_der(&public));
                         use aws_lc_rs::encoding::{AsDer, PublicKeyX509Der};
                         let rsa =
@@ -1004,5 +1014,5 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             cases += 1;
         }
     }
-    assert_eq!(cases, 22);
+    assert_eq!(cases, 24);
 }

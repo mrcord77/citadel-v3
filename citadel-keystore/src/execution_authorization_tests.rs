@@ -11,6 +11,8 @@ enum Case {
     P256,
     P384,
     Secp256k1,
+    RsaPss,
+    RsaPkcs1,
     Ed25519,
     MlDsa,
     AesEncrypt,
@@ -52,6 +54,8 @@ impl Fixture {
             Case::P256 => KeyType::EcdsaP256,
             Case::P384 => KeyType::EcdsaP384,
             Case::Secp256k1 => KeyType::EcdsaSecp256k1,
+            Case::RsaPss => KeyType::RsaPss3072Sha256,
+            Case::RsaPkcs1 => KeyType::RsaPkcs13072Sha256,
             Case::Ed25519 => KeyType::Ed25519,
             Case::MlDsa => KeyType::Signing,
             Case::AesEncrypt | Case::AesDecrypt => KeyType::Symmetric,
@@ -68,7 +72,7 @@ impl Fixture {
         ks.activate(&id).await.unwrap();
         enforcer.write().await.register_key(id.to_string(), None);
         let payload = match case {
-            Case::P256 | Case::Secp256k1 => vec![0x34; 32],
+            Case::P256 | Case::Secp256k1 | Case::RsaPss | Case::RsaPkcs1 => vec![0x34; 32],
             Case::P384 => vec![0x34; 48],
             _ => b"invoice\0\xffUSD".to_vec(),
         };
@@ -125,9 +129,13 @@ impl Fixture {
     async fn authorize(&self, case: Case) -> AuthorizedContext {
         let rules = self.enforcer.read().await;
         match case {
-            Case::P256 | Case::P384 | Case::Secp256k1 | Case::Ed25519 | Case::MlDsa => {
-                rules.authorize_sign(self.id.as_str(), None, &self.payload)
-            }
+            Case::P256
+            | Case::P384
+            | Case::Secp256k1
+            | Case::RsaPss
+            | Case::RsaPkcs1
+            | Case::Ed25519
+            | Case::MlDsa => rules.authorize_sign(self.id.as_str(), None, &self.payload),
             Case::AesEncrypt => rules.authorize_managed_aes(
                 self.id.as_str(),
                 None,
@@ -163,7 +171,7 @@ impl Fixture {
 
     async fn execute(&self, case: Case, cap: &AuthorizedContext) -> Result<(), String> {
         match case {
-            Case::P256 | Case::P384 | Case::Secp256k1 => self
+            Case::P256 | Case::P384 | Case::Secp256k1 | Case::RsaPss | Case::RsaPkcs1 => self
                 .ks
                 .sign_digest_authorized(cap, &self.payload)
                 .await
@@ -450,6 +458,8 @@ async fn custody_expiry_withholds_signature_mac_and_aes_results() {
         Case::P256,
         Case::P384,
         Case::Secp256k1,
+        Case::RsaPss,
+        Case::RsaPkcs1,
         Case::Ed25519,
         Case::MlDsa,
         Case::AesEncrypt,
@@ -464,4 +474,10 @@ async fn custody_expiry_withholds_signature_mac_and_aes_results() {
 #[tokio::test]
 async fn secp256k1_expiration_while_queued_denies_signing() {
     queued_expiry(Case::Secp256k1).await;
+}
+
+#[tokio::test]
+async fn queued_rsa_signing_expiry_withholds_signatures() {
+    queued_expiry(Case::RsaPss).await;
+    queued_expiry(Case::RsaPkcs1).await;
 }

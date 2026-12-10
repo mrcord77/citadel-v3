@@ -1,4 +1,4 @@
-//! Sign an explicit SHA-256 or SHA-384 digest with an ECDSA-purpose key.
+//! Sign an explicit digest with an ECDSA or RSA signing key.
 use super::*;
 
 #[derive(Deserialize)]

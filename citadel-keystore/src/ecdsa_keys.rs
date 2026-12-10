@@ -17,6 +17,13 @@ impl SigningInput<'_> {
     fn validate(&self, key_type: KeyType) -> Result<(), SignError> {
         match self {
             Self::Digest(bytes) => {
+                if key_type.rsa_sign_algorithm().is_some() {
+                    return if bytes.len() == 32 {
+                        Ok(())
+                    } else {
+                        Err(SignError("incorrect RSA digest length".into()))
+                    };
+                }
                 let alg = key_type
                     .ecdsa_algorithm()
                     .ok_or_else(|| SignError("ECDSA key required".into()))?;
@@ -37,13 +44,24 @@ impl SigningInput<'_> {
         Ok(())
     }
 
-    fn sign(&self, key_type: KeyType, private: &[u8]) -> Result<Vec<u8>, SignError> {
+    async fn sign(
+        &self,
+        key_type: KeyType,
+        private: &[u8],
+        public_key_hex: &str,
+    ) -> Result<Vec<u8>, SignError> {
         match self {
-            Self::Digest(digest) => key_type
-                .ecdsa_algorithm()
-                .ok_or_else(|| SignError("ECDSA key required".into()))?
-                .sign_digest(private, digest)
-                .map_err(|e| SignError(e.to_string())),
+            Self::Digest(digest) => {
+                if let Some(algorithm) = key_type.rsa_sign_algorithm() {
+                    algorithm.sign_digest(private, digest, public_key_hex).await
+                } else {
+                    key_type
+                        .ecdsa_algorithm()
+                        .ok_or_else(|| SignError("ECDSA key required".into()))?
+                        .sign_digest(private, digest)
+                        .map_err(|e| SignError(e.to_string()))
+                }
+            }
             Self::Message(message) => citadel_signer::ed25519::sign_message(private, message)
                 .map_err(|e| SignError(e.to_string())),
         }
@@ -154,7 +172,12 @@ impl Keystore {
         self.check_execution_freshness(Some(authz))
             .await
             .map_err(SignError)?;
-        let signature = input.sign(meta.key_type, &private)?;
+        let signature = input
+            .sign(meta.key_type, &private, &key.public_key_hex)
+            .await?;
+        self.check_execution_freshness(Some(authz))
+            .await
+            .map_err(SignError)?;
         meta.usage_count = meta
             .usage_count
             .checked_add(1)
@@ -210,6 +233,8 @@ mod tests {
             (KeyType::EcdsaP256, 32, 48),
             (KeyType::EcdsaP384, 48, 32),
             (KeyType::EcdsaSecp256k1, 32, 48),
+            (KeyType::RsaPss3072Sha256, 32, 48),
+            (KeyType::RsaPkcs13072Sha256, 32, 48),
         ] {
             let id = ks
                 .generate("invoice", kind, None, parent.clone())
@@ -234,7 +259,14 @@ mod tests {
                     .await
                     .expect_err("both controls must fail");
                 if wrong_digest {
-                    assert_eq!(error.0, "incorrect ECDSA digest length");
+                    assert_eq!(
+                        error.0,
+                        if kind.rsa_sign_algorithm().is_some() {
+                            "incorrect RSA digest length"
+                        } else {
+                            "incorrect ECDSA digest length"
+                        }
+                    );
                 } else {
                     assert!(
                         error.0.contains("decode CitadelWrapped"),

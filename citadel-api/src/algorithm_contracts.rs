@@ -11,6 +11,12 @@ pub(super) async fn algorithms() -> Json<serde_json::Value> {
             {"id":"rsa-decrypt-oaep-3072-sha256","purposes":["asymmetric-decrypt"],"format":"RFC-8017-OAEP",
              "operations":["asymmetric-decrypt","public-key"],"modulus_bits":3072,"oaep_digest":"SHA256","mgf1_digest":"SHA256",
              "label":"empty","ciphertext_bytes":384,"max_plaintext_bytes":318,"public_key_formats":["SubjectPublicKeyInfo-DER","SubjectPublicKeyInfo-PEM"],"generation":true},
+            {"id":"rsa-sign-pss-3072-sha256","purposes":["asymmetric-sign"],"format":"RFC-8017-PSS",
+             "operations":["sign-digest","public-key"],"modulus_bits":3072,"digest_bytes":32,"mgf1_digest":"SHA256","salt_bytes":32,"signature_bytes":384,
+             "public_key_formats":["SubjectPublicKeyInfo-DER","SubjectPublicKeyInfo-PEM"],"generation":true},
+            {"id":"rsa-sign-pkcs1-3072-sha256","purposes":["asymmetric-sign"],"format":"RFC-8017-PKCS1-v1_5",
+             "operations":["sign-digest","public-key"],"modulus_bits":3072,"digest_bytes":32,"signature_bytes":384,
+             "public_key_formats":["SubjectPublicKeyInfo-DER","SubjectPublicKeyInfo-PEM"],"generation":true},
             {"id":"ec-sign-ed25519","purposes":["asymmetric-sign"],"format":"RFC-8032-raw",
              "operations":["sign-message","public-key"],"message_semantics":"pure Ed25519 of exact message bytes, no prehash",
              "max_message_bytes":65536,"signature_bytes":64,"public_key_bytes":32,
@@ -114,7 +120,9 @@ pub(super) async fn public_key(
     };
     let classical = meta.key_type.ecdsa_algorithm();
     let ed25519 = meta.key_type == citadel_keystore::KeyType::Ed25519;
-    let rsa = meta.key_type == citadel_keystore::KeyType::RsaOaep3072Sha256;
+    let rsa_decrypt = meta.key_type == citadel_keystore::KeyType::RsaOaep3072Sha256;
+    let rsa_sign = meta.key_type.rsa_sign_algorithm();
+    let rsa = rsa_decrypt || rsa_sign.is_some();
     if (meta.key_type != citadel_keystore::KeyType::Signing
         && classical.is_none()
         && !ed25519
@@ -155,7 +163,7 @@ pub(super) async fn public_key(
         _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     let mut response = serde_json::json!({
-        "key_id":key_id, "version":version, "purpose":if rsa { "asymmetric-decrypt" } else { "asymmetric-sign" }, "algorithm":if rsa { "rsa-decrypt-oaep-3072-sha256" } else if ed25519 { "ec-sign-ed25519" } else { classical.map_or("ml-dsa-65", |alg| alg.id()) }
+        "key_id":key_id, "version":version, "purpose":if rsa_decrypt { "asymmetric-decrypt" } else { "asymmetric-sign" }, "algorithm":if rsa_decrypt { "rsa-decrypt-oaep-3072-sha256" } else if let Some(algorithm) = rsa_sign { algorithm.id() } else if ed25519 { "ec-sign-ed25519" } else { classical.map_or("ml-dsa-65", |alg| alg.id()) }
     });
     let requested = query.format.unwrap_or(if classical.is_some() || rsa {
         Format::SpkiDer

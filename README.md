@@ -34,6 +34,8 @@ Native Ed25519 keys sign original message bytes through a bounded, domain-scoped
 operation. Applications can export historical raw or SPKI public keys for
 independent signature verification. [Ed25519 signing](docs/ED25519_SIGNING.md)
 
+Software RSA-3072 keys support PSS/SHA-256 and PKCS#1 v1.5/SHA-256 signatures of explicit digests. [RSA signing](docs/RSA_SIGNING.md)
+
 Native software RSA3072/OAEP-SHA256 accepts independently encrypted short messages through a separate domain-scoped asymmetric-decrypt purpose. [RSA-OAEP](docs/RSA_OAEP.md)
 
 Software ECDSA keys support P-256/SHA-256, P-384/SHA-384, and secp256k1/SHA-256

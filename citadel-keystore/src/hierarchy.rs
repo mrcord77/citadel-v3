@@ -110,6 +110,8 @@ impl From<KeyType> for KeyRole {
             | KeyType::EcdsaP256
             | KeyType::EcdsaP384
             | KeyType::EcdsaSecp256k1
+            | KeyType::RsaPss3072Sha256
+            | KeyType::RsaPkcs13072Sha256
             | KeyType::Ed25519 => KeyRole::SigningKey,
             KeyType::Mac => KeyRole::MacKey,
             KeyType::Symmetric | KeyType::RawAes128Gcm | KeyType::RawAes256Gcm => {

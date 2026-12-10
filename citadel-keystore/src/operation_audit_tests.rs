@@ -7,6 +7,8 @@ async fn required_audit_append_covers_native_envelopes_and_signatures() {
         KeyType::EcdsaP256,
         KeyType::EcdsaP384,
         KeyType::EcdsaSecp256k1,
+        KeyType::RsaPss3072Sha256,
+        KeyType::RsaPkcs13072Sha256,
     ] {
         required_audit_for_ecdsa_curve(kind).await;
     }
