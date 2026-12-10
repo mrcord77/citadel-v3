@@ -50,6 +50,13 @@ pub enum AuditAction {
         reason: String,
     },
     KeyDestroyed,
+    VersionDestructionChanged {
+        version: u32,
+        operation_id: String,
+        status: crate::types::VersionDestructionStatus,
+        actor_key_id: String,
+        primary_revision: u64,
+    },
     EncryptionPerformed {
         key_version: u32,
     },

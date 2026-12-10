@@ -99,7 +99,7 @@ pub use threat::{
 };
 pub use types::{
     KeyId, KeyMetadata, KeyState, KeyType, KeyVersion, PolicyId, ScheduledRotation,
-    ScheduledRotationStatus, SecretKeyMaterial,
+    ScheduledRotationStatus, SecretKeyMaterial, VersionDestruction, VersionDestructionStatus,
 };
 
 // ---------------------------------------------------------------------------

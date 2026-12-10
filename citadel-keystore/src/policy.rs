@@ -351,6 +351,7 @@ mod tests {
             current_version: 1,
             primary_revision: 0,
             rotation_schedule: None,
+            destruction_schedules: Default::default(),
             usage_count: 95,
             tags: Default::default(),
         };

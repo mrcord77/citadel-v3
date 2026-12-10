@@ -32,6 +32,7 @@ use domain_authorization::{authorize_domain_access, require_global_admin, Operat
 mod key_versions;
 mod algorithm_contracts;
 mod rotation_schedule;
+mod version_destruction;
 mod credential_admission;
 mod request_limits;
 mod rate_limiter;
@@ -4095,6 +4096,7 @@ pub async fn build_app() -> Router {
         .route("/api/v2/kms/keys/:id/rotation-schedule", get(rotation_schedule::get).post(rotation_schedule::create))
         .route("/api/v2/kms/keys/:id/versions/:version", get(key_versions::get))
         .route("/api/v2/kms/keys/:id/versions/:version/state", post(key_versions::set_version_state))
+        .route("/api/v2/kms/keys/:id/versions/:version/destruction", get(version_destruction::get).post(version_destruction::change))
         .route("/api/keys/:id/activate", post(activate_key))
         .route("/api/keys/:id/rotate", post(rotate_key))
         .route("/api/keys/:id/revoke", post(revoke_key))

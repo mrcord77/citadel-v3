@@ -19,6 +19,8 @@ pub struct Revocations {
 pub struct History {
     deployment: String,
     terminal: BTreeMap<String, KeyState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    destroyed_versions: BTreeMap<String, BTreeSet<u32>>,
     #[serde(skip)]
     requests: BTreeSet<String>,
 }
@@ -47,12 +49,30 @@ impl History {
 
     // A retained request is authoritative even if a crash left active metadata on disk.
     pub(crate) fn apply_requests(&self, key: &mut KeyMetadata) {
+        if let Some(versions) = self.destroyed_versions.get(key.id.as_str()) {
+            for version in &mut key.versions {
+                if versions.contains(&version.version) {
+                    version.secret_key_material.zeroize_and_destroy();
+                    version.public_key_hex = "DESTROYED".into();
+                    version.wrap_nonce_hex = None;
+                    version.disabled = true;
+                    if let Some(job) = key.destruction_schedules.get_mut(&version.version) {
+                        job.status = crate::types::VersionDestructionStatus::Destroyed;
+                    }
+                }
+            }
+        }
         if self.requests.contains(key.id.as_str()) && key.state != KeyState::Destroyed {
             key.state = KeyState::Revoked;
         }
     }
 
     pub fn blocks(&self, key: &KeyMetadata) -> bool {
+        if self.destroyed_versions.get(key.id.as_str()).is_some_and(|versions| {
+            versions.iter().any(|number| key.get_version(*number).is_none_or(|version| !version.is_destroyed()))
+        }) {
+            return true;
+        }
         if self.requests.contains(key.id.as_str())
             && !matches!(key.state, KeyState::Revoked | KeyState::Destroyed)
         {
@@ -96,6 +116,8 @@ struct Checkpoint {
     next_digest: Option<String>,
     #[serde(default)]
     revoked_credentials: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    destroyed_versions: BTreeMap<String, BTreeSet<u32>>,
 }
 
 fn canonical_hex(value: &str, len: usize) -> bool {
@@ -177,6 +199,7 @@ impl Revocations {
                 requested: BTreeSet::new(),
                 next_digest: None,
                 revoked_credentials: BTreeSet::new(),
+                destroyed_versions: BTreeMap::new(),
             });
         }
         let cp: Checkpoint = serde_json::from_str(&raw)?;
@@ -187,6 +210,7 @@ impl Revocations {
                 .as_ref()
                 .is_some_and(|v| !canonical_hex(v, 64))
             || cp.requested.iter().any(|v| !canonical_hex(v, 32))
+            || cp.destroyed_versions.iter().any(|(id, versions)| !canonical_hex(id, 32) || versions.contains(&0))
             || cp
                 .revoked_credentials
                 .iter()
@@ -221,6 +245,12 @@ impl Revocations {
             .any(|state| !matches!(state, KeyState::Revoked | KeyState::Destroyed))
         {
             return Err(invalid("invalid terminal key state in revocation journal"));
+        }
+        if history.destroyed_versions.iter().any(|(id, versions)| !canonical_hex(id, 32) || versions.contains(&0)) {
+            return Err(invalid("invalid destroyed version history"));
+        }
+        for (id, versions) in &cp.destroyed_versions {
+            history.destroyed_versions.entry(id.clone()).or_default().extend(versions);
         }
         if !cp.deployment.is_empty() && cp.deployment != history.deployment {
             return Err(invalid("revocation authority deployment mismatch"));
@@ -371,6 +401,10 @@ impl Revocations {
         let history = History {
             deployment: hex::encode(id),
             terminal,
+            destroyed_versions: keys.iter().filter_map(|key| {
+                let versions: BTreeSet<_> = key.versions.iter().filter(|version| version.is_destroyed()).map(|version| version.version).collect();
+                (!versions.is_empty()).then(|| (key.id.to_string(), versions))
+            }).collect(),
             requests: BTreeSet::new(),
         };
         let bytes = serde_json::to_vec(&history)?;
@@ -379,6 +413,7 @@ impl Revocations {
             &Checkpoint {
                 digest: hex::encode(Sha256::digest(&bytes)),
                 deployment: history.deployment,
+                destroyed_versions: history.destroyed_versions.clone(),
                 requested: BTreeSet::new(),
                 next_digest: None,
                 revoked_credentials: BTreeSet::new(),
@@ -389,16 +424,35 @@ impl Revocations {
 
     pub(crate) fn before_put(&self, key: &KeyMetadata) -> io::Result<()> {
         let terminal = matches!(key.state, KeyState::Revoked | KeyState::Destroyed);
-        let _guard = self.lock(terminal)?;
+        let destroyed: BTreeSet<_> = key.versions.iter().filter(|version| version.is_destroyed()).map(|version| version.version).collect();
+        let _guard = self.lock(terminal || !destroyed.is_empty())?;
         let mut cp = self.checkpoint()?;
         let mut history = self.checked(&cp)?;
         if history.blocks(key) {
             return Err(invalid("key state conflicts with revocation history"));
         }
+        let mut changed = false;
+        if !destroyed.is_empty() {
+            if !canonical_hex(key.id.as_str(), 32) || destroyed.contains(&0) {
+                return Err(invalid("invalid destroyed version identity"));
+            }
+            let retained = cp.destroyed_versions.entry(key.id.to_string()).or_default();
+            if !destroyed.is_subset(retained) {
+                retained.extend(&destroyed);
+                // Independent denial becomes durable before mutable key metadata.
+                // A journal or metadata outage after this point remains denied.
+                self.write_checkpoint(&cp, false)?;
+                history.destroyed_versions.entry(key.id.to_string()).or_default().extend(destroyed);
+                changed = true;
+            }
+        }
         if terminal && history.terminal.get(key.id.as_str()) != Some(&key.state) {
             history
                 .terminal
                 .insert(key.id.as_str().to_owned(), key.state);
+            changed = true;
+        }
+        if changed {
             self.commit(&history, &mut cp)?;
         }
         Ok(())
@@ -512,5 +566,40 @@ pub(crate) mod credential_tests {
             .revoked_credentials(&deployment)
             .unwrap()
             .contains("ck_bootstrap"));
+    }
+}
+#[cfg(test)]
+mod version_destruction_authority_tests {
+    use super::*;
+
+    #[test]
+    fn empty_version_denials_preserve_legacy_authority_fields() {
+        let (_directory, authority, _) = super::credential_tests::authority();
+        for path in [authority.journal_dir.join("revocations.json"), authority.checkpoint_dir.join("checkpoint.sha256")] {
+            let value: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert!(value.get("destroyed_versions").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn checkpoint_denial_precedes_journal_and_mutable_metadata_publication() {
+        use crate::{FileBackend, InMemoryAuditSink, KeyType, Keystore, StorageBackend};
+        use std::sync::Arc;
+        let (_directory, authority, _) = super::credential_tests::authority();
+        let data = tempfile::tempdir().unwrap();
+        let storage = Arc::new(FileBackend::with_test_authority(&data.path().join("keys"), authority.clone()));
+        let ks = Keystore::with_master_key(storage.clone(), Arc::new(InMemoryAuditSink::new()), [0x42; 32]);
+        let id = ks.generate("root", KeyType::Root, None, None).await.unwrap();
+        let original = ks.get(&id).await.unwrap();
+        let journal_before = fs::read(authority.journal_dir.join("revocations.json")).unwrap();
+        let mut checkpoint = authority.checkpoint().unwrap();
+        checkpoint.destroyed_versions.insert(id.to_string(), BTreeSet::from([1]));
+        // This is the exact independently durable first publication performed
+        // by before_put. Simulate interruption before its journal/key writes.
+        authority.write_checkpoint(&checkpoint, false).unwrap();
+        assert_eq!(fs::read(authority.journal_dir.join("revocations.json")).unwrap(), journal_before);
+        assert!(ks.get(&id).await.unwrap().versions[0].is_destroyed());
+        assert!(storage.put(&original).is_err());
+        assert!(ks.get(&id).await.unwrap().versions[0].is_destroyed());
     }
 }

@@ -32,6 +32,34 @@ components:
       scheme: bearer
 
   schemas:
+    VersionDestruction:
+      type: object
+      additionalProperties: false
+      required: [operation_id, requester_key_id, approver_key_id, retention_clearance_id, requested_at, destroy_at, expected_revision, scheduled_revision, status, result_revision]
+      properties:
+        operation_id: { type: string, minLength: 1, maxLength: 128 }
+        requester_key_id: { type: string, minLength: 1, maxLength: 128 }
+        approver_key_id: { type: [string, 'null'], minLength: 1, maxLength: 128 }
+        retention_clearance_id: { type: string, minLength: 1, maxLength: 128 }
+        requested_at: { type: string, format: date-time }
+        destroy_at: { type: string, format: date-time }
+        expected_revision: { type: integer, minimum: 0 }
+        scheduled_revision: { type: integer, minimum: 1 }
+        status: { type: string, enum: [awaiting_approval, approved, restored, destroyed] }
+        result_revision: { type: [integer, 'null'], minimum: 0 }
+
+    VersionDestructionResponse:
+      type: object
+      additionalProperties: false
+      required: [key_id, version, destruction]
+      properties:
+        key_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        version: { type: integer, minimum: 1, maximum: 4294967295 }
+        destruction:
+          oneOf:
+            - { $ref: '#/components/schemas/VersionDestruction' }
+            - { type: 'null' }
+
     ScheduledRotation:
       type: object
       additionalProperties: false
@@ -813,6 +841,85 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+
+  /api/v2/kms/keys/{id}/versions/{version}/destruction:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+      - { name: version, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 4294967295 } }
+    get:
+      summary: Read the latest native version destruction request (read scope, opt-in Linux)
+      description: Requires CITADEL_ENABLE_VERSION_DESTRUCTION=1. Returns destruction null before registration. Current credential and domain authorization apply.
+      responses:
+        '200':
+          description: Latest destruction request or null.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VersionDestructionResponse' }
+        '401': { description: Authentication required }
+        '403': { description: Read or domain permission denied }
+        '404': { description: Key or feature unavailable }
+        '409': { description: Version unavailable }
+        '429': { description: Rate budget exceeded }
+        '503': { description: Storage or authority unavailable }
+        '504': { $ref: '#/components/responses/RequestDeadline504' }
+    post:
+      summary: Schedule, separately approve, restore or explicitly execute native version destruction
+      description: >
+        Opt-in single-writer Linux operation requiring manage scope, independent
+        revocation/checkpoint authority and supported native leaf material. Schedule
+        disables the target and reserves a revision with at least 24 hours for review.
+        Approval requires a different current credential and exact retention clearance.
+        Restore before deadline leaves material disabled. Explicit execution after
+        deadline reauthorizes both original identities and confirms retention clearance
+        again, checks live native dependencies, retains permanent version denial and
+        publishes the destroyed marker. Operator clearance covers known retained copies.
+        The service cannot discover unreported external ciphertext or archives.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [action, operation_id, expected_revision, destroy_at, retention_clearance_id]
+                  properties:
+                    action: { const: schedule }
+                    operation_id: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
+                    expected_revision: { type: integer, minimum: 0 }
+                    destroy_at: { type: string, format: date-time }
+                    retention_clearance_id: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
+                - type: object
+                  additionalProperties: false
+                  required: [action, operation_id, scheduled_revision, retention_clearance_id, retained_dependencies_cleared]
+                  properties:
+                    action: { type: string, enum: [approve, execute] }
+                    operation_id: { type: string, minLength: 1, maxLength: 128 }
+                    scheduled_revision: { type: integer, minimum: 1 }
+                    retention_clearance_id: { type: string, minLength: 1, maxLength: 128 }
+                    retained_dependencies_cleared: { const: true }
+                - type: object
+                  additionalProperties: false
+                  required: [action, operation_id, scheduled_revision]
+                  properties:
+                    action: { const: restore }
+                    operation_id: { type: string, minLength: 1, maxLength: 128 }
+                    scheduled_revision: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Durable lifecycle result or exact retained retry result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VersionDestructionResponse' }
+        '400': { description: Invalid request JSON }
+        '401': { description: Authentication required }
+        '403': { description: Current manager, original requester, approver, domain or policy denied }
+        '404': { description: Key or feature unavailable }
+        '409': { description: Revision, identity, retention, deadline, approval, lifecycle, provider or live dependency gate failed }
+        '413': { $ref: '#/components/responses/RequestBody413' }
+        '429': { description: Rate budget exceeded }
+        '503': { description: Storage, audit or authority unavailable }
+        '504': { $ref: '#/components/responses/RequestDeadline504' }
 
   /api/v2/kms/keys/{id}/rotation-schedule:
     parameters:

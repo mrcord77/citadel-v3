@@ -1515,6 +1515,7 @@ impl Keystore {
             current_version: 1,
             primary_revision: 0,
             rotation_schedule: None,
+            destruction_schedules: Default::default(),
             usage_count: 0,
             tags: HashMap::new(),
         };
@@ -1665,6 +1666,11 @@ impl Keystore {
             || !ids.contains(&meta.current_version)
         {
             return Err(KeystoreError::StorageError("invalid version history".into()));
+        }
+        if !disabled && meta.destruction_schedules.get(&version).is_some_and(|job| {
+            matches!(job.status, VersionDestructionStatus::AwaitingApproval | VersionDestructionStatus::Approved)
+        }) {
+            return Err(KeystoreError::PolicyViolation("version has pending destruction".into()));
         }
         let selected = meta.versions.iter_mut().find(|v| v.version == version)
             .ok_or_else(|| KeystoreError::PolicyViolation("version unavailable".into()))?;
@@ -2257,6 +2263,11 @@ impl Keystore {
     pub async fn destroy(&self, id: &KeyId) -> Result<(), LifecycleError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(LifecycleError)?;
+        if meta.destruction_schedules.values().any(|job| {
+            matches!(job.status, VersionDestructionStatus::AwaitingApproval | VersionDestructionStatus::Approved)
+        }) {
+            return Err(LifecycleError(KeystoreError::PolicyViolation("version destruction is pending".into())));
+        }
 
         if !meta.state.can_transition_to(KeyState::Destroyed) {
             return Err(LifecycleError(KeystoreError::InvalidTransition {
@@ -3303,6 +3314,7 @@ impl Keystore {
             current_version: 1,
             primary_revision: 0,
             rotation_schedule: None,
+            destruction_schedules: Default::default(),
             usage_count: 0,
             tags: HashMap::new(),
         };
@@ -3603,3 +3615,6 @@ mod native_inventory_tests;
 
 #[path = "scheduled_rotation.rs"]
 mod scheduled_rotation;
+
+#[path = "version_destruction.rs"]
+mod version_destruction;
