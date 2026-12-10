@@ -299,7 +299,28 @@ def exercise(api, cli, root, native_package=False):
         check("Native package restores exact original catalog bytes", (healthy_restore / "resource-collections.json").read_bytes() == catalog_copy)
     else:
         (healthy_restore / "resource-collections.json").write_bytes(catalog_copy)
-    with server(api, healthy_restore, env) as port:
+    recovery_env = env.copy()
+    if native_package and os.environ.get("CITADEL_TEST_RETAINED_AUDIT") == "1":
+        # The data archive and observation have different owners and lifetimes.
+        original_log = (data / "citadel-audit.jsonl").read_bytes()
+        lines = original_log.splitlines(keepends=True)
+        assert len(lines) > 1
+        prefix = json.loads(offline(data, "--output", "json", "audit", "verify-chain").stdout)
+        audit_anchor = root / "independent-audit-observation.json"
+        audit_anchor.write_text(json.dumps(prefix))
+        recovery_env["CITADEL_AUDIT_CHECKPOINT_PATH"] = str(audit_anchor)
+        recovered_log = healthy_restore / "citadel-audit.jsonl"
+        for label in ["missing", "older"]:
+            if label == "older":
+                recovered_log.write_bytes(b"".join(lines[:-1]))
+            failed = subprocess.run([api], env=dict(recovery_env, CITADEL_DATA_DIR=str(healthy_restore),
+                                    CITADEL_PORT="0"), capture_output=True, timeout=10)
+            check(f"Native package with {label} audit history refuses startup",
+                  failed.returncode == 1 and b"Audit chain recovery failed" in failed.stderr)
+        recovered_log.write_bytes(original_log)
+        check("Restored audit history matches independently retained observation",
+              hashlib.sha256(lines[-1].rstrip(b"\n")).hexdigest() == prefix["sha256"])
+    with server(api, healthy_restore, recovery_env) as port:
         check("Fresh native and catalog restore preserves the handle key identity", call("POST", path, {}, worker)["key_id"] == kid)
         check("Fresh handle restore recovers the exact original invoice", call("POST", path + "/decrypt", {"blob": blob, "aad_hex": aad.hex()}, worker) == {"plaintext_hex": plaintext.hex()})
     with server(api, data, env) as port:

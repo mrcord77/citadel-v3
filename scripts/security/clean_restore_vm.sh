@@ -188,6 +188,8 @@ if phase == 'prepare':
         with tempfile.TemporaryDirectory() as temp:
             record = exercise(Path('/bin/citadel-api'), Path('/bin/citadel'), Path(temp))
         print('AUDIT_CHECKPOINT_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/native-package-test').exists() and Path('/audit_checkpoint_recovery.py').exists():
+        os.environ['CITADEL_TEST_RETAINED_AUDIT'] = '1'
     if Path('/key_handle_provisioning.py').exists():
         command = ['python3', '/key_handle_provisioning.py', '/bin/citadel-api', '/bin/citadel', '/tmp/key-handles.json']
         if Path('/native-package-test').exists():
