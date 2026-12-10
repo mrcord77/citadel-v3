@@ -584,7 +584,7 @@ fi
 
 if [[ -n ${CITADEL_VM_JAVA_RUNTIME:-} ]]; then
     debugfs -R 'cat /java-client.json' "$results/source.raw" > "$results/java-client.json"
-    expected=$(awk '/^JAVA_CLIENT_SHA256 /{print $2}' "$results/prepare.serial.log")
+    expected=$(awk '/^JAVA_CLIENT_SHA256 /{print $2}' "$results/prepare.serial.log" | tr -d '\r')
     [[ $(sha256sum "$results/java-client.json" | cut -d' ' -f1) == "$expected" ]]
 fi
 if [[ ${CITADEL_VM_DESTRUCTION_CLOCK:-0} == 1 ]]; then
