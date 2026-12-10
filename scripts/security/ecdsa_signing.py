@@ -126,6 +126,8 @@ def exercise(api, cli, root, export=None):
                 pub = call("GET", base + "/versions/1/public-key?format=spki-pem", credential=reader)
                 canaries.append(dict(key_id=kid, public=pub, digest_name=name,
                                      digest_hex=hashlib.new(name, message).hexdigest()))
+    for alias in ("EcdsaSecp256k1", "ec-sign-secp256k1-sha256"):
+        offline(data, "key", "generate", "--name", "cli-secp", "--key-type", alias, "--parent", kek, "--activate")
     archive = root / "backup.ctdlbak"
     offline(data, "backup", "create", str(archive))
     offline(data, "backup", "verify", str(archive))
@@ -153,7 +155,7 @@ def exercise(api, cli, root, export=None):
         (export / "cases.json").write_text(json.dumps(dict(canaries=canaries,
              revoked=[dict(key_id=kid, digest=digest) for kid, _, digest, _ in cases],
              message_hex=message.hex())))
-    return dict(result="PASS", http=checks, public_samples=samples, signature_samples=signature_samples, archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(), openssl=subprocess.check_output(["openssl","version"],text=True).strip(),
+    return dict(result="PASS", http=checks, public_samples=samples, signature_samples=signature_samples, cli_generated_profiles=["EcdsaSecp256k1","ec-sign-secp256k1-sha256"], archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(), openssl=subprocess.check_output(["openssl","version"],text=True).strip(),
                 api_sha256=hashlib.sha256(Path(api).read_bytes()).hexdigest())
 
 

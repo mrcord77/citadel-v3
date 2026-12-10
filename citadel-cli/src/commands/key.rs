@@ -54,7 +54,7 @@ pub enum KeyAction {
         #[arg(long)]
         name: String,
 
-        /// Key type: root, domain, kek, dek, hybrid-id, signing, mac, symmetric.
+        /// Key purpose or algorithm ID, for example dek, EcdsaSecp256k1, raw-aes256-gcm.
         #[arg(long, default_value = "dek")]
         key_type: String,
 
