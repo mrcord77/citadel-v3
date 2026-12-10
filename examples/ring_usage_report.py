@@ -17,7 +17,7 @@ def ring_path(tenant, project, location, ring):
     return f"/api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys"
 
 
-def report(get, path, max_age_days, *, page_size=50, now=None):
+def report(get, path, max_age_days, *, page_size=50, now=None, include_rotation_schedules=False):
     if max_age_days < 0 or not 1 <= page_size <= 100:
         raise ValueError("invalid age or page size")
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -53,6 +53,23 @@ def report(get, path, max_age_days, *, page_size=50, now=None):
             rows.append(dict(key_id=kid, primary_version=version, state=key["state"], usage_count=key["usage_count"],
                              age_days=age, purpose=current["inventory"]["purpose"],
                              algorithm=current["inventory"]["algorithm"], alerts=flags))
+            if include_rotation_schedules:
+                record = get(f"/api/v2/kms/keys/{kid}/rotation-schedule")
+                if record["key_id"] != kid:
+                    raise ValueError("rotation schedule belongs to a different key")
+                schedule = record["schedule"]
+                if schedule is None:
+                    rows[-1]["rotation_schedule"] = None
+                else:
+                    status = schedule["status"]
+                    if status not in {"pending", "completed", "blocked", "cancelled"}:
+                        raise ValueError("unknown rotation schedule status")
+                    deadline = dt.datetime.fromisoformat(schedule["rotate_at"].replace("Z", "+00:00"))
+                    rows[-1]["rotation_schedule"] = {"status": status, "rotate_at": deadline.isoformat()}
+                    if status == "blocked":
+                        flags.append("rotation-blocked")
+                    elif status == "pending" and deadline <= now:
+                        flags.append("rotation-due")
         token = page["next_page_token"]
         if token is None:
             return dict(ring=path, observed_at=now.isoformat(), rotation_age_threshold_days=max_age_days, keys=rows)
@@ -66,6 +83,8 @@ if __name__ == "__main__":
     for field in ("tenant","project","location","ring"):
         parser.add_argument(field)
     parser.add_argument("--max-age-days", required=True, type=int)
+    parser.add_argument("--include-rotation-schedules", action="store_true",
+                        help="read the scheduled-rotation endpoint for each key and flag due or blocked jobs")
     args = parser.parse_args()
     origin = os.environ["CITADEL_API_URL"].rstrip("/")
     url = urlsplit(origin)
@@ -76,4 +95,5 @@ if __name__ == "__main__":
         req = Request(origin + path, headers={"Authorization":"Bearer " + os.environ["CITADEL_API_KEY"]})
         with client.open(req,timeout=30) as response:
             return json.load(response)
-    print(json.dumps(report(read, ring_path(args.tenant,args.project,args.location,args.ring), args.max_age_days),indent=2))
+    print(json.dumps(report(read, ring_path(args.tenant,args.project,args.location,args.ring), args.max_age_days,
+                            include_rotation_schedules=args.include_rotation_schedules),indent=2))

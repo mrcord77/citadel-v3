@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import copy
+import datetime as dt
 import fcntl
 import hashlib
 import hmac
@@ -12,6 +13,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 
 from replica_revocation import server
 from resource_collections import request
@@ -22,7 +24,7 @@ from ring_usage_report import report
 def exercise(binary, root):
     master, admin = secrets.token_bytes(32), secrets.token_hex(24)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
-    env.update(CITADEL_ENV="production", CITADEL_REPLAY_STORE="file", CITADEL_MASTER_KEY=master.hex(),
+    env.update(CITADEL_ENV="production", CITADEL_ENABLE_SCHEDULED_ROTATION="1", CITADEL_REPLAY_STORE="file", CITADEL_MASTER_KEY=master.hex(),
                CITADEL_API_KEY_HASH=hmac.new(master, admin.encode(), hashlib.sha256).hexdigest(),
                CITADEL_RATE_LIMIT_BURST="10000")
     checks = 0
@@ -193,6 +195,43 @@ def exercise(binary, root):
         status, denied = request(port, "GET", foreign_ring + "?page_size=1", reader["api_key"])
         assert status == 403 and "resources" not in denied
         print("PASS scoped inventory, threshold crossing, disabled primary alert and foreign ring denial", flush=True)
+        observation = dt.datetime.now(dt.timezone.utc)
+        deadline = observation + dt.timedelta(hours=1)
+        revision = call(port, "GET", kms + "/primary", credential)["primary_revision"]
+        job = call(port, "POST", kms + "/rotation-schedule", credential, {
+            "operation_id": "ring-monitor", "expected_revision": revision, "rotate_at": deadline.isoformat(),
+        })["schedule"]
+        def scheduled_summary(at):
+            rows = report(inventory_read, first, 90, now=at, include_rotation_schedules=True)["keys"]
+            return next(row for row in rows if row["key_id"] == native[0])
+        before = scheduled_summary(observation)
+        assert before["rotation_schedule"]["status"] == "pending" and "rotation-due" not in before["alerts"]
+        assert "rotation-due" in scheduled_summary(deadline)["alerts"]
+        call(port, "POST", kms + "/rotation-schedule/cancel", credential, {
+            "operation_id": "ring-monitor", "scheduled_revision": job["scheduled_revision"],
+        })
+        cancelled = scheduled_summary(deadline)
+        assert cancelled["rotation_schedule"]["status"] == "cancelled" and "rotation-due" not in cancelled["alerts"]
+        short_lived_issuer = call(port, "POST", "/api/auth/keys", admin, {
+            "name": "scheduled-maintenance", "allowed_domains": [domains[0]], "scopes": ["manage"],
+        }, 201)
+        real_deadline = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=3)
+        revision = call(port, "GET", kms + "/primary", credential)["primary_revision"]
+        call(port, "POST", kms + "/rotation-schedule", short_lived_issuer["api_key"], {
+            "operation_id": "issuer-withdrawn", "expected_revision": revision, "rotate_at": real_deadline.isoformat(),
+        })
+        call(port, "DELETE", "/api/auth/keys/" + short_lived_issuer["key_id"], admin)
+        timeout = time.monotonic() + 15
+        while time.monotonic() < timeout:
+            current = scheduled_summary(dt.datetime.now(dt.timezone.utc))
+            if current["rotation_schedule"]["status"] == "blocked":
+                break
+            time.sleep(.25)
+        assert "rotation-blocked" in current["alerts"] and "rotation-due" not in current["alerts"]
+        assert current["primary_version"] == new_blob["key_version"]
+        print("PASS withdrawn scheduler credential triggers a real blocked-rotation alert; original primary preserved", flush=True)
+        assert "rotation_schedule" not in entries[native[0]]
+        print("PASS optional rotation reporting: real pending and cancelled jobs, injected observation at deadline", flush=True)
         print("PASS stale rotation denied; disabled version stayed unavailable across restart; re-enabled invoice recovered exactly", flush=True)
         call(port, "POST", second, credential, {"id": native[0]}, 409)
         call(port, "DELETE", "/api/auth/keys/" + callers[0]["key_id"], admin)

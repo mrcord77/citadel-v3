@@ -62,6 +62,8 @@ algorithm, purpose, inactive or disabled state and any age threshold alert.
 An age alert reflects the operator's specified threshold. It does not schedule
 rotation. The command pages through known ring bindings and makes one authorized
 version lookup per key. An inaccessible page or changed primary aborts the report.
+Add `--include-rotation-schedules` on a deployment with scheduled rotation enabled to include each current schedule status and due date. A pending job at or beyond its due time raises `rotation-due`. A blocked job raises `rotation-blocked`. Completed and cancelled jobs retain their statuses. A failed schedule lookup aborts the report, so missing access cannot appear as a healthy key.
+
 Unbound keys and offline archives require separate inventory. Observations
 span multiple requests and do not form a transactional snapshot.
 
