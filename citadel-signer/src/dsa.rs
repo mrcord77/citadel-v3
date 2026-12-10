@@ -28,6 +28,21 @@ use ml_dsa::{KeyGen, MlDsa65, Signature as MlDsaSignature};
 use rand_core::RngCore;
 use zeroize::Zeroizing;
 
+fn decode_public_key(bytes: &[u8]) -> Result<ml_dsa::VerifyingKey<MlDsa65>, VerifyError> {
+    let encoded = ml_dsa::EncodedVerifyingKey::<MlDsa65>::try_from(bytes)
+        .map_err(|_| VerifyError("verifying key decode failed".into()))?;
+    Ok(ml_dsa::VerifyingKey::<MlDsa65>::decode(&encoded))
+}
+
+/// Encode a raw FIPS 204 ML-DSA-65 public key as RFC 9881 SubjectPublicKeyInfo.
+pub fn public_key_spki_der(bytes: &[u8]) -> Result<Vec<u8>, VerifyError> {
+    use ml_dsa::pkcs8::EncodePublicKey;
+    decode_public_key(bytes)?
+        .to_public_key_der()
+        .map(|document| document.as_bytes().to_vec())
+        .map_err(|_| VerifyError("public key DER encoding failed".into()))
+}
+
 /// Generate an ML-DSA-65 keypair from a fresh random seed.
 ///
 /// Returns `(verifying_key_bytes, seed_bytes)`:
@@ -135,9 +150,7 @@ pub fn verify_message(
     }
 
     // Decode verifying key
-    let vk_encoded = ml_dsa::EncodedVerifyingKey::<MlDsa65>::try_from(verifying_key)
-        .map_err(|_| VerifyError("verifying key decode failed".into()))?;
-    let vk = ml_dsa::VerifyingKey::<MlDsa65>::decode(&vk_encoded);
+    let vk = decode_public_key(verifying_key)?;
 
     // Decode signature
     let sig_encoded = ml_dsa::EncodedSignature::<MlDsa65>::try_from(signature)

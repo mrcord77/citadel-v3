@@ -21,6 +21,7 @@ def exercise(api, verifier, root, circl=None):
     checks = []
     evidence = {}
     catalog = None
+    openssl_mldsa = b"ML-DSA-65" in subprocess.check_output(["openssl", "list", "-signature-algorithms"])
 
     def call(method, path, token=admin, data=None, status=200):
         code, body = request(port, method, path, token, data)
@@ -44,6 +45,21 @@ def exercise(api, verifier, root, circl=None):
     def verify(public, payload, signed, valid=True):
         fixture = {"public_key_hex": public["public_key_hex"], "payload_hex": payload.hex(),
                    "signature_hex": signed["signature_hex"], "expected_valid": valid}
+        exported = call("GET", f"{base}/{public['version']}/public-key?format=spki-der", reader)
+        der = bytes.fromhex(exported["public_key_hex"])
+        assert exported["format"] == "SubjectPublicKeyInfo-DER" and len(der) == exported["public_key_bytes"] == 1974
+        assert exported["sha256"] == hashlib.sha256(der).hexdigest() and exported["encoding"] == "hex"
+        assert der.endswith(bytes.fromhex(public["public_key_hex"])) and exported["version"] == public["version"]
+        evidence["spki_version_" + str(public["version"])] = exported
+        if openssl_mldsa:
+            (root / "key.der").write_bytes(der)
+            (root / "message.bin").write_bytes(payload)
+            (root / "signature.bin").write_bytes(bytes.fromhex(signed["signature_hex"]))
+            result = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", "DER",
+                                     "-inkey", str(root/"key.der"), "-rawin", "-in", str(root/"message.bin"),
+                                     "-sigfile", str(root/"signature.bin")], capture_output=True)
+            assert result.returncode == (0 if valid else 1), (result.returncode, result.stderr)
+            checks.append(f"OpenSSL DER public key and signature expected valid={valid}")
         target = root / "verify.json"
         target.write_text(json.dumps(fixture))
         subprocess.run([verifier, str(target)], check=True)
@@ -89,6 +105,7 @@ def exercise(api, verifier, root, circl=None):
         verify(original, payload + b"0", signed, False)
         denied = call("GET", base + "/1/public-key", identity("read", other), status=404)
         assert denied == call("GET", base + "/99/public-key", reader, status=404)
+        assert denied == call("GET", base + "/1/public-key?format=spki-der", identity("read", other), status=404)
         call("GET", f"/api/v2/kms/keys/{dek}/versions/1/public-key", reader, status=404)
         call("GET", base + "/1/public-key", identity("record-read", domain), status=403)
         call("POST", f"/api/keys/{kid}/rotate", data={})
@@ -111,7 +128,9 @@ def exercise(api, verifier, root, circl=None):
         call("POST", f"/api/keys/{kid}/revoke", data={"reason": "public export rehearsal"})
         call("GET", base + "/1/public-key", reader, status=404)
         call("GET", base + "/2/public-key", reader, status=404)
+        call("GET", base + "/2/public-key?format=spki-der", reader, status=404)
     return {"result": "PASS", "checks": checks, "public_samples": evidence, "algorithm_catalog": catalog,
+            "openssl_spki_signature_verification": "PASS" if openssl_mldsa else "SKIP: OpenSSL lacks ML-DSA-65",
             "verification_scope": ("Rust and independent Go CIRCL pure ML-DSA-65 verification" if circl else
                                    "Separate executable using the same pinned Rust primitive"),
             "circl_verifier_sha256": hashlib.sha256(Path(circl).read_bytes()).hexdigest() if circl else None,

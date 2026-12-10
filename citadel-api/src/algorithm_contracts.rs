@@ -29,6 +29,7 @@ pub(super) async fn algorithms() -> Json<serde_json::Value> {
             {"id":"ml-dsa-65", "purposes":["asymmetric-sign"],
              "format":"FIPS-204-raw", "operations":["sign","verify","public-key"],
              "message_semantics":"pure ML-DSA, empty context, no prehash",
+             "public_key_formats":["FIPS-204-raw","SubjectPublicKeyInfo-DER"],
              "public_key_bytes":1952, "signature_bytes":3309, "generation":true}
         ]
     }))
@@ -42,10 +43,25 @@ fn unavailable() -> Response {
         .into_response()
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+enum Format {
+    #[default]
+    Raw,
+    SpkiDer,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ExportQuery {
+    #[serde(default)]
+    format: Format,
+}
+
 pub(super) async fn public_key(
     State(state): State<Shared>,
     Extension(auth): Extension<AuthContext>,
     Path((key_id, version)): Path<(String, u32)>,
+    axum::extract::Query(query): axum::extract::Query<ExportQuery>,
 ) -> Response {
     if version == 0
         || key_id.len() != 32
@@ -99,9 +115,16 @@ pub(super) async fn public_key(
         Ok(bytes) if bytes.len() == 1952 => bytes,
         _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    let (format, bytes) = match query.format {
+        Format::Raw => ("FIPS-204-raw", bytes),
+        Format::SpkiDer => match citadel_signer::dsa::public_key_spki_der(&bytes) {
+            Ok(encoded) => ("SubjectPublicKeyInfo-DER", encoded),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+    };
     Json(serde_json::json!({
         "key_id":key_id, "version":version, "purpose":"asymmetric-sign",
-        "algorithm":"ml-dsa-65", "format":"FIPS-204-raw", "encoding":"hex",
+        "algorithm":"ml-dsa-65", "format":format, "encoding":"hex",
         "public_key_hex":hex::encode(&bytes), "public_key_bytes":bytes.len(),
         "sha256":hex::encode(Sha256::digest(&bytes))
     }))

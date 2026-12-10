@@ -17,36 +17,40 @@ import yaml
 from replica_revocation import server
 
 
-def methods(bound):
+def methods(bound, postgres):
     root = Path(__file__).resolve().parent
-    catalog = yaml.safe_load((root / "kms_collections_openapi.yaml").read_text())["paths"]
+    catalogs = {name: yaml.safe_load((root / name).read_text())["paths"] for name in
+                ("kms_collections_openapi.yaml", "kms_metadata_postgres_openapi.yaml")}
     paths = yaml.safe_load((root / "openapi.yaml").read_text())["paths"]
     linked = set()
     routes = {}
     for path, item in paths.items():
+        path_feature = None
         if "$ref" in item:
             file, ptr = item["$ref"].split("#", 1)
-            assert file == "kms_collections_openapi.yaml" and unquote(ptr) == "/paths/" + path.replace("/", "~1")
-            item = catalog[path]
-            linked.add(path)
+            assert file in catalogs and unquote(ptr) == "/paths/" + path.replace("/", "~1")
+            item = catalogs[file][path]
+            linked.add((file, path))
+            if file == "kms_metadata_postgres_openapi.yaml":
+                path_feature = "postgres-backend"
         enabled = set()
         for verb, op in item.items():
             if verb not in {"get", "post", "put", "patch", "delete", "head", "options", "trace"}:
                 continue
-            feature = op.get("x-citadel-feature")
-            if feature is None or (feature == "kem-records" and bound):
+            feature = op.get("x-citadel-feature", path_feature)
+            if feature is None or (feature == "kem-records" and bound) or (feature == "postgres-backend" and postgres):
                 enabled.add(verb.upper())
-            elif feature != "kem-records":
+            elif feature not in {"kem-records", "postgres-backend"}:
                 raise ValueError(f"unknown route registration feature {feature}")
         if "GET" in enabled:
             enabled.add("HEAD")
         routes[path] = enabled
-    assert linked == set(catalog), "resource collection route missing from main OpenAPI document"
+    assert linked == {(file, path) for file, catalog in catalogs.items() for path in catalog}, "resource collection route missing from main OpenAPI document"
     return routes
 
 
-def exercise(binary, bindings, output):
-    routes = methods(bindings)
+def exercise(binary, bindings, postgres, output):
+    routes = methods(bindings, postgres)
     routes["/api/route-inventory-nonexistent"] = set()
     token, master = secrets.token_hex(24), secrets.token_bytes(32)
     env = {k:v for k,v in os.environ.items() if not k.startswith("CITADEL_")}
@@ -76,7 +80,7 @@ def exercise(binary, bindings, output):
                     observed.append(dict(path=path, expected=sorted(expected), actual=sorted(actual),
                                          status=response.status, passed=passed))
     missing = [row for row in observed if not row["passed"]]
-    result = dict(result="FAIL" if missing else "PASS", checks=len(observed), provider_routes=bindings,
+    result = dict(result="FAIL" if missing else "PASS", checks=len(observed), provider_routes=bindings, postgres_routes=postgres,
                   api_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(), observations=observed)
     output.write_text(json.dumps(result,indent=2)+"\n")
     if missing:
@@ -89,6 +93,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--bindings", action="store_true")
+    parser.add_argument("--postgres", action="store_true", help="binary was built with postgres-backend")
     args = parser.parse_args()
-    exercise(args.binary.resolve(), args.bindings, args.output)
+    exercise(args.binary.resolve(), args.bindings, args.postgres, args.output)
 

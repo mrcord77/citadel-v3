@@ -5,7 +5,7 @@ info:
   description: |
     Post-quantum cryptographic key management server.
     Hybrid X25519 + ML-KEM-768 KEM, AES-256-GCM AEAD, ML-DSA-65 signing.
-    4-level key hierarchy: Root â†’ Domain â†’ KEK â†’ DEK.
+    4-level key hierarchy: Root → Domain → KEK → DEK.
     Non-health requests share a per-instance limit of 128 active handlers.
     Admission exhaustion returns 503 with Retry-After: 1 and an ApiError body
     (error: request capacity exhausted) before authentication or endpoint execution.
@@ -500,6 +500,12 @@ paths:
     $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations~1%7Blocation%7D~1key-rings~1%7Bring%7D~1keys'
   /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys/{key}:
     $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations~1%7Blocation%7D~1key-rings~1%7Bring%7D~1keys~1%7Bkey%7D'
+  /api/v2/kms/tenants/{tenant}/operations/{operation}:
+    $ref: 'kms_metadata_postgres_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1operations~1%7Boperation%7D'
+  /api/v2/kms/tenants/{tenant}/outbox/claim:
+    $ref: 'kms_metadata_postgres_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1outbox~1claim'
+  /api/v2/kms/tenants/{tenant}/outbox/{event}/ack:
+    $ref: 'kms_metadata_postgres_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1outbox~1%7Bevent%7D~1ack'
   /api/v2/kms/keys/{id}/mac-sign:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
@@ -520,9 +526,9 @@ paths:
         '400': {description: Invalid request}
         '401': {$ref: '#/components/responses/AuthError401'}
         '403': {description: Required mac-sign scope denied}
-        '404': {description: MAC key unavailable including wrong purpose, domain or state}
+        '404': {description: "MAC key unavailable including wrong purpose, domain or state"}
         '413': {description: Request body or decoded MAC payload exceeds limit}
-        '503': {description: Custody, storage, authority or admission unavailable}
+        '503': {description: "Custody, storage, authority or admission unavailable"}
         '504': {$ref: '#/components/responses/RequestDeadline504'}
   /api/v2/kms/keys/{id}/mac-verify:
     parameters:
@@ -544,9 +550,9 @@ paths:
         '400': {description: Invalid request including truncated tags or version zero}
         '401': {$ref: '#/components/responses/AuthError401'}
         '403': {description: Required mac-verify scope denied}
-        '404': {description: MAC key unavailable including wrong purpose, domain, version or state}
+        '404': {description: "MAC key unavailable including wrong purpose, domain, version or state"}
         '413': {description: Request body or decoded MAC payload exceeds limit}
-        '503': {description: Custody, storage, authority or admission unavailable}
+        '503': {description: "Custody, storage, authority or admission unavailable"}
         '504': {$ref: '#/components/responses/RequestDeadline504'}
   /api/v2/kms/algorithms:
     get:
@@ -586,6 +592,8 @@ paths:
       - {name: version, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 4294967295}}
     get:
       summary: Export the public key of a retained signing version
+      parameters:
+        - {name: format, in: query, schema: {type: string, enum: [raw, spki-der], default: raw}}
       description: Requires read scope and domain access. Enabled versions of active or rotated ML-DSA-65 signing keys only. SHA-256 covers the decoded public bytes.
       responses:
         '200':
@@ -601,11 +609,16 @@ paths:
                   version: {type: integer, minimum: 1}
                   purpose: {const: asymmetric-sign}
                   algorithm: {const: ml-dsa-65}
-                  format: {const: FIPS-204-raw}
+                  format: {enum: [FIPS-204-raw, SubjectPublicKeyInfo-DER]}
                   encoding: {const: hex}
-                  public_key_hex: {type: string, pattern: '^[0-9a-f]{3904}$'}
-                  public_key_bytes: {const: 1952}
+                  public_key_hex: {type: string, pattern: '^[0-9a-f]+$'}
+                  public_key_bytes: {enum: [1952, 1974]}
                   sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                oneOf:
+                  - properties: {format: {const: FIPS-204-raw}, public_key_bytes: {const: 1952}, public_key_hex: {minLength: 3904, maxLength: 3904}}
+                  - properties: {format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 1974}, public_key_hex: {minLength: 3948, maxLength: 3948}}
+        '400':
+          description: Unsupported public key format
         '401':
           $ref: '#/components/responses/AuthError401'
         '403':
@@ -1065,12 +1078,12 @@ paths:
               schema: { $ref: '#/components/schemas/VersionDestructionResponse' }
         '400': { description: Invalid request JSON }
         '401': { description: Authentication required }
-        '403': { description: Current manager, original requester, approver, domain or policy denied }
+        '403': { description: "Current manager, original requester, approver, domain or policy denied" }
         '404': { description: Key or feature unavailable }
-        '409': { description: Revision, identity, retention, deadline, approval, lifecycle, provider or live dependency gate failed }
+        '409': { description: "Revision, identity, retention, deadline, approval, lifecycle, provider or live dependency gate failed" }
         '413': { $ref: '#/components/responses/RequestBody413' }
         '429': { description: Rate budget exceeded }
-        '503': { description: Storage, audit or authority unavailable }
+        '503': { description: "Storage, audit or authority unavailable" }
         '504': { $ref: '#/components/responses/RequestDeadline504' }
 
   /api/v2/kms/keys/{id}/rotation-schedule/cancel:
@@ -1099,7 +1112,7 @@ paths:
         '401': { description: Authentication required }
         '403': { description: Domain management permission required }
         '404': { description: Key unavailable or scheduler disabled }
-        '409': { description: Operation or revision mismatch, or already completed or blocked }
+        '409': { description: "Operation or revision mismatch, or already completed or blocked" }
         '503': { description: Authority or storage unavailable }
 
   /api/v2/kms/keys/{id}/rotation-schedule:
@@ -1118,7 +1131,7 @@ paths:
         '403': { description: Read permission required }
         '404': { description: Key unavailable in caller domain or scheduled rotation disabled }
         '429': { description: Rate budget exceeded }
-        '503': { description: Storage, audit, credential or revocation authority unavailable, or admission capacity exhausted }
+        '503': { description: "Storage, audit, credential or revocation authority unavailable, or admission capacity exhausted" }
         '504': { $ref: '#/components/responses/RequestDeadline504' }
     post:
       summary: Submit one explicit version rotation (manage scope, opt-in)
@@ -1152,10 +1165,10 @@ paths:
         '401': { description: Authentication required or credential inactive }
         '403': { description: Manage permission or StateEnforcer authorization denied }
         '404': { description: Key unavailable in caller domain or scheduled rotation disabled }
-        '409': { description: Conflicting operation, invalid identity, stale revision or inactive key }
+        '409': { description: "Conflicting operation, invalid identity, stale revision or inactive key" }
         '413': { $ref: '#/components/responses/RequestBody413' }
         '429': { description: Rate budget exceeded }
-        '503': { description: Storage, audit, credential or revocation authority unavailable, revision exhaustion or admission capacity exhausted }
+        '503': { description: "Storage, audit, credential or revocation authority unavailable, revision exhaustion or admission capacity exhausted" }
         '504': { $ref: '#/components/responses/RequestDeadline504' }
 
   /api/v2/kms/keys/{id}/primary:
@@ -1545,7 +1558,7 @@ paths:
     post:
       summary: Decrypt data
       description: |
-        All error paths return 400 "operation failed" â€” no distinction between
+        All error paths return 400 "operation failed" — no distinction between
         auth failure, wrong key, corrupted blob, or crypto failure. This prevents
         decrypt error oracles.
       requestBody:
@@ -1761,7 +1774,7 @@ paths:
               schema: {$ref: '#/components/schemas/ProviderRecord'}
         '400': {description: Operation failed}
         '401': {$ref: '#/components/responses/AuthError401'}
-        '403': {description: Scope, domain, key state or provider binding denied}
+        '403': {description: "Scope, domain, key state or provider binding denied"}
         '404': {description: Route unavailable when the build or runtime gate is disabled}
         '413': {description: "Plaintext, associated strings or request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '415': {$ref: '#/components/responses/UnsupportedMedia415'}
@@ -1807,9 +1820,9 @@ paths:
                 required: [plaintext]
                 properties:
                   plaintext: {type: string}
-        '400': {description: Operation failed, including malformed JSON, mismatched record metadata or ciphertext}
+        '400': {description: "Operation failed, including malformed JSON, mismatched record metadata or ciphertext"}
         '401': {$ref: '#/components/responses/AuthError401'}
-        '403': {description: Scope, domain, key state or provider binding denied}
+        '403': {description: "Scope, domain, key state or provider binding denied"}
         '404': {description: Route unavailable when the build or runtime gate is disabled}
         '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '429': {description: Rate limited}
@@ -1859,9 +1872,9 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ProviderRecord'}
-        '400': {description: Operation failed, including malformed JSON or a supplied non-null candidate}
+        '400': {description: "Operation failed, including malformed JSON or a supplied non-null candidate"}
         '401': {$ref: '#/components/responses/AuthError401'}
-        '403': {description: Scope, domain, key state, binding or downgrade denied}
+        '403': {description: "Scope, domain, key state, binding or downgrade denied"}
         '404': {description: Route unavailable when the build or runtime gate is disabled}
         '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '429': {description: Rate limited}
@@ -1912,9 +1925,9 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ProviderRecord'}
-        '400': {description: Operation failed, including malformed JSON, invalid candidate or unequal plaintext}
+        '400': {description: "Operation failed, including malformed JSON, invalid candidate or unequal plaintext"}
         '401': {$ref: '#/components/responses/AuthError401'}
-        '403': {description: Scope, domain, key state, binding or downgrade denied}
+        '403': {description: "Scope, domain, key state, binding or downgrade denied"}
         '404': {description: Route unavailable when the build or runtime gate is disabled}
         '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '429': {description: Rate limited}
@@ -2280,7 +2293,7 @@ paths:
                     type: string
                   api_key:
                     type: string
-                    description: Plaintext key â€” shown once, never stored
+                    description: Plaintext key — shown once, never stored
                   name:
                     type: string
                   scopes:
