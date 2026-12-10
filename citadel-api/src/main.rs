@@ -3522,6 +3522,20 @@ async fn main() {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "citadel_api=info,tower_http=info".into());
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--validate-resource-policy") {
+        if args.len() != 2 {
+            eprintln!("Usage: citadel-api --validate-resource-policy POLICY_PATH");
+            std::process::exit(2);
+        }
+        match resource_policy::validate_candidate(std::path::Path::new(&args[1])) {
+            Ok(value) => println!("{value}"),
+            Err(error) => {
+                eprintln!("Resource policy validation failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("--init-postgres-catalog") {
         #[cfg(not(feature = "postgres-backend"))]
         {
