@@ -94,6 +94,16 @@ for action in (lambda: p.open('ab'), p.unlink):
     assert anchor.read_bytes() == retained
     log.write_bytes(extended)
     check("exact restoration", call("advance"), True)
+    anchor.chmod(0o660)
+    check("group-writable observation", call("advance"), False)
+    assert anchor.read_bytes() == retained
+    anchor.chmod(0o640)
+    duplicate = retained.replace(b'{"record_count":', b'{"record_count":1,"record_count":', 1)
+    assert duplicate != retained
+    anchor.write_bytes(duplicate)
+    check("ambiguous prior count", call("advance"), False)
+    assert anchor.read_bytes() == duplicate
+    anchor.write_bytes(retained)
     anchor.rename(witness / "offline")
     check("missing observation after enrollment", call("advance"), False)
     assert not anchor.exists()
