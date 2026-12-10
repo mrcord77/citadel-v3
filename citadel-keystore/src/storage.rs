@@ -14,6 +14,24 @@ use std::sync::{Mutex, RwLock};
 // Storage trait
 // ---------------------------------------------------------------------------
 
+/// Fence the file-store API and offline mutating tools before either initializes storage.
+pub fn acquire_store_writer(directory: &Path) -> Result<std::fs::File, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let lease = options
+        .open(directory.join("resource-collections.lock"))
+        .map_err(|e| e.to_string())?;
+    lease
+        .try_lock()
+        .map_err(|_| "resource catalog already has a writer")?;
+    Ok(lease)
+}
+
 /// Backend for persisting key metadata.
 ///
 /// Implement this for your infrastructure:

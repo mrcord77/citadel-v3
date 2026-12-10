@@ -208,7 +208,7 @@ jobs:
         run: python3 scripts/security/retained_wrapping_dependencies.py target/debug/citadel-api target/debug/citadel --output "$RUNNER_TEMP/retained-wrapping-dependencies.json"
 
       - name: Verify file writer fencing and managed-message recovery
-        run: python3 scripts/security/file_state_recovery.py target/debug/citadel-api --output "$RUNNER_TEMP/file-state-recovery.json"
+        run: python3 scripts/security/file_state_recovery.py target/debug/citadel-api --cli target/debug/citadel --output "$RUNNER_TEMP/file-state-recovery.json"
 
   # ── Volume and stress tests ──────────────────────────────────────────
   workload-identity:

@@ -147,6 +147,32 @@ async fn main() {
         std::process::exit(commands::dependents::run(&ctx, id, *version));
     }
 
+    let writes_store = match &cli.command {
+        Commands::Key { action } => !matches!(
+            action,
+            key::KeyAction::Graph
+                | key::KeyAction::Inspect { .. }
+                | key::KeyAction::Dependents { .. }
+        ),
+        Commands::Migrate {
+            action:
+                migrate::MigrateAction::Hierarchy {
+                    execute, dry_run, ..
+                },
+        } => *execute && !*dry_run,
+        Commands::Backup { action } => matches!(
+            action,
+            backup::BackupAction::InitRevocations
+                | backup::BackupAction::Restore { dry_run: false, .. }
+        ),
+        _ => false,
+    };
+    if writes_store {
+        std::fs::create_dir_all(&ctx.data_dir).unwrap_or_else(|err| {
+            eprintln!("Cannot open store: {err}");
+            std::process::exit(1);
+        });
+    }
     #[cfg(target_os = "linux")]
     let _rekey_guard =
         citadel_keystore::rekey_fence::enter_existing(&ctx.data_dir).unwrap_or_else(|err| {
@@ -179,6 +205,12 @@ async fn main() {
             std::process::exit(1);
         }
     }
+    let _writer = writes_store.then(|| {
+        citadel_keystore::storage::acquire_store_writer(&ctx.data_dir).unwrap_or_else(|err| {
+            eprintln!("Cannot acquire file-store writer lease: {err}");
+            std::process::exit(1);
+        })
+    });
     let exit_code = match cli.command {
         Commands::Doctor => doctor::run(&ctx).await,
         Commands::Key { action } => key::run(&ctx, action).await,

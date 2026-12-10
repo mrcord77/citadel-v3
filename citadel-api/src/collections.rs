@@ -38,19 +38,7 @@ pub(super) struct Store {
 
 impl Store {
     pub fn open(directory: &FsPath) -> Result<Self, String> {
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(false).read(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let lease = options
-            .open(directory.join("resource-collections.lock"))
-            .map_err(|e| e.to_string())?;
-        lease
-            .try_lock()
-            .map_err(|_| "resource catalog already has a writer")?;
+        let lease = citadel_keystore::storage::acquire_store_writer(directory)?;
         let path = directory.join("resource-collections.json");
         let catalog = match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Catalog {
