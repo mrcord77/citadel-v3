@@ -52,3 +52,25 @@ The provenance is an operator-signed local build record. It identifies the sourc
 and build inputs supplied by that operator. A hosted builder attestation,
 reproducible binary comparison, physical signing device and independent audit
 require their corresponding qualification.
+
+### Release signer revocation
+
+For installations that enforce release signer revocation, configure the verifier to
+always pass `--signer-policy /trusted/release-revocations.json`. Install this file
+through the same independently protected operator channel used for trust keys.
+A valid policy has this shape (set the expiry to your actual update deadline).
+
+```json
+{"schema":"citadel-release-revocations-v1","expires_utc":"2027-01-01T00:00:00Z","revoked_spki_sha256":[]}
+```
+
+To revoke a signer, add the lowercase SHA-256 of its DER SubjectPublicKeyInfo to
+the list. Produce that fingerprint with
+`openssl pkey -pubin -in signer.pub -pubout -outform DER | sha256sum`.
+A current policy containing this fingerprint refuses even previously signed
+intact packages. Rotate the trusted key and distribute an updated policy to
+each verifier. Missing, malformed and expired configured policies fail closed.
+Verification without a configured policy records `signer_revocation: unchecked`.
+The policy relies on an accurate local clock and the operator's protected
+distribution channel. Offline verifiers can use an older unexpired policy
+until it expires; this file alone provides no monotonic rollback protection.

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -136,8 +137,36 @@ def build(args):
     print(json.dumps({"candidate": str(output), "source_commit": revision, "files": len(manifest)}))
 
 
+def signer_status(public_key, policy_file, directory):
+    der = subprocess.check_output(["openssl", "pkey", "-pubin", "-in", str(public_key),
+                                   "-outform", "DER", "-pubout"])
+    fingerprint = hashlib.sha256(der).hexdigest()
+    if policy_file is None:
+        return fingerprint, "unchecked"
+    path = policy_file.resolve()
+    if path.is_relative_to(directory):
+        raise ValueError("Load the signer policy from independently controlled storage")
+    policy = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(policy, dict) or policy.get("schema") != "citadel-release-revocations-v1":
+        raise ValueError("Unsupported release signer policy")
+    revoked = policy.get("revoked_spki_sha256")
+    if not isinstance(revoked, list) or any(not isinstance(item, str) or
+            not re.fullmatch("[0-9a-f]{64}", item) for item in revoked):
+        raise ValueError("Invalid revoked signer list")
+    expires = policy.get("expires_utc")
+    if not isinstance(expires, str):
+        raise ValueError("Missing signer policy expiry")
+    deadline = datetime.datetime.fromisoformat(expires.replace("Z", "+00:00"))
+    if deadline.tzinfo is None or deadline <= datetime.datetime.now(datetime.timezone.utc):
+        raise ValueError("Expired or ambiguous signer policy")
+    if fingerprint in revoked:
+        raise ValueError("Release signer has been revoked")
+    return fingerprint, "checked"
+
+
 def verify(args):
     directory = args.candidate.resolve()
+    spki, revocation = signer_status(args.public_key.resolve(), args.signer_policy, directory)
     subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(args.public_key.resolve()),
                     "-in", str(directory / "manifest.json"), "-sigfile", str(directory / "manifest.sig")], check=True)
     manifest = json.loads((directory / "manifest.json").read_text())
@@ -165,7 +194,8 @@ def verify(args):
     if provenance["source_commit"] != args.source_commit:
         raise ValueError("Candidate source commit differs from the independently expected commit")
     print(json.dumps({"verified": True, "source_commit": args.source_commit,
-                      "files": len(expected), "public_key_sha256": digest(args.public_key.resolve())}))
+                      "files": len(expected), "signer_revocation": revocation, "signer_spki_sha256": spki,
+                      "public_key_sha256": digest(args.public_key.resolve())}))
 
 
 def main():
@@ -180,6 +210,7 @@ def main():
     verifier.add_argument("--candidate", type=Path, required=True)
     verifier.add_argument("--public-key", type=Path, required=True)
     verifier.add_argument("--source-commit", required=True)
+    verifier.add_argument("--signer-policy", type=Path, help="independently installed, expiring signer revocation list")
     args = parser.parse_args()
     if args.command == "build":
         build(args)
