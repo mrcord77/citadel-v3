@@ -145,6 +145,18 @@ def exercise(api, cli, root):
         check('Changed same revision, lower revision and unavailable policy all fail closed', True)
         good = publish(7, [deny, grant])
         call('POST', enc(native[1]), plaintext, worker)
+    # An unreadable audit history must surface as an error, even when listing a collection.
+    with server(api, data, env) as port:
+        audit = data / 'citadel-audit.jsonl'
+        held = data / 'retained-audit'
+        audit.rename(held)
+        audit.mkdir()
+        try:
+            call('GET', '/api/v2/kms/' + project + '/locations', token=peer, expected=503)
+        finally:
+            audit.rmdir()
+            held.rename(audit)
+        check('Audit append failure withholds the collection and returns service unavailable', True)
     with server(api, data, env) as port:
         call('POST', enc(native[0]), plaintext, worker, 403)
         check('Current independent denial survives API restart', True)
