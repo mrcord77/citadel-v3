@@ -104,8 +104,9 @@ pub use threat::{
     ThreatEventKind, ThreatLevel,
 };
 pub use types::{
-    KeyId, KeyMetadata, KeyState, KeyType, KeyVersion, PolicyId, ScheduledRotation,
-    ScheduledRotationStatus, SecretKeyMaterial, VersionDestruction, VersionDestructionStatus,
+    KeyId, KeyMetadata, KeyState, KeyType, KeyVersion, PolicyId, RotationRecurrence,
+    ScheduledRotation, ScheduledRotationStatus, SecretKeyMaterial, VersionDestruction,
+    VersionDestructionStatus,
 };
 
 // ---------------------------------------------------------------------------

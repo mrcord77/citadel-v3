@@ -62,3 +62,10 @@ profile's consistent keys-and-catalog workflow. Current credential, journal,
 checkpoint and custody authority remain separately retained. Standalone
 version 1 and 2 backups keep their existing commands and format.
 [Native recovery and interruption handling](../NATIVE_RECOVERY.md)
+
+
+Explicit rotation policies can include `period_seconds` for recurring software
+single-writer execution. The initial deadline remains the cadence anchor.
+The new version and next deadline commit in one native metadata write. Each
+occurrence rechecks current authorization, and cancellation retains a terminal
+result. [Recurrence and recovery contract](../SCHEDULED_ROTATION.md)

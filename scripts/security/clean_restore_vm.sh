@@ -37,6 +37,10 @@ fi
 if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
     cp "$here/file_state_recovery.py" "$g/"
 fi
+if [[ ${CITADEL_VM_RECURRING_ROTATION:-0} == 1 ]]; then
+    cp "$here/recurring_rotation_recovery.py" "$g/"
+    touch "$g/recurring-rotation-test"
+fi
 if [[ ${CITADEL_VM_NATIVE_RETIREMENT:-0} == 1 || ${CITADEL_VM_ECDSA_RETIREMENT:-0} == 1 ]]; then
     cp "$here/metadata_retirement_live.py" "$g/"
 fi
@@ -189,6 +193,11 @@ if Path('/release-enabled').exists():
     print('RELEASE_GUEST_VERIFIED phase=' + phase + ' source=' + Path('/release-commit').read_text().strip() +
           ' signature=true executed_bytes_match=true', flush=True)
 if phase == 'prepare':
+    if Path('/recurring_rotation_recovery.py').exists():
+        run('python3', '/recurring_rotation_recovery.py', '/bin/citadel-api', '/bin/citadel', '/tmp/recurring-rotation.json')
+        record = json.loads(Path('/tmp/recurring-rotation.json').read_text())
+        assert record['result'] == 'PASS'
+        print('RECURRING_ROTATION_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/file_state_recovery.py').exists():
         run('python3', '/file_state_recovery.py', '/bin/citadel-api', '--cli', '/bin/citadel',
             '--output', '/tmp/file-lifecycle.json')
@@ -460,6 +469,11 @@ if [[ ${CITADEL_VM_RAW_GCM:-0} == 1 ]]; then
     grep '^RAW_GCM_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^RAW_GCM_GUEST_RESULT //' > "$results/raw-gcm.json"
     grep '^RAW_GCM_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^RAW_GCM_RESTORE_RESULT //' > "$results/raw-gcm-restore.json"
 fi
+if [[ ${CITADEL_VM_RECURRING_ROTATION:-0} == 1 ]]; then
+    grep '^RECURRING_ROTATION_RESULT ' "$results/prepare.serial.log" | sed 's/^RECURRING_ROTATION_RESULT //' > "$results/recurring-rotation.json"
+    grep -q '^RECURRING_CLEAN_RESTORE_PASS archive=0 same_policy=true source_disk_absent=true' "$results/restore.serial.log"
+    grep -q '^RECURRING_CLEAN_RESTORE_PASS archive=1 same_policy=true source_disk_absent=true' "$results/restore.serial.log"
+fi
 
 if [[ ${CITADEL_VM_DESTRUCTION_CLOCK:-0} == 1 ]]; then
     grep '^DESTRUCTION_CLOCK_RESULT ' "$results/restore.serial.log" | sed 's/^DESTRUCTION_CLOCK_RESULT //' > "$results/destruction-clock.json"
@@ -492,7 +506,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json; do
+    for receipt in role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"
