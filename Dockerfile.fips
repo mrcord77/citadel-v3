@@ -3,15 +3,16 @@
 #
 # Identical to `Dockerfile` except: the builder installs the C toolchain the
 # AWS-LC FIPS module needs (CMake + Go + Perl) and builds with `--features fips`,
-# so every envelope cryptographic operation executes inside the pinned
-# CMVP-validated AWS-LC-FIPS 3.1.0 build (`aws-lc-fips-sys 0.13.11`, certs #5298/#5314).
+# so the envelope codec's hash, KDF and AEAD methods and the A4 hybrid provider
+# use the pinned AWS-LC-FIPS 3.1.0 build
+# (aws-lc-fips-sys 0.13.11, certs #5298/#5314).
 #
 # HONEST SCOPE — do not overstate when shipping this image:
 #   * the AWS-LC-FIPS module itself is CMVP-validated (certs #5298/#5314); that
 #     does not make Citadel a FIPS-validated or FIPS-compliant product. `/health`
 #     reports the backend string itself.
-#   * ML-KEM key expansion from stored seeds, key generation, and ML-DSA-65
-#     signing execute in pure Rust (aws-lc-rs exposes no FIPS-mode ML-DSA).
+#   * The A3 X25519+ML-KEM-768 KEM, ML-KEM expansion from stored seeds, key
+#     generation, and ML-DSA-65 signing retain their Rust implementations.
 #   * LICENSING: Citadel is AGPL-3.0-or-later and aws-lc-fips-sys carries an
 #     OpenSSL-license term. See LICENSE-EXCEPTION for the additional permission
 #     under AGPL section 7 covering this combination.
