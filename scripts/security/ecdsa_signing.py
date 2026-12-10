@@ -166,6 +166,11 @@ def exercise(api, cli, root, export=None):
 
 def restore_package(api, cli, root, package):
     assert not Path("/source/state").exists(), "fresh guest must not mount source state"
+    # The retained transport disk is mounted read-only in the fresh guest.
+    # Operational authorities need private writable copies for their locks and updates.
+    retained = root / "retained"
+    shutil.copytree(package, retained)
+    package = retained
     custody = json.loads((package / "custody.json").read_text())
     cases = json.loads((package / "cases.json").read_text())
     env = {k:v for k,v in os.environ.items() if not k.startswith("CITADEL_")}
@@ -174,7 +179,9 @@ def restore_package(api, cli, root, package):
        CITADEL_REVOCATION_DIR=str(package / "journal"), CITADEL_CHECKPOINT_DIR=str(package / "checkpoint"),
        CITADEL_API_KEYS_PATH=str(package / "credentials.json"), CITADEL_RATE_LIMIT_RPS="500", CITADEL_RATE_LIMIT_BURST="500")
     data = root / "restored"
-    subprocess.run([cli,"backup","restore",str(package / "backup.ctdlbak")],env=dict(env,CITADEL_DATA_DIR=str(data)),check=True,capture_output=True)
+    restored = subprocess.run([cli,"backup","restore",str(package / "backup.ctdlbak")],env=dict(env,CITADEL_DATA_DIR=str(data)),capture_output=True)
+    if restored.returncode:
+        raise RuntimeError("restore failed: " + restored.stderr.decode(errors="replace"))
     checked = []
     with server(api,data,env) as port:
         for case in cases["canaries"]:
