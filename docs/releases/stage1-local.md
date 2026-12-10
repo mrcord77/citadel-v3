@@ -25,3 +25,9 @@ The full default workspace at `545971d` passed 563 tests, with eight skipped in 
 
 Physical-host loss, an independent operator's recovery, physical HSM custody and deployment-scale endurance remain open. The historical private-byte timing observation remains unresolved. [Validation matrix](../../VALIDATION_MATRIX.md) and [timing record](../../TIMING.md)
 
+
+## Managed ECDSA and the December 10 dependency replacement
+
+The native file-backed service on code revision `1786805` signs SHA-256 and SHA-384 digests with versioned P-256 and P-384 keys. OpenSSL verified signatures over the original invoice after key rotation and offline restore. The restored service denied signing after revocation. The test exercised 55 HTTP outcomes on the host and 55 in a guest. The clean recovery guest also read old and new invoices from two archives with the original storage detached and rejected the revoked credential, revoked key and replay.
+
+The default workspace passed 590 tests and skipped nine. Five skipped tests passed separately with their required fixtures (OpenSSL, two volume tests, a software PKCS#11 token and unprivileged filesystem access). Three documentation examples and one isolated timing check remained skipped. The FIPS-feature, HQC, native ML-KEM and PostgreSQL/workload-token API builds each passed 125 tests. The PostgreSQL service rehearsal passed 187 checks. RustCrypto and native ML-KEM software exchanged and restored records in both directions after the elliptic-curve dependency change. The native provider also passed 60 independent vectors and 10,000 randomized round trips. The full dependency scan still reported two existing optional FIPS-provider advisories. See [supply chain](../../SUPPLY_CHAIN.md) and [signing semantics](../ECDSA_SIGNING.md).
