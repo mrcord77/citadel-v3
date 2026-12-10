@@ -15,4 +15,4 @@ The JSON receipt records the executable SHA-256, timestamps, actual claim respon
 
 A process kill does not emulate storage power loss. A local hash chain detects incomplete lines, inconsistent sequence numbers and broken links. Whole-log replacement and removal of a valid suffix require an independently retained checkpoint to detect. The existing revocation checkpoint protects its revocation history separately from the service audit chain.
 
-The scenario qualifies the single-writer file profile. A transactional database adapter, durable outbox, shared key-state transactions and multi-writer fencing require additional implementation and tests under A4. Multiple API processes using separate data directories and shared credential authority do not establish shared transactional key state.
+The scenario qualifies the single-writer file profile. The optional PostgreSQL replay adapter has its own qualification. Shared native key-state transactions and multi-writer key fencing require additional implementation and tests under A4. Multiple API processes using separate data directories and shared credential authority do not establish shared transactional key state.
