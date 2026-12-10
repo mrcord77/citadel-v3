@@ -117,6 +117,34 @@ impl Keystore {
         self.store_blocked_rotation(meta, schedule, reason)
     }
 
+    /// Serialize cancellation and worker publication under the same key lock.
+    pub async fn cancel_scheduled_rotation(
+        &self, id: &KeyId, operation_id: &str, scheduled_revision: u64, actor_key_id: &str,
+    ) -> Result<ScheduledRotation, KeystoreError> {
+        let _guard = self.lock_mutation(id).await;
+        let mut meta = self.get(id).await?;
+        let mut schedule = Self::matching_schedule(&meta, operation_id, scheduled_revision)?;
+        if schedule.status == ScheduledRotationStatus::Cancelled {
+            return Ok(schedule);
+        }
+        if schedule.status != ScheduledRotationStatus::Pending {
+            return Err(KeystoreError::PolicyViolation("schedule already terminal".into()));
+        }
+        let revision = meta.primary_revision.checked_add(1)
+            .ok_or_else(|| KeystoreError::StorageError("primary revision exhausted".into()))?;
+        schedule.status = ScheduledRotationStatus::Cancelled;
+        schedule.result_revision = Some(revision);
+        meta.primary_revision = revision;
+        meta.rotation_schedule = Some(schedule.clone());
+        meta.updated_at = Timestamp::now();
+        self.storage.put(&meta)?;
+        self.audit.record(AuditEvent::key_event(id, meta.key_type, meta.state,
+            AuditAction::RotationScheduleCancelled {
+                operation_id: operation_id.into(), actor_key_id: actor_key_id.into(), scheduled_revision,
+            }));
+        Ok(schedule)
+    }
+
     fn matching_schedule(
         meta: &KeyMetadata,
         operation_id: &str,

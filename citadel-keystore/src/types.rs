@@ -579,6 +579,7 @@ pub enum ScheduledRotationStatus {
     Pending,
     Completed,
     Blocked,
+    Cancelled,
 }
 
 /// Persisted destruction request for one native leaf version. Control-plane callers

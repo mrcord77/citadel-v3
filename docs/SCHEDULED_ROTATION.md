@@ -21,3 +21,11 @@ An enabled service inventories persisted schedules once at startup. New submissi
 This profile uses the existing single-writer keystore. Metadata publication and audit append remain separate. Restore can roll back schedule and primary metadata, and older executables discard fields they do not understand. Retain qualified state and use compatible writers. Distributed execution, recurring policy-driven schedules, cancellation and archived operation history require additional lifecycle work.
 
 The live [restart scenario](../scripts/security/scheduled_rotation_recovery.py) exercises discarded responses, abrupt exits, disabled restart, exact replay after completion, original and rotated messages, and a revoked issuer. The focused API tests exercise fair queue selection, stale cleanup and disabled dispatch. The [OpenAPI contract](../scripts/security/openapi.yaml) describes the request and status record.
+
+To cancel a pending job, POST its `operation_id` and `scheduled_revision` to
+`/api/v2/kms/keys/{id}/rotation-schedule/cancel` using a current manager in that
+domain. The worker and cancellation use the same key lock. If cancellation wins,
+the service persists `cancelled`, advances the revision and leaves the current
+key version in place. An exact cancellation retry returns that result. If the
+rotation already completed or another schedule replaced it, cancellation returns
+409. Read the current schedule before deciding whether another change is needed.

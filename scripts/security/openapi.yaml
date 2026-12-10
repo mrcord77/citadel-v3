@@ -75,7 +75,7 @@ components:
           description: Primary revision reserved when the schedule was durably accepted.
         rotate_at: { type: string, format: date-time }
         expected_activation: { type: [string, 'null'], format: date-time }
-        status: { type: string, enum: [pending, completed, blocked] }
+        status: { type: string, enum: [pending, completed, blocked, cancelled] }
         result_version: { type: [integer, 'null'], minimum: 1, maximum: 4294967295 }
         result_revision: { type: [integer, 'null'], minimum: 0, maximum: 18446744073709551615 }
         failure: { type: [string, 'null'], maxLength: 256 }
@@ -920,6 +920,35 @@ paths:
         '429': { description: Rate budget exceeded }
         '503': { description: Storage, audit or authority unavailable }
         '504': { $ref: '#/components/responses/RequestDeadline504' }
+
+  /api/v2/kms/keys/{id}/rotation-schedule/cancel:
+    post:
+      summary: Cancel the exact pending rotation for a domain-managed key
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, scheduled_revision]
+              properties:
+                operation_id: { type: string }
+                scheduled_revision: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Cancelled schedule, including exact retries.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RotationScheduleResponse' }
+        '400': { description: Invalid cancellation request }
+        '401': { description: Authentication required }
+        '403': { description: Domain management permission required }
+        '404': { description: Key unavailable or scheduler disabled }
+        '409': { description: Operation or revision mismatch, or already completed or blocked }
+        '503': { description: Authority or storage unavailable }
 
   /api/v2/kms/keys/{id}/rotation-schedule:
     parameters:

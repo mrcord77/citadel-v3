@@ -341,3 +341,37 @@ async fn publication_failure_and_ambiguous_completion_are_retry_safe() {
     );
     assert_eq!(reopened.get(&id).await.unwrap().versions.len(), 2);
 }
+
+#[tokio::test]
+async fn cancellation_and_worker_publish_one_terminal_outcome() {
+    let ks = store(Arc::new(InMemoryBackend::new()));
+    for round in 0..8 {
+        let id = active_key(&ks).await;
+        let now = Timestamp::now();
+        let initial = ks.get(&id).await.unwrap();
+        let job = ks.schedule_rotation(&id, "race", initial.primary_revision, now, "issuer").await.unwrap();
+        let cancel = ks.cancel_scheduled_rotation(&id, "race", job.scheduled_revision, "manager");
+        let execute = ks.run_scheduled_rotation(&id, "race", job.scheduled_revision, now);
+        let (cancelled, ran) = if round % 2 == 0 {
+            tokio::join!(biased; cancel, execute)
+        } else {
+            let (ran, cancelled) = tokio::join!(biased; execute, cancel);
+            (cancelled, ran)
+        };
+        let finished = ran.unwrap();
+        let state = ks.get(&id).await.unwrap();
+        match finished.status {
+            ScheduledRotationStatus::Cancelled => {
+                assert_eq!(cancelled.unwrap(), finished);
+                assert_eq!(state.current_version, initial.current_version);
+            }
+            ScheduledRotationStatus::Completed => {
+                assert!(cancelled.is_err());
+                assert_eq!(state.current_version, initial.current_version + 1);
+            }
+            _ => panic!("unexpected terminal outcome"),
+        }
+        assert_eq!(state.rotation_schedule.as_ref(), Some(&finished));
+        assert_eq!(Some(state.primary_revision), finished.result_revision);
+    }
+}

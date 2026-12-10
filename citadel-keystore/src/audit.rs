@@ -39,6 +39,11 @@ pub enum AuditAction {
         scheduled_revision: u64,
         rotate_at: Timestamp,
     },
+    RotationScheduleCancelled {
+        operation_id: String,
+        actor_key_id: String,
+        scheduled_revision: u64,
+    },
     RotationScheduleBlocked {
         operation_id: String,
         reason: String,

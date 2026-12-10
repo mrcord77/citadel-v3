@@ -4129,6 +4129,7 @@ pub async fn build_app() -> Router {
         .route("/api/v2/kms/keys/:id/versions", get(key_versions::list))
         .route("/api/v2/kms/keys/:id/primary", get(key_versions::get_primary).post(key_versions::set_primary))
         .route("/api/v2/kms/keys/:id/rotate", post(key_versions::rotate))
+        .route("/api/v2/kms/keys/:id/rotation-schedule/cancel", post(rotation_schedule::cancel))
         .route("/api/v2/kms/keys/:id/rotation-schedule", get(rotation_schedule::get).post(rotation_schedule::create))
         .route("/api/v2/kms/keys/:id/versions/:version", get(key_versions::get))
         .route("/api/v2/kms/keys/:id/versions/:version/state", post(key_versions::set_version_state))
