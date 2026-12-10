@@ -23,6 +23,8 @@ pub struct History {
     destroyed_versions: BTreeMap<String, BTreeSet<u32>>,
     #[serde(skip)]
     requests: BTreeSet<String>,
+    #[serde(skip)]
+    retirements: BTreeMap<String, KeyMetadata>,
 }
 
 impl History {
@@ -49,6 +51,10 @@ impl History {
 
     // A retained request is authoritative even if a crash left active metadata on disk.
     pub(crate) fn apply_requests(&self, key: &mut KeyMetadata) {
+        if let Some(tombstone) = self.retirements.get(key.id.as_str()) {
+            *key = tombstone.clone();
+            return;
+        }
         if let Some(versions) = self.destroyed_versions.get(key.id.as_str()) {
             for version in &mut key.versions {
                 if versions.contains(&version.version) {
@@ -68,6 +74,15 @@ impl History {
     }
 
     pub fn blocks(&self, key: &KeyMetadata) -> bool {
+        if let Some(tombstone) = self.retirements.get(key.id.as_str()) {
+            return match (serde_json::to_value(tombstone), serde_json::to_value(key)) {
+                (Ok(expected), Ok(actual)) => expected != actual,
+                _ => true,
+            };
+        }
+        if key.retirement.is_some() {
+            return true;
+        }
         if self
             .destroyed_versions
             .get(key.id.as_str())
@@ -116,6 +131,10 @@ fn install(dir: &Path, name: &str, content: &[u8], initialize: bool) -> io::Resu
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Checkpoint {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    retention_inventories: BTreeMap<String, crate::retirement::RetentionInventory>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    native_retirements: BTreeMap<String, KeyMetadata>,
     digest: String,
     deployment: String,
     requested: BTreeSet<String>,
@@ -203,6 +222,8 @@ impl Revocations {
         let raw = fs::read_to_string(self.checkpoint_dir.join("checkpoint.sha256"))?;
         if raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(Checkpoint {
+                retention_inventories: BTreeMap::new(),
+                native_retirements: BTreeMap::new(),
                 digest: raw,
                 deployment: String::new(),
                 requested: BTreeSet::new(),
@@ -213,6 +234,7 @@ impl Revocations {
             });
         }
         let cp: Checkpoint = serde_json::from_str(&raw)?;
+        retirement::validate_checkpoint(&cp)?;
         if !canonical_hex(&cp.deployment, 32)
             || !canonical_hex(&cp.digest, 64)
             || cp
@@ -281,6 +303,16 @@ impl Revocations {
             return Err(invalid("revocation authority deployment mismatch"));
         }
         history.requests = cp.requested.clone();
+        if cp
+            .native_retirements
+            .keys()
+            .any(|id| history.terminal.get(id) != Some(&KeyState::Destroyed))
+        {
+            return Err(invalid(
+                "retirement lacks an existing terminal destruction denial",
+            ));
+        }
+        history.retirements = cp.native_retirements.clone();
         Ok(history)
     }
 
@@ -476,11 +508,14 @@ impl Revocations {
                 })
                 .collect(),
             requests: BTreeSet::new(),
+            retirements: BTreeMap::new(),
         };
         let bytes = serde_json::to_vec(&history)?;
         install(&self.journal_dir, "revocations.json", &bytes, true)?;
         self.write_checkpoint(
             &Checkpoint {
+                retention_inventories: BTreeMap::new(),
+                native_retirements: BTreeMap::new(),
                 digest: hex::encode(Sha256::digest(&bytes)),
                 deployment: history.deployment,
                 destroyed_versions: history.destroyed_versions.clone(),
@@ -506,6 +541,12 @@ impl Revocations {
         let mut history = self.checked(&cp)?;
         if history.blocks(key) {
             return Err(invalid("key state conflicts with revocation history"));
+        }
+        if retirement::blocks_new_destruction(&cp, &history, key) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "declared retained reference blocks destruction",
+            ));
         }
         let mut changed = false;
         if !destroyed.is_empty() {
@@ -735,3 +776,6 @@ mod conditional_credential_tests {
             .is_err());
     }
 }
+
+#[path = "revocations_retirement.rs"]
+mod retirement;

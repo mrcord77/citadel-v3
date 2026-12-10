@@ -53,6 +53,7 @@ pub mod rekey_fence;
 )]
 pub mod replay;
 pub mod replay_store;
+pub mod retirement;
 pub mod revocations;
 pub mod root_key_provider;
 pub mod sharded_replay_cache; // P006

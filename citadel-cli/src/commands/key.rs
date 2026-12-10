@@ -11,6 +11,25 @@ use std::sync::Arc;
 
 #[derive(Subcommand, Debug)]
 pub enum KeyAction {
+    /// Compact already-destroyed native leaf metadata into a permanent public tombstone.
+    Retire {
+        id: String,
+        #[arg(long)]
+        operation_id: String,
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(long)]
+        inventory_revision: u64,
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Manage declared native record, backup and metadata references offline.
+    Retention {
+        id: String,
+        #[command(subcommand)]
+        action: super::retirement::RetentionAction,
+    },
+
     /// Display the key hierarchy as an ASCII tree.
     Graph,
 
@@ -102,6 +121,26 @@ pub enum KeyAction {
 
 pub async fn run(ctx: &CliContext, action: KeyAction) -> i32 {
     match action {
+        KeyAction::Retire {
+            id,
+            operation_id,
+            expected_revision,
+            inventory_revision,
+            confirm,
+        } => {
+            super::retirement::retire(
+                ctx,
+                &id,
+                &operation_id,
+                expected_revision,
+                inventory_revision,
+                confirm,
+            )
+            .await
+        }
+        KeyAction::Retention { id, action } => {
+            super::retirement::retention(ctx, &id, &action).await
+        }
         KeyAction::Graph => cmd_graph(ctx).await,
         KeyAction::Inspect { id } => cmd_inspect(ctx, &id).await,
         KeyAction::Dependents { id, version } => super::dependents::run(ctx, &id, version),
@@ -196,7 +235,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
 // ---------------------------------------------------------------------------
 
 async fn cmd_graph(ctx: &CliContext) -> i32 {
-    let keys = match FileBackend::inspect_keys(&ctx.keys_dir()) {
+    let keys = match FileBackend::inspect_effective_keys(&ctx.keys_dir()) {
         Ok(k) => k,
         Err(e) => {
             eprintln!("Error: cannot list keys: {}", e);
@@ -241,7 +280,7 @@ async fn cmd_graph(ctx: &CliContext) -> i32 {
 // ---------------------------------------------------------------------------
 
 async fn cmd_inspect(ctx: &CliContext, id_prefix: &str) -> i32 {
-    let keys = match FileBackend::inspect_keys(&ctx.keys_dir()) {
+    let keys = match FileBackend::inspect_effective_keys(&ctx.keys_dir()) {
         Ok(keys) => keys,
         Err(e) => {
             eprintln!("Error: cannot list keys: {}", e);
@@ -304,6 +343,10 @@ async fn cmd_inspect(ctx: &CliContext, id_prefix: &str) -> i32 {
     println!("  State:           {}", key.state);
     println!("  Current version: {}", key.current_version);
     println!("  Total versions:  {}", key.versions.len());
+    if let Some(receipt) = &key.retirement {
+        println!("  Retired:         {}", receipt.retired_at);
+        println!("  Retirement:      {}", receipt.operation_id);
+    }
     println!("  Usage count:     {}", key.usage_count);
     println!(
         "  Created:         {}",

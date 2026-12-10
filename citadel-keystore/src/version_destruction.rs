@@ -270,6 +270,7 @@ impl Keystore {
                 "unsupported destruction provider or purpose".into(),
             ));
         }
+        self.storage.check_version_retention(id, version)?;
         // Refuse live dependents even when the target was incorrectly classified as
         // a leaf by a custom importer. Storage failures preserve disabled material.
         for child in self.storage.list()? {

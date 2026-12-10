@@ -37,6 +37,35 @@ pub(super) struct Store {
 }
 
 impl Store {
+    pub(super) async fn retire_unbound(
+        &self,
+        keystore: &Keystore,
+        id: &KeyId,
+        operation: &str,
+        expected_revision: u64,
+        inventory_revision: u64,
+        actor: &str,
+    ) -> Result<citadel_keystore::retirement::KeyRetirement, KeystoreError> {
+        let catalog = self.catalog.lock().await;
+        if self.unavailable.load(Ordering::SeqCst) {
+            return Err(KeystoreError::StorageError(
+                "resource catalog unavailable".into(),
+            ));
+        }
+        if catalog
+            .resources
+            .values()
+            .any(|resource| resource.kind == "keys" && resource.id == id.as_str())
+        {
+            return Err(KeystoreError::PolicyViolation(
+                "named resource binding blocks retirement".into(),
+            ));
+        }
+        keystore
+            .retire_key_metadata(id, operation, expected_revision, inventory_revision, actor)
+            .await
+    }
+
     pub fn open(directory: &FsPath) -> Result<Self, String> {
         let lease = citadel_keystore::storage::acquire_store_writer(directory)?;
         let path = directory.join("resource-collections.json");
@@ -379,8 +408,15 @@ async fn create(
         return failure(StatusCode::CONFLICT, "resource already exists");
     }
     if target.kind == "keys" {
-        if let Err(error) = native_key(&state, &target.tenant, &target.id).await {
-            return error;
+        match native_key(&state, &target.tenant, &target.id).await {
+            Ok(metadata) if metadata.retirement.is_some() => {
+                return failure(
+                    StatusCode::CONFLICT,
+                    "retired identity cannot acquire a new binding",
+                )
+            }
+            Ok(_) => {}
+            Err(error) => return error,
         }
         if catalog
             .resources

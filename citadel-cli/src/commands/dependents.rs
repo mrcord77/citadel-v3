@@ -38,7 +38,7 @@ struct DependencyReport {
     dependents: Vec<DirectReference>,
 }
 
-fn canonical_id(id: &str) -> bool {
+pub(super) fn canonical_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()
@@ -46,7 +46,7 @@ fn canonical_id(id: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn fences(data: &Path) -> Result<(fs::File, fs::File), String> {
+pub(super) fn fences(data: &Path) -> Result<(fs::File, fs::File), String> {
     if !fs::symlink_metadata(data)
         .map_err(|_| "selected data directory unavailable")?
         .is_dir()
