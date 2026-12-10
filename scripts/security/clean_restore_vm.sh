@@ -179,7 +179,7 @@ if phase == 'prepare':
                 print('ECDSA_RETIREMENT_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/ecdsa_signing.py').exists():
         run('python3', '/ecdsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ecdsa.json', '--recovery-package', '/package/ecdsa')
-        record = json.loads(Path('/tmp/ecdsa.json', '--recovery-package', '/package/ecdsa').read_text())
+        record = json.loads(Path('/tmp/ecdsa.json').read_text())
         assert record['result'] == 'PASS'
         print('ECDSA_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/ed25519_signing.py').exists():
