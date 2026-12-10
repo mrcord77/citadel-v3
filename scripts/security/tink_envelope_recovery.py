@@ -16,7 +16,7 @@ from managed_objects import http_client
 from tink_envelope import envelope
 
 
-def run(api, store):
+def run(api, store, go=None):
     master, admin = secrets.token_bytes(32), secrets.token_hex(24)
     env = {k:v for k,v in os.environ.items() if not k.startswith("CITADEL_")}
     env.update(CITADEL_ENV="production",CITADEL_REPLAY_STORE="file",CITADEL_MASTER_KEY=master.hex(),
@@ -63,12 +63,24 @@ def run(api, store):
         control("POST",f"/api/keys/{dek}/rotate",{})
         new = app(writer["api_key"]).encrypt(content,aad)
         assert old != new
+        if go:
+            from tink_go_tls import client
+            with client(go,port,dek) as run_go:
+                assert run_go("decrypt",reader["api_key"],old,aad) == content
+                run_go("decrypt",reader["api_key"],old,aad,trusted=False,expected=False)
+                generated = run_go("encrypt",writer["api_key"],content,aad)
+            assert app(reader["api_key"]).decrypt(generated,aad) == content
     with server(api,store,env) as port:
         for blob in (old,new):
             assert app(reader["api_key"]).decrypt(blob,aad) == content
         control("DELETE","/api/auth/keys/"+reader["key_id"])
         denied(lambda: app(reader["api_key"]).decrypt(new,aad))
         assert app(survivor["api_key"]).decrypt(old,aad) == content
+        if go:
+            with client(go,port,dek) as run_go:
+                assert run_go("decrypt",survivor["api_key"],new,aad) == content
+                run_go("decrypt",reader["api_key"],generated,aad,expected=False)
+                run_go("decrypt",survivor["api_key"],generated,b"other",expected=False)
         control("POST",f"/api/keys/{dek}/revoke",dict(reason="withdrawn wrapping key"))
         for blob in (old,new):
             denied(lambda: app(survivor["api_key"]).decrypt(blob,aad))
@@ -76,9 +88,9 @@ def run(api, store):
     print(json.dumps(dict(result="PASS", payload_bytes=len(content), payload_sha256=hashlib.sha256(content).hexdigest(),
                           wrapping_request_plaintext_lengths=wrap_lengths,
                           controls=["wrong AAD","wrong resource","modified payload","revoked reader","revoked wrapping key"],
-                          both_versions_recovered_after_restart=True,api_sha256=hashlib.sha256(Path(api).read_bytes()).hexdigest())))
+                          both_versions_recovered_after_restart=True, python_go_interop_over_tls=bool(go),api_sha256=hashlib.sha256(Path(api).read_bytes()).hexdigest())))
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        run(str(Path(sys.argv[1]).resolve()),Path(tmp))
+        run(str(Path(sys.argv[1]).resolve()),Path(tmp),str(Path(sys.argv[2]).resolve()) if len(sys.argv)>2 else None)

@@ -133,7 +133,8 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/tink-env"
           "$RUNNER_TEMP/tink-env/bin/pip" install --only-binary=:all: tink==1.16.1
-          "$RUNNER_TEMP/tink-env/bin/python" scripts/security/tink_envelope_recovery.py target/debug/citadel-api
+          (cd examples/tink-go && go build -mod=readonly -trimpath -o "$RUNNER_TEMP/citadel-tink-go" .)
+          "$RUNNER_TEMP/tink-env/bin/python" scripts/security/tink_envelope_recovery.py target/debug/citadel-api "$RUNNER_TEMP/citadel-tink-go"
 
       - name: Verify tenant-shared request admission across restarts
         run: python3 scripts/security/tenant_admission.py target/debug/citadel-api

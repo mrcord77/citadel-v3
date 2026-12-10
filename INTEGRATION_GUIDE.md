@@ -61,6 +61,12 @@ python3 examples/tink_envelope.py decrypt "$CITADEL_DATA_KEY_ID" billing/receipt
 cmp receipt.pdf recovered.pdf
 ```
 
+The [Go example](examples/tink-go/main.go) reads the same wrapping format using
+Tink Go. Build with `(cd examples/tink-go && go build -mod=readonly -o /tmp/citadel-tink-go .)`
+and run `/tmp/citadel-tink-go decrypt "$CITADEL_DATA_KEY_ID" billing/receipt generation-2`.
+Pass the ciphertext on standard input. The client uses system TLS trust; the
+cross-language rehearsal also checks rejection of an untrusted test certificate.
+
 Citadel checks access on each unwrap. The application is responsible for protecting
 its plaintext and in-process data keys. The recovery test exercises a 3 MiB object,
 key rotation, restart, reader revocation, wrapping-key revocation, incorrect
