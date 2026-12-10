@@ -553,3 +553,9 @@ async fn rsa_retirement_preserves_tombstone_after_stale_restore() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn secp256k1_retirement_retains_denial() {
+    classical_retirement_preserves_tombstone_after_stale_metadata_restore(KeyType::EcdsaSecp256k1)
+        .await;
+}

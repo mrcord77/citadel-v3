@@ -643,3 +643,9 @@ async fn rsa_destruction_denies_after_stale_metadata_restore() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn secp256k1_destruction_retains_denial() {
+    classical_destruction_denies_signing_after_stale_metadata_restore(KeyType::EcdsaSecp256k1)
+        .await;
+}

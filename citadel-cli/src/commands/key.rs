@@ -54,7 +54,7 @@ pub enum KeyAction {
         #[arg(long)]
         name: String,
 
-        /// Key type: root, domain, kek, dek, hybrid-id, signing, mac, symmetric.
+        /// Key purpose or algorithm ID, for example dek, EcdsaSecp256k1, raw-aes256-gcm.
         #[arg(long, default_value = "dek")]
         key_type: String,
 
@@ -259,6 +259,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "hybrid-id" | "hybrididentity" => Some(KeyType::HybridIdentity),
         "ecdsap256" | "ec-sign-p256-sha256" => Some(KeyType::EcdsaP256),
         "ecdsap384" | "ec-sign-p384-sha384" => Some(KeyType::EcdsaP384),
+        "ecdsasecp256k1" | "ec-sign-secp256k1-sha256" => Some(KeyType::EcdsaSecp256k1),
         "ed25519" | "ec-sign-ed25519" => Some(KeyType::Ed25519),
         "rsaoaep3072sha256" | "rsa-decrypt-oaep-3072-sha256" => Some(KeyType::RsaOaep3072Sha256),
         "signing" | "sign" => Some(KeyType::Signing),

@@ -107,6 +107,7 @@ pub enum KeyType {
     Signing,
     EcdsaP256,
     EcdsaP384,
+    EcdsaSecp256k1,
     /// Pure Ed25519 message-signing key, wrapped under a KEK.
     Ed25519,
     /// Software RSA3072 OAEP decryption with SHA256 and MGF1-SHA256.
@@ -131,6 +132,7 @@ impl fmt::Display for KeyType {
             KeyType::Signing => write!(f, "SIGNING"),
             KeyType::EcdsaP256 => write!(f, "ECDSA-P256"),
             KeyType::EcdsaP384 => write!(f, "ECDSA-P384"),
+            KeyType::EcdsaSecp256k1 => write!(f, "ECDSA-SECP256K1"),
             KeyType::Ed25519 => write!(f, "ED25519"),
             KeyType::RsaOaep3072Sha256 => write!(f, "RSA-OAEP-3072-SHA256"),
             KeyType::Mac => write!(f, "MAC"),

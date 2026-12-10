@@ -14,7 +14,7 @@ from replica_revocation import request, server
 
 
 def run(api, cli, root, key_type="DataEncrypting"):
-    digest_algorithm = {"EcdsaP256": "sha256", "EcdsaP384": "sha384"}.get(key_type)
+    digest_algorithm = {"EcdsaP256": "sha256", "EcdsaP384": "sha384", "EcdsaSecp256k1": "sha256"}.get(key_type)
     if key_type != "DataEncrypting" and digest_algorithm is None:
         raise ValueError("unsupported retirement rehearsal purpose")
     token = secrets.token_hex(32)
