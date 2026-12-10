@@ -158,6 +158,9 @@ jobs:
           (cd citadel-kem && go build -mod=readonly -o "$RUNNER_TEMP/verify-mldsa65" ./interop/verify-mldsa65)
           python3 scripts/security/version_public_keys.py target/debug/citadel-api target/debug/examples/verify_public "$RUNNER_TEMP/public-keys.json" "$RUNNER_TEMP/verify-mldsa65"
 
+      - name: Verify record credential windows across expiry and stale restore
+        run: python3 scripts/security/credential_validity.py target/debug/citadel-api target/debug/citadel --output "$RUNNER_TEMP/credential-validity.json"
+
       - name: Verify delayed destruction, restoration and retained version denial
         run: python3 scripts/security/version_destruction_recovery.py target/debug/citadel-api target/debug/citadel --output "$RUNNER_TEMP/version-destruction.json"
 
@@ -216,8 +219,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y python3-jwt python3-cryptography
-      - run: cargo build --locked -p citadel-api --bin citadel-api --features workload-tokens
+      - run: cargo build --locked -p citadel-api -p citadel-cli --features citadel-api/workload-tokens
       - run: /usr/bin/python3 scripts/security/workload_tokens.py target/debug/citadel-api --tenant-admission
+      - run: /usr/bin/python3 scripts/security/credential_validity.py target/debug/citadel-api target/debug/citadel --workloads --output "$RUNNER_TEMP/workload-validity.json"
 
   stress-tests:
     name: Stress Tests

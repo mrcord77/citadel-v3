@@ -304,7 +304,7 @@ async fn authorize(
     let entry = snapshot
         .keys
         .iter()
-        .find(|entry| entry.id == previous.key_id && entry.active)
+        .find(|entry| entry.id == previous.key_id && entry.usable_at(jiff::Timestamp::now()))
         .ok_or_else(|| failure(StatusCode::UNAUTHORIZED, "credential inactive"))?;
     if !has_scope(
         &entry.scopes,
@@ -330,6 +330,7 @@ async fn authorize(
         }
     }
     Ok(AuthContext {
+        validity: entry.validity,
         key_id: entry.id.clone(),
         key_name: entry.name.clone(),
         scopes: entry.scopes.clone(),

@@ -134,12 +134,13 @@ fn current_context(
     let entry = snapshot
         .keys
         .iter()
-        .find(|entry| entry.id == key_id && entry.active)
+        .find(|entry| entry.id == key_id && entry.usable_at(jiff::Timestamp::now()))
         .ok_or_else(|| failure(StatusCode::UNAUTHORIZED, "credential inactive"))?;
     if !has_scope(&entry.scopes, &scope) {
         return Err(failure(StatusCode::FORBIDDEN, "insufficient scope"));
     }
     Ok(AuthContext {
+        validity: entry.validity,
         key_id: entry.id.clone(),
         key_name: entry.name.clone(),
         scopes: entry.scopes.clone(),

@@ -38,6 +38,8 @@ mod version_destruction;
 #[cfg(feature = "workload-tokens")]
 mod workload_tokens;
 mod credential_admission;
+mod credential_conditions;
+use credential_conditions::ValidityWindow;
 mod tenant_admission;
 mod request_limits;
 mod rate_limiter;
@@ -214,6 +216,8 @@ fn required_scope(path: &str, method: &str) -> Option<Scope> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ApiKeyEntry {
+    #[serde(default, skip_serializing_if = "ValidityWindow::is_unbounded")]
+    validity: ValidityWindow,
     id: String,
     name: String,
     key_hash: String,
@@ -246,6 +250,8 @@ fn credential_revocations(state: &AppState) -> CredentialRevocations {
 
 #[derive(Serialize)]
 struct ApiKeyInfo {
+    #[serde(skip_serializing_if = "ValidityWindow::is_unbounded")]
+    validity: ValidityWindow,
     id: String,
     name: String,
     scopes: Vec<Scope>,
@@ -347,11 +353,11 @@ impl ApiKeyStore {
         if store
             .keys
             .iter()
-            .any(|key| key.allowed_domains.is_none() && !key.scopes.contains(&Scope::Admin))
+            .any(|key| (key.allowed_domains.is_none() && !key.scopes.contains(&Scope::Admin)) || !key.conditions_supported())
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
-                "unscoped non-admin credential",
+                "invalid credential scope or time condition",
             ));
         }
         Ok(store)
@@ -365,13 +371,23 @@ impl ApiKeyStore {
         let mut store =
             Self::read_current(path).inspect_err(|err| report_lookup("credential_file", err))?;
         if let Some((history, deployment)) = authority {
-            let revoked = history
-                .revoked_credentials(deployment)
+            let (revoked, policies) = history
+                .credential_constraints(deployment)
                 .inspect_err(|err| report_lookup("credential_checkpoint", err))?;
             for entry in &mut store.keys {
-                if revoked.contains(&entry.id) {
+                let policy = entry.conditional_policy_digest()?;
+                let matches = match (policies.get(&entry.id), policy.as_ref()) {
+                    (None, None) => true,
+                    (Some(expected), Some(actual)) => expected == actual,
+                    _ => false,
+                };
+                if revoked.contains(&entry.id) || !matches {
                     entry.active = false;
                 }
+            }
+        } else {
+            for entry in &mut store.keys {
+                if !entry.validity.is_unbounded() { entry.active = false; }
             }
         }
         Ok(store)
@@ -442,7 +458,7 @@ impl ApiKeyStore {
     fn authenticate(&self, provided_hash: &[u8; 32]) -> Option<&ApiKeyEntry> {
         let provided_hex = hex::encode(provided_hash);
         self.keys.iter().find(|k| {
-            k.active && {
+            k.usable_at(jiff::Timestamp::now()) && {
                 let stored = k.key_hash.as_bytes();
                 let provided = provided_hex.as_bytes();
                 stored.len() == provided.len() && stored.ct_eq(provided).into()
@@ -454,12 +470,13 @@ impl ApiKeyStore {
         let entry = self
             .keys
             .iter()
-            .find(|entry| entry.id == auth.key_id && entry.active)
+            .find(|entry| entry.id == auth.key_id && entry.usable_at(jiff::Timestamp::now()))
             .ok_or_else(|| Box::new(StatusCode::UNAUTHORIZED.into_response()))?;
         if !entry.scopes.contains(&Scope::Admin) {
             return Err(Box::new(StatusCode::FORBIDDEN.into_response()));
         }
         Ok(AuthContext {
+            validity: entry.validity,
             key_id: entry.id.clone(),
             key_name: entry.name.clone(),
             scopes: entry.scopes.clone(),
@@ -520,6 +537,7 @@ impl ApiKeyStore {
         self.keys
             .iter()
             .map(|k| ApiKeyInfo {
+                validity: k.validity,
                 id: k.id.clone(),
                 name: k.name.clone(),
                 scopes: k.scopes.clone(),
@@ -538,6 +556,7 @@ mod credential_mutation_tests {
 
     fn issuer() -> (ApiKeyStore, AuthContext) {
         let entry = ApiKeyEntry {
+            validity: ValidityWindow::default(),
             id: "ck_0123456789abcdef".into(),
             name: "operator".into(),
             key_hash: "00".repeat(32),
@@ -548,6 +567,7 @@ mod credential_mutation_tests {
             allowed_domains: None,
         };
         let auth = AuthContext {
+            validity: entry.validity,
             key_id: entry.id.clone(),
             key_name: entry.name.clone(),
             scopes: entry.scopes.clone(),
@@ -947,6 +967,7 @@ fn generate_key_id() -> String {
 
 #[derive(Clone, Debug)]
 struct AuthContext {
+    validity: ValidityWindow,
     key_id: String,
     key_name: String,
     scopes: Vec<Scope>,
@@ -1232,6 +1253,12 @@ async fn auth_middleware(
             let credential = credential.or(workload.as_ref());
             match credential {
                 Some(entry) => {
+                    if !entry.validity.is_unbounded() && !credential_conditions::supports_path(&path, &method) {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(ApiError { error: "conditional credential requires a supported native record operation".into(), request_id: Some(new_request_id()) }),
+                        ).into_response();
+                    }
                     // Ingress already charged IP/global budgets; charge only this credential.
                     if !state.rate_limiter.check_credential(&entry.id).await {
                         tracing::warn!(
@@ -1270,6 +1297,7 @@ async fn auth_middleware(
                     }
 
                     let ctx = AuthContext {
+                        validity: entry.validity,
                         key_id: entry.id.clone(),
                         key_name: entry.name.clone(),
                         scopes: entry.scopes.clone(),
@@ -1468,6 +1496,8 @@ struct RevokeReq {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateApiKeyReq {
+    #[serde(default)]
+    validity: ValidityWindow,
     name: String,
     scopes: Vec<String>,
     /// P230: Domain scoping for API keys.
@@ -2357,7 +2387,7 @@ async fn encrypt_for(
                 .into_response();
         }
         // P315/P316: Carry AuthorizedContext through to encrypt_authorized — enforced by construction.
-        Ok(ctx) => ctx,
+        Ok(ctx) => credential_conditions::bound_context(&auth, ctx),
     };
 
     // P316: encrypt_authorized atomically consumes the one-shot capability at
@@ -2481,6 +2511,8 @@ async fn migrate_record_inner(
                 .map_err(|_| StatusCode::FORBIDDEN)?,
         )
     };
+    let reader = credential_conditions::bound_context(auth, reader);
+    let writer = credential_conditions::bound_context(auth, writer);
     let aad = citadel_envelope::Aad::raw(req.aad.as_bytes());
     let ctx = citadel_envelope::Context::raw(req.context.as_bytes());
     let purpose = CiphertextPurpose::StoredRecordV1(record);
@@ -2612,7 +2644,7 @@ async fn decrypt_data_inner(
             )
                 .into_response();
         }
-        Ok(ctx) => ctx,
+        Ok(ctx) => credential_conditions::bound_context(auth, ctx),
     };
 
     let aad = citadel_envelope::Aad::raw(req.aad.as_bytes());
@@ -3309,6 +3341,16 @@ async fn create_api_key(
         _ => {}
     }
 
+    if !req.validity.is_well_formed()
+        || (!req.validity.is_unbounded() && (
+            scopes.iter().any(|scope| !matches!(scope, Scope::RecordRead | Scope::RecordWrite))
+            || credential_revocations(&state).is_none()
+            || req.validity.expires_at.is_some_and(|end| end <= jiff::Timestamp::now())
+        ))
+    {
+        return err("time conditions require a future valid window, record-only domain scope and independent authority").into_response();
+    }
+
     let plaintext_key = generate_api_key();
     let key_hash = match credential_hash(&state, &plaintext_key).await {
         Ok(value) => value,
@@ -3317,6 +3359,7 @@ async fn create_api_key(
     let key_id = generate_key_id();
 
     let entry = ApiKeyEntry {
+        validity: req.validity,
         id: key_id.clone(),
         name: req.name.clone(),
         key_hash: hex::encode(key_hash),
@@ -3328,6 +3371,7 @@ async fn create_api_key(
     };
 
     let issuer = auth.clone();
+    let condition_authority = credential_revocations(&state);
     if let Err(response) = ApiKeyStore::update(
         state.api_keys_path.clone(),
         credential_revocations(&state),
@@ -3341,6 +3385,12 @@ async fn create_api_key(
                 },
             )
             .map_err(Box::new)?;
+            if let Some(digest) = entry.conditional_policy_digest().map_err(|_| Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response()))? {
+                let (authority, deployment) = condition_authority.as_ref()
+                    .ok_or_else(|| Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response()))?;
+                authority.retain_credential_policy_digest(deployment, &entry.id, &digest)
+                    .map_err(|_| Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response()))?;
+            }
             store.add(entry);
             Ok(())
         },
@@ -3876,6 +3926,7 @@ fn bootstrap_api_keys(data_dir: &str) -> (ApiKeyStore, String) {
 
     if let Some(hash_bytes) = resolve_bootstrap_hash() {
         let entry = ApiKeyEntry {
+            validity: ValidityWindow::default(),
             id: "ck_bootstrap".to_string(),
             name: "bootstrap-admin".to_string(),
             key_hash: hex::encode(hash_bytes),

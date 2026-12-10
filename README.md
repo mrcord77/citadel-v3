@@ -24,6 +24,8 @@ For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{recor
 
 Separate HMAC keys authenticate application messages with independent permissions for creating and verifying tags. [MAC operations](docs/HMAC_KEYS.md)
 
+Domain-scoped record credentials can have immutable validity windows backed by an independently retained policy digest. Pinned workload tokens also expire at the native operation boundary. [Conditional credentials](docs/CONDITIONAL_CREDENTIALS.md)
+
 The single-writer Linux profile supports delayed destruction of native leaf versions with separate credential approval, a 24-hour review window, explicit due execution and retained version denial during stale recovery. [Version destruction](docs/VERSION_DESTRUCTION.md)
 
 The single-writer Linux profile supports one-shot scheduled key rotation. An authorized application can keep reading historical records after rotation. Operators can inspect a stopped store and a separately restored backup for child keys that depend on a particular wrapping-key version. Applications can retrieve a retained signing version's public key and verify historical signatures after rotation. [Scheduled rotation](docs/SCHEDULED_ROTATION.md) · [Dependency inspection](docs/NATIVE_DEPENDENCIES.md) · [Native algorithms and public keys](docs/NATIVE_ALGORITHMS.md)

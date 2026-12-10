@@ -43,7 +43,7 @@ fn context(
     let entry = snapshot
         .keys
         .iter()
-        .find(|entry| entry.id == credential && entry.active)
+        .find(|entry| entry.id == credential && entry.usable_at(jiff::Timestamp::now()))
         .ok_or_else(|| failure(StatusCode::FORBIDDEN, "destruction identity inactive"))?;
     if !has_scope(&entry.scopes, &scope) {
         return Err(failure(
@@ -52,6 +52,7 @@ fn context(
         ));
     }
     Ok(AuthContext {
+        validity: entry.validity,
         key_id: entry.id.clone(),
         key_name: entry.name.clone(),
         scopes: entry.scopes.clone(),
