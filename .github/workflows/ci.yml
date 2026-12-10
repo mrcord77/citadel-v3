@@ -115,6 +115,9 @@ jobs:
       - name: Exercise the SQLite customer-key application across restart and revocation
         run: python3 scripts/security/managed_objects_recovery.py target/debug/citadel-api
 
+      - name: Verify tenant-shared request admission across restarts
+        run: python3 scripts/security/tenant_admission.py target/debug/citadel-api
+
       - name: Verify historical key version metadata and tenant isolation
         run: python3 scripts/security/version_metadata.py target/debug/citadel-api
 
@@ -179,6 +182,17 @@ jobs:
         run: python3 scripts/security/file_state_recovery.py target/debug/citadel-api --output "$RUNNER_TEMP/file-state-recovery.json"
 
   # ── Volume and stress tests ──────────────────────────────────────────
+  workload-identity:
+    name: Pinned workload access tokens
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y python3-jwt python3-cryptography
+      - run: cargo build --locked -p citadel-api --bin citadel-api --features workload-tokens
+      - run: /usr/bin/python3 scripts/security/workload_tokens.py target/debug/citadel-api --tenant-admission
+
   stress-tests:
     name: Stress Tests
     runs-on: ubuntu-latest

@@ -33,7 +33,10 @@ mod key_versions;
 mod algorithm_contracts;
 mod rotation_schedule;
 mod version_destruction;
+#[cfg(feature = "workload-tokens")]
+mod workload_tokens;
 mod credential_admission;
+mod tenant_admission;
 mod request_limits;
 mod rate_limiter;
 use rate_limiter::{RateLimiter, rate_limit_config, cleanup_rate_limiter};
@@ -667,7 +670,10 @@ struct AppState {
     api_keys_path: String,
     usage_writer: tokio::sync::mpsc::Sender<(String, jiff::Timestamp)>,
     rate_limiter: RateLimiter,
+    #[cfg(feature = "workload-tokens")]
+    workload_verifier: Option<workload_tokens::Verifier>,
     credential_admission: CredentialAdmission,
+    tenant_admission: tenant_admission::TenantAdmission,
     enforcer: Arc<RwLock<citadel_core::StateEnforcer>>, // P247.1: Runtime enforcement choke point
     /// Pre-computed dummy decrypt material for timing-oracle mitigation. On every
     /// decrypt code path that exits before reaching real crypto (nonexistent key,
@@ -1193,7 +1199,14 @@ async fn auth_middleware(
                 Err(status) => return status.into_response(),
             };
 
-            match store.authenticate(&provided_hash) {
+            let credential = store.authenticate(&provided_hash);
+            #[cfg(feature = "workload-tokens")]
+            let workload = if credential.is_none() {
+                state.workload_verifier.as_ref().and_then(|v| v.authenticate(provided, &store, &path, &method))
+            } else { None };
+            #[cfg(feature = "workload-tokens")]
+            let credential = credential.or(workload.as_ref());
+            match credential {
                 Some(entry) => {
                     // Ingress already charged IP/global budgets; charge only this credential.
                     if !state.rate_limiter.check_credential(&entry.id).await {
@@ -1243,6 +1256,20 @@ async fn auth_middleware(
 
                     // Hold across body collection and endpoint execution. Dropping
                     // this future (including the outer deadline) returns capacity.
+                    let _tenant_permit = match state.tenant_admission.acquire(&key_id) {
+                        Ok(permit) => permit,
+                        Err(tenant_admission::Denied::Unassigned) => return (
+                            StatusCode::FORBIDDEN,
+                            Json(ApiError { error: "credential has no tenant admission assignment".into(),
+                                            request_id: Some(new_request_id()) }),
+                        ).into_response(),
+                        Err(tenant_admission::Denied::Busy) => return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [(header::RETRY_AFTER, "1")],
+                            Json(ApiError { error: "tenant active request capacity exhausted".into(),
+                                            request_id: Some(new_request_id()) }),
+                        ).into_response(),
+                    };
                     let Some(_credential_permit) = state.credential_admission.try_acquire(&key_id) else {
                         return (
                             StatusCode::SERVICE_UNAVAILABLE,
@@ -3842,6 +3869,12 @@ pub async fn build_app() -> Router {
         std::env::var("CITADEL_RATE_LIMIT_BURST"),
     ).expect("invalid rate limiter configuration");
 
+    let tenant_admission = tenant_admission::TenantAdmission::configured().expect("invalid tenant admission policy");
+    #[cfg(feature = "workload-tokens")]
+    let workload_verifier = workload_tokens::Verifier::configured().expect("invalid workload trust");
+    #[cfg(not(feature = "workload-tokens"))]
+    assert!(std::env::var_os("CITADEL_WORKLOAD_TRUST_JSON").is_none(),
+            "workload trust requires the workload-tokens build feature");
     let device_root = device_root::configured().expect("invalid device custody configuration");
     #[cfg(target_os = "linux")]
     let store_directory_lease =
@@ -3981,6 +4014,9 @@ pub async fn build_app() -> Router {
         usage_writer: ApiKeyStore::usage_writer(api_keys_path.clone(), credential_authority),
         api_keys_path,
         rate_limiter: RateLimiter::new(rate_rps, rate_burst),
+        tenant_admission,
+        #[cfg(feature = "workload-tokens")]
+        workload_verifier,
         credential_admission: CredentialAdmission::new(MAX_ACTIVE_PER_CREDENTIAL, MAX_IN_FLIGHT_REQUESTS),
         enforcer, // P247.2: Add enforcer to state
         timing_dummy: TimingDummy::new(),

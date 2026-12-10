@@ -68,7 +68,7 @@ whose previous outcome is unknown. Admission rejection consumes no rate tokens.
 A slot is released when the handler returns a response or its future is dropped,
 including cancellation and errors. `/health` bypasses this bound but retains its
 existing downstream checks. This bounds handler futures, not connections, response
-body streaming, detached work or total memory. It does not introduce tenant
+body streaming, detached work or total memory. By default it does not introduce tenant
 fairness, distributed admission or load/soak qualification.
 
 ## Cooperative request deadline
@@ -113,3 +113,8 @@ handlers that do not use a bounded extractor. It is not a total-memory bound:
 transport frames, buffering overhead, decoded objects and response bodies may
 consume additional memory. Request headers/connections, tenant fairness and
 production load qualification remain separate work.
+
+An operator can enable an additional shared concurrency limit for explicitly
+assigned tenant credentials. See [Native API request limits](REQUEST_LIMITS.md#shared-tenant-concurrency)
+for membership, denial responses and restart behavior. Authentication and
+resource permissions still apply to each credential separately.

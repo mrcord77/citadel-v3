@@ -2,6 +2,8 @@
 
 Citadel exposes a managed-key HTTP API, a Rust envelope library, a CLI and an optional Linux provider service. Select the interface according to which component owns authorization, key lifecycle and persistence.
 
+Applications with a pinned external workload issuer can use [short-lived record access tokens](docs/WORKLOAD_IDENTITY.md).
+
 ## Managed encrypted records
 
 Applications that need Citadel to enforce tenant credentials, rotation and revocation should use the record API. Provision the hierarchy `Root -> Domain -> KeyEncrypting -> DataEncrypting` with an administrator, then issue separate application credentials with the required domain and scopes.
