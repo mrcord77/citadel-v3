@@ -583,8 +583,11 @@ pub struct KeyMetadata {
     pub destroyed_at: Option<Timestamp>,
     /// All versions (current + historical).
     pub versions: Vec<KeyVersion>,
-    /// Current (latest) version number.
+    /// Selected primary version number (not necessarily the newest).
     pub current_version: u32,
+    /// Optimistic revision for primary changes and rotation only. Legacy files start at zero.
+    #[serde(default)]
+    pub primary_revision: u64,
     /// Number of times this key has been used for encryption.
     pub usage_count: u64,
     /// Arbitrary metadata tags.
@@ -592,7 +595,7 @@ pub struct KeyMetadata {
 }
 
 impl KeyMetadata {
-    /// Get the current (latest) version.
+    /// Get the selected primary version.
     pub fn current_key_version(&self) -> Option<&KeyVersion> {
         self.versions
             .iter()

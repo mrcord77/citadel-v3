@@ -35,6 +35,7 @@ pub mod doctor;
 pub mod error;
 pub mod graph;
 pub mod hierarchy;
+pub mod inventory;
 pub mod keystore;
 pub mod migration;
 pub mod policy;

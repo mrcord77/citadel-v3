@@ -12,6 +12,64 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::sync::OnceLock;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PrimaryRequest {
+    version: u32,
+    expected_revision: u64,
+}
+
+fn primary_error(status: StatusCode, message: &str) -> Response {
+    (status, Json(serde_json::json!({"error": message}))).into_response()
+}
+
+async fn primary_access(state: &Shared, auth: &AuthContext, key_id: &str) -> Result<KeyId, Response> {
+    if key_id.len() != 32 || !key_id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+        return Err(primary_error(StatusCode::NOT_FOUND, "key unavailable"));
+    }
+    let id = KeyId::new(key_id);
+    authorize_domain_access(state, auth, Operation::ReadKey, Some(&id)).await
+        .map_err(|_| primary_error(StatusCode::NOT_FOUND, "key unavailable"))?;
+    Ok(id)
+}
+
+pub(super) async fn get_primary(
+    State(state): State<Shared>, Extension(auth): Extension<AuthContext>, Path(key_id): Path<String>,
+) -> Response {
+    let id = match primary_access(&state, &auth, &key_id).await { Ok(id) => id, Err(r) => return r };
+    match state.keystore.get(&id).await {
+        Ok(key) => Json(serde_json::json!({"key_id": key_id, "version": key.current_version,
+            "primary_revision": key.primary_revision})).into_response(),
+        Err(KeystoreError::KeyNotFound(_)) => primary_error(StatusCode::NOT_FOUND, "key unavailable"),
+        Err(_) => primary_error(StatusCode::SERVICE_UNAVAILABLE, "primary unavailable"),
+    }
+}
+
+pub(super) async fn set_primary(
+    State(state): State<Shared>, Extension(auth): Extension<AuthContext>, Path(key_id): Path<String>,
+    request: Result<Json<PrimaryRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let id = match primary_access(&state, &auth, &key_id).await { Ok(id) => id, Err(r) => return r };
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(_) => return primary_error(StatusCode::BAD_REQUEST, "invalid primary request"),
+    };
+    let domain = match authorize_domain_access(&state, &auth, Operation::RotateKey, Some(&id)).await {
+        Ok(domain) => domain.map(|d| d.to_string()), Err(r) => return r,
+    };
+    if state.enforcer.read().await.authorize_api_request(&key_id, domain.as_deref(), "/api/v2/kms/keys/:id/primary", "POST").is_err() {
+        return primary_error(StatusCode::FORBIDDEN, "key management denied");
+    }
+    match state.keystore.select_primary(&id, request.version, request.expected_revision).await {
+        Ok(revision) => Json(serde_json::json!({"key_id": key_id, "version": request.version,
+            "primary_revision": revision})).into_response(),
+        Err(KeystoreError::KeyNotFound(_)) => primary_error(StatusCode::NOT_FOUND, "key unavailable"),
+        Err(KeystoreError::PolicyViolation(_)) | Err(KeystoreError::NotActive(_)) =>
+            primary_error(StatusCode::CONFLICT, "primary selection rejected"),
+        Err(_) => primary_error(StatusCode::SERVICE_UNAVAILABLE, "primary unavailable"),
+    }
+}
+
 // Process-local cursors deliberately expire on restart. No stored key material is used.
 static CURSOR_KEY: OnceLock<[u8; 32]> = OnceLock::new();
 
@@ -140,6 +198,7 @@ pub(super) async fn list(
             version: v.version,
             created_at: v.created_at.to_string(),
             current: key.current_version == v.version,
+            inventory: v.native_inventory(key.key_type),
         })
         .collect();
     Json(serde_json::json!({"versions": versions, "next_page_token": next_page_token}))
@@ -152,6 +211,7 @@ struct VersionMetadata {
     version: u32,
     created_at: String,
     current: bool,
+    inventory: citadel_keystore::inventory::NativeVersionInventory,
 }
 
 pub(super) async fn get(
@@ -194,6 +254,7 @@ pub(super) async fn get(
             version: version.version,
             created_at: version.created_at.to_string(),
             current: key.current_version == number,
+            inventory: version.native_inventory(key.key_type),
         })
         .into_response(),
         None => missing(),

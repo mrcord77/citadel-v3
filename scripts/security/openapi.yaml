@@ -6,6 +6,12 @@ info:
     Post-quantum cryptographic key management server.
     Hybrid X25519 + ML-KEM-768 KEM, AES-256-GCM AEAD, ML-DSA-65 signing.
     4-level key hierarchy: Root → Domain → KEK → DEK.
+    Non-health requests share a per-instance limit of 128 active handlers.
+    Admission exhaustion returns 503 with Retry-After: 1 and an ApiError body
+    (error: request capacity exhausted) before authentication or endpoint execution.
+    Admission does not queue requests; it bounds handlers, not connections or
+    streaming response bodies. Retry-After does not guarantee capacity or safe
+    retry of a mutation with an unknown prior outcome.
 
 servers:
   - url: http://localhost:8443
@@ -21,6 +27,19 @@ components:
       scheme: bearer
 
   schemas:
+    NativeVersionInventory:
+      type: object
+      additionalProperties: false
+      description: Native dispatch metadata, not provider availability or custody. Dual-provider outer keys use the X25519/ML-KEM-768 envelope.
+      required: [purpose, algorithm]
+      properties:
+        purpose:
+          type: string
+          enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign]
+        algorithm:
+          type: string
+          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65]
+
     ApiError:
       type: object
       required: [error]
@@ -40,7 +59,8 @@ components:
 
     Scope:
       type: string
-      enum: [read, encrypt, record-read, record-write, manage, admin]
+      enum: [read, encrypt, data-encrypt, data-decrypt, sign, record-read, record-write, manage, admin]
+      description: Native operations accept data-encrypt, data-decrypt or sign respectively. Legacy encrypt grants all three. Record scopes remain separate; manage does not grant cryptographic use.
 
     GenerateKeyReq:
       type: object
@@ -270,6 +290,28 @@ components:
           type: string
 
   responses:
+    RequestBody413:
+      description: Actual request body exceeds 2097152 bytes (2 MiB); endpoint not executed. Authentication and rate checks run first. Includes JSON/base64 overhead; smaller endpoint limits still apply.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    RequestDeadline504:
+      description: Cooperative 30-second request deadline exceeded. Operation outcome may be unknown; reconcile state before retrying mutations. No automatic retry or rollback. Excludes non-yielding work and response body streaming.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    AdmissionUnavailable503:
+      description: Request capacity exhausted before authentication or endpoint execution; no admission queue.
+      headers:
+        Retry-After:
+          description: Retry hint in seconds, not a capacity guarantee or authorization to retry a mutation with unknown outcome.
+          schema: {type: string, enum: ['1']}
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
     AuthError401:
       description: Missing or invalid bearer token
       content:
@@ -299,21 +341,47 @@ paths:
     get:
       summary: Inspect retained revocation for keys
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200': {description: Operation status}
         '400': {description: Invalid request}
         '401': {description: Unauthorized}
         '403': {description: Forbidden}
         '404': {description: Unknown operation or target}
-        '503': {description: Authority unavailable}
+        '503':
+          description: Authority unavailable or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
     put:
       summary: Submit retained revocation for keys
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200': {description: Operation status}
         '400': {description: Invalid request}
         '401': {description: Unauthorized}
         '403': {description: Forbidden}
         '404': {description: Unknown operation or target}
-        '503': {description: Authority unavailable}
+        '503':
+          description: Authority unavailable or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
         '202': {description: Durably accepted}
 
   /api/v1/revocations/credentials/{id}:
@@ -325,27 +393,59 @@ paths:
     get:
       summary: Inspect retained revocation for credentials
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200': {description: Operation status}
         '400': {description: Invalid request}
         '401': {description: Unauthorized}
         '403': {description: Forbidden}
         '404': {description: Unknown operation or target}
-        '503': {description: Authority unavailable}
+        '503':
+          description: Authority unavailable or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
     put:
       summary: Submit retained revocation for credentials
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200': {description: Operation status}
         '400': {description: Invalid request}
         '401': {description: Unauthorized}
         '403': {description: Forbidden}
         '404': {description: Unknown operation or target}
-        '503': {description: Authority unavailable}
+        '503':
+          description: Authority unavailable or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
 
   /:
     get:
       summary: Dashboard HTML
       security: []
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Dashboard page
           content:
@@ -373,6 +473,12 @@ paths:
     get:
       summary: System status (global admin only)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: System status
           content:
@@ -392,6 +498,12 @@ paths:
     get:
       summary: System metrics (global admin only)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Metrics
           content:
@@ -407,6 +519,12 @@ paths:
     get:
       summary: List keys (filtered by domain scope)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Key list
           content:
@@ -426,6 +544,12 @@ paths:
             schema:
               $ref: '#/components/schemas/GenerateKeyReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '201':
           description: Key generated
           content:
@@ -455,6 +579,90 @@ paths:
         '422':
           $ref: '#/components/responses/UnprocessableEntity422'
 
+  /api/v2/kms/keys/{id}/primary:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+    get:
+      summary: Get selected primary and primary revision (read scope)
+      responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '200':
+          description: Public primary metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, version, primary_revision]
+                properties:
+                  key_id: { type: string }
+                  version: { type: integer, minimum: 1, maximum: 4294967295 }
+                  primary_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        '401': { description: Authentication required }
+        '403': { description: Read scope required }
+        '404': { description: Key unavailable in caller domain }
+        '429': { description: Rate budget exceeded }
+        '503':
+          description: Storage unavailable or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+    post:
+      summary: Select an existing native primary (manage scope)
+      description: Active key and retained non-destroyed version with matching native purpose and algorithm required. Compare-and-set revision covers primary changes and rotation only. Matching current-revision retries are no-ops; stale revisions conflict. Atomicity is limited to one Keystore instance and a single-writer backend. Does not implement per-version enable/disable or a general metadata revision. Older writers must not modify these records because they discard the revision.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version, expected_revision]
+              properties:
+                version: { type: integer, minimum: 1, maximum: 4294967295 }
+                expected_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+      responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '200':
+          description: Selected primary and committed revision
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, version, primary_revision]
+                properties:
+                  key_id: { type: string }
+                  version: { type: integer, minimum: 1, maximum: 4294967295 }
+                  primary_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Management scope or key-state authorization denied }
+        '404': { description: Key unavailable in caller domain }
+        '409': { description: Stale revision or ineligible primary }
+        '429': { description: Rate budget exceeded }
+        '503':
+          description: Storage, history integrity or revision exhaustion failure or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+
   /api/v2/kms/keys/{id}/versions:
     get:
       summary: List public native key version metadata (read scope)
@@ -464,6 +672,10 @@ paths:
         - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
         - { name: page_token, in: query, schema: { type: string, minLength: 80, maxLength: 80 } }
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200':
           description: Bounded page; null next_page_token indicates the last page
           content:
@@ -480,17 +692,27 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [key_id, version, created_at, current]
+                      required: [key_id, version, created_at, current, inventory]
                       properties:
                         key_id: { type: string }
                         version: { type: integer }
                         created_at: { type: string }
                         current: { type: boolean }
+                        inventory: { $ref: '#/components/schemas/NativeVersionInventory' }
         '400': { description: Invalid pagination or expired token }
         '401': { $ref: '#/components/responses/AuthError401' }
         '403': { description: Credential lacks read scope }
         '404': { description: Key unavailable to this caller }
-        '503': { description: Key metadata unavailable }
+        '503':
+          description: Key metadata unavailable or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
 
   /api/v2/kms/keys/{id}/versions/{version}:
     get:
@@ -499,6 +721,10 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
         - { name: version, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 4294967295 } }
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200':
           description: Version metadata at the time of this read
           content:
@@ -506,17 +732,27 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [key_id, version, created_at, current]
+                required: [key_id, version, created_at, current, inventory]
                 properties:
                   key_id: { type: string }
                   version: { type: integer }
                   created_at: { type: string }
                   current: { type: boolean }
+                  inventory: { $ref: '#/components/schemas/NativeVersionInventory' }
         '400': { description: Invalid path parameter }
         '401': { $ref: '#/components/responses/AuthError401' }
         '403': { description: Credential lacks read scope }
         '404': { description: Key or version unavailable to this caller }
-        '503': { description: Key metadata unavailable }
+        '503':
+          description: Key metadata unavailable or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
 
   /api/keys/{id}:
     parameters:
@@ -528,6 +764,12 @@ paths:
     get:
       summary: Get key metadata
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Key metadata
           content:
@@ -559,6 +801,12 @@ paths:
     post:
       summary: Activate a pending key
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Key activated
         '400':
@@ -588,6 +836,12 @@ paths:
     post:
       summary: Rotate an active key
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Key rotated
         '400':
@@ -617,6 +871,12 @@ paths:
                 reason:
                   type: string
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Key revoked
         '400':
@@ -640,6 +900,12 @@ paths:
     post:
       summary: Destroy a revoked key (irreversible)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Key destroyed
         '400':
@@ -667,6 +933,12 @@ paths:
             schema:
               $ref: '#/components/schemas/EncryptReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Encrypted blob
           content:
@@ -702,6 +974,12 @@ paths:
             schema:
               $ref: '#/components/schemas/DecryptReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Decrypted data
           content:
@@ -746,6 +1024,12 @@ paths:
             schema:
               $ref: '#/components/schemas/EncryptReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Encrypted blob
           content:
@@ -789,6 +1073,10 @@ paths:
                 aad: {type: string}
                 context: {type: string}
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200':
           description: Replacement envelope for application-side conditional write
           content:
@@ -798,7 +1086,16 @@ paths:
         '401': {description: Unauthorized}
         '403': {description: Forbidden}
         '429': {description: Rate limited}
-        '503': {description: Authority unavailable}
+        '503':
+          description: Authority unavailable or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
 
   /api/v1/records/{record_id}/decrypt:
     parameters:
@@ -817,6 +1114,12 @@ paths:
             schema:
               $ref: '#/components/schemas/DecryptReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Decrypted data
           content:
@@ -861,6 +1164,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/EncryptReq'}
       responses:
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200':
           description: Encrypted provider-backed record
           headers:
@@ -877,11 +1182,20 @@ paths:
         '401': {$ref: '#/components/responses/AuthError401'}
         '403': {description: Scope, domain, key state or provider binding denied}
         '404': {description: Route unavailable when the build or runtime gate is disabled}
-        '413': {description: Plaintext, associated strings or request body exceeds its limit}
+        '413': {description: "Plaintext, associated strings or request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '415': {$ref: '#/components/responses/UnsupportedMedia415'}
         '422': {$ref: '#/components/responses/UnprocessableEntity422'}
         '429': {description: Rate limited}
-        '503': {description: Credential authority, audit health or enrolled provider unavailable}
+        '503':
+          description: Credential authority, audit health or enrolled provider unavailable or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
 
   /api/v2/records/{record_id}/decrypt:
     parameters:
@@ -901,6 +1215,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/ProviderRecordRead'}
       responses:
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200':
           description: Authenticated UTF-8 plaintext
           content:
@@ -914,9 +1230,18 @@ paths:
         '401': {$ref: '#/components/responses/AuthError401'}
         '403': {description: Scope, domain, key state or provider binding denied}
         '404': {description: Route unavailable when the build or runtime gate is disabled}
-        '413': {description: Request body exceeds its limit}
+        '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '429': {description: Rate limited}
-        '503': {description: Credential authority, audit health or enrolled provider unavailable}
+        '503':
+          description: Credential authority, audit health or enrolled provider unavailable or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
 
   /api/v2/records/{record_id}/migrate/prepare:
     parameters:
@@ -940,6 +1265,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/ProviderRecordMigration'}
       responses:
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '202':
           description: Prepared replacement; destination read verification is pending
           headers:
@@ -955,9 +1282,18 @@ paths:
         '401': {$ref: '#/components/responses/AuthError401'}
         '403': {description: Scope, domain, key state, binding or downgrade denied}
         '404': {description: Route unavailable when the build or runtime gate is disabled}
-        '413': {description: Request body exceeds its limit}
+        '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '429': {description: Rate limited}
-        '503': {description: Credential authority, audit health or enrolled provider unavailable}
+        '503':
+          description: Credential authority, audit health or enrolled provider unavailable or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
 
   /api/v2/records/{record_id}/migrate:
     parameters:
@@ -981,6 +1317,8 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/ProviderRecordMigration'}
       responses:
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200':
           description: Replacement record verified against the source plaintext
           headers:
@@ -997,9 +1335,18 @@ paths:
         '401': {$ref: '#/components/responses/AuthError401'}
         '403': {description: Scope, domain, key state, binding or downgrade denied}
         '404': {description: Route unavailable when the build or runtime gate is disabled}
-        '413': {description: Request body exceeds its limit}
+        '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '429': {description: Rate limited}
-        '503': {description: Credential authority, audit health or enrolled provider unavailable}
+        '503':
+          description: Credential authority, audit health or enrolled provider unavailable or request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
 
   /api/keys/{id}/sign:
     parameters:
@@ -1017,6 +1364,12 @@ paths:
             schema:
               $ref: '#/components/schemas/SignReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Signature
           content:
@@ -1049,6 +1402,12 @@ paths:
             schema:
               $ref: '#/components/schemas/VerifyReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Verification result
           content:
@@ -1083,6 +1442,12 @@ paths:
     get:
       summary: Get the public verifying key for a signing key
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Verifying key
           content:
@@ -1113,6 +1478,12 @@ paths:
             schema:
               $ref: '#/components/schemas/AssertionIssueReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Issued assertion
           content:
@@ -1146,6 +1517,12 @@ paths:
             schema:
               $ref: '#/components/schemas/AssertionVerifyReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Verification result
           content:
@@ -1168,6 +1545,12 @@ paths:
     get:
       summary: Get threat posture (global admin only)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Threat assessment
           content:
@@ -1189,6 +1572,12 @@ paths:
             schema:
               $ref: '#/components/schemas/ThreatEventReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Event recorded
         '400':
@@ -1210,6 +1599,12 @@ paths:
     post:
       summary: Reset threat posture (global admin only)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Threat reset
         '401':
@@ -1223,6 +1618,12 @@ paths:
     get:
       summary: Get active policies (global admin only)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Policy list
         '401':
@@ -1234,6 +1635,12 @@ paths:
     post:
       summary: Trigger key expiry sweep (global admin only)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Expiry results
         '401':
@@ -1247,6 +1654,12 @@ paths:
     get:
       summary: List API keys
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: API key list
           content:
@@ -1266,6 +1679,12 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateApiKeyReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '201':
           description: API key created (plaintext returned ONCE)
           content:
@@ -1309,6 +1728,12 @@ paths:
     delete:
       summary: Revoke an API key
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: API key revoked
         '400':
@@ -1328,6 +1753,12 @@ paths:
     get:
       summary: Show current API key info
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Current key info
           content:

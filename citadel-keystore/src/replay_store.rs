@@ -303,7 +303,30 @@ impl FileReplayStore {
         let mut claims = HashMap::new();
         let data = match std::fs::read_to_string(&path) {
             Ok(data) => Some(data),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Windows can report NotFound for a child of a regular file.
+                // Only a genuinely absent path is an empty first-start store.
+                // Preserve support for not-yet-created directory trees, while
+                // rejecting non-directory ancestors and inaccessible lookups.
+                for ancestor in path.ancestors().skip(1) {
+                    if ancestor.as_os_str().is_empty() {
+                        break;
+                    }
+                    match std::fs::metadata(ancestor) {
+                        Ok(metadata) if metadata.is_dir() => break,
+                        Ok(_) => {
+                            return Err(ReplayError::new("replay parent is not a directory"))
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error) => {
+                            return Err(ReplayError::new(format!(
+                                "cannot inspect replay parent: {error}"
+                            )))
+                        }
+                    }
+                }
+                None
+            }
             Err(error) => {
                 return Err(ReplayError::new(format!(
                     "cannot read replay file '{}': {}",
@@ -1015,6 +1038,11 @@ mod file_replay_tests {
         );
         std::fs::write(&path, "[]").unwrap();
         assert!(FileReplayStore::new(path.join("child"), ttl, true).is_err());
+        assert!(FileReplayStore::new(path.join("missing").join("child"), ttl, true).is_err());
+        assert!(FileReplayStore::new(dir.path(), ttl, true).is_err());
+        assert!(FileReplayStore::new(
+            dir.path().join("missing").join("replay.json"), ttl, true
+        ).is_ok());
     }
 
     #[cfg(unix)]

@@ -16,7 +16,7 @@ use std::time::Duration;
 pub enum RotationTrigger {
     /// Key has been active for longer than this duration.
     Age(Duration),
-    /// Key has been used more than this many times.
+    /// Key has reached this many uses.
     UsageCount(u64),
     /// External signal (e.g., security incident, compliance requirement).
     ExternalSignal(String),
@@ -154,6 +154,16 @@ pub enum PolicyVerdict {
 }
 
 impl PolicyVerdict {
+    pub(crate) fn rotation_reason(&self) -> Option<String> {
+        match self {
+            Self::RotationNeeded { reason } => Some(reason.clone()),
+            Self::UsageLimitExceeded { count, limit } => {
+                Some(format!("usage {} reached limit {}", count, limit))
+            }
+            _ => None,
+        }
+    }
+
     pub fn needs_rotation(&self) -> bool {
         matches!(
             self,
@@ -169,6 +179,10 @@ impl PolicyVerdict {
 
 /// Evaluate a policy against a key's current metadata.
 pub fn evaluate(policy: &KeyPolicy, key: &KeyMetadata) -> PolicyVerdict {
+    evaluate_at(policy, key, Timestamp::now())
+}
+
+fn evaluate_at(policy: &KeyPolicy, key: &KeyMetadata, now: Timestamp) -> PolicyVerdict {
     // Only evaluate active keys for rotation
     if key.state != KeyState::Active {
         return PolicyVerdict::Compliant;
@@ -178,7 +192,7 @@ pub fn evaluate(policy: &KeyPolicy, key: &KeyMetadata) -> PolicyVerdict {
     if policy.enforce_cryptoperiod {
         if let Some(max_lifetime) = policy.max_lifetime {
             if let Some(activated) = key.activated_at {
-                let age = Timestamp::now().duration_since(activated);
+                let age = now.duration_since(activated);
                 let lifetime = jiff::SignedDuration::try_from(max_lifetime)
                     .unwrap_or(jiff::SignedDuration::MAX);
 
@@ -217,6 +231,8 @@ pub fn evaluate(policy: &KeyPolicy, key: &KeyMetadata) -> PolicyVerdict {
         }
     }
 
+    // Warnings must not hide a due trigger later in the policy.
+    let mut warning = None;
     // Check usage count limit
     if let Some(max_count) = policy.max_usage_count {
         if key.usage_count >= max_count {
@@ -226,22 +242,36 @@ pub fn evaluate(policy: &KeyPolicy, key: &KeyMetadata) -> PolicyVerdict {
             };
         }
         // Warn at 90%
-        let threshold = (max_count as f64 * 0.9) as u64;
+        let threshold = ((u128::from(max_count) * 9) / 10) as u64;
         if key.usage_count >= threshold {
-            return PolicyVerdict::Warning {
+            warning = Some(PolicyVerdict::Warning {
                 reason: format!(
                     "usage {}/{} ({}%)",
                     key.usage_count,
                     max_count,
-                    key.usage_count * 100 / max_count
+                    u128::from(key.usage_count) * 100 / u128::from(max_count)
                 ),
-            };
+            });
         }
     }
 
-    // Check age-based triggers
+    // Usage triggers do not depend on an activation timestamp.
+    for trigger in &policy.rotation_triggers {
+        if let RotationTrigger::UsageCount(limit) = trigger {
+            if key.usage_count >= *limit {
+                return PolicyVerdict::RotationNeeded {
+                    reason: format!(
+                        "usage {} reached rotation threshold {}",
+                        key.usage_count, limit
+                    ),
+                };
+            }
+        }
+    }
+
+    // Check all age-based triggers before returning an advisory warning.
     if let Some(activated) = key.activated_at {
-        let age = Timestamp::now().duration_since(activated);
+        let age = now.duration_since(activated);
         for trigger in &policy.rotation_triggers {
             if let RotationTrigger::Age(max_age) = trigger {
                 let maximum_age =
@@ -260,20 +290,20 @@ pub fn evaluate(policy: &KeyPolicy, key: &KeyMetadata) -> PolicyVerdict {
                     (max_age.as_secs() as f64 * 0.9) as u64,
                 ))
                 .unwrap_or(jiff::SignedDuration::MAX);
-                if age >= warn_threshold {
-                    return PolicyVerdict::Warning {
+                if age >= warn_threshold && warning.is_none() {
+                    warning = Some(PolicyVerdict::Warning {
                         reason: format!(
                             "age {} approaching max {}",
                             format_duration(age),
                             format_std_duration(*max_age),
                         ),
-                    };
+                    });
                 }
             }
         }
     }
 
-    PolicyVerdict::Compliant
+    warning.unwrap_or(PolicyVerdict::Compliant)
 }
 
 fn format_duration(d: jiff::SignedDuration) -> String {
@@ -291,5 +321,190 @@ fn format_std_duration(d: Duration) -> String {
         format!("{}d", days)
     } else {
         format!("{}h", d.as_secs() / 3600)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::KeyId;
+
+    fn fixture() -> (KeyPolicy, KeyMetadata, Timestamp) {
+        let now: Timestamp = "2026-12-09T12:00:00Z".parse().unwrap();
+        let mut policy = KeyPolicy::default_dek();
+        policy.enforce_cryptoperiod = false;
+        policy.rotation_triggers = vec![];
+        let key = KeyMetadata {
+            id: KeyId::new("policy-fixture"),
+            name: "fixture".into(),
+            key_type: KeyType::DataEncrypting,
+            state: KeyState::Active,
+            policy_id: Some(policy.id.clone()),
+            parent_id: None,
+            created_at: now,
+            updated_at: now,
+            activated_at: Some(now - jiff::SignedDuration::from_secs(95)),
+            rotated_at: None,
+            revoked_at: None,
+            destroyed_at: None,
+            versions: vec![],
+            current_version: 1,
+            primary_revision: 0,
+            usage_count: 95,
+            tags: Default::default(),
+        };
+        (policy, key, now)
+    }
+
+    #[test]
+    fn due_age_takes_precedence_over_usage_warning() {
+        let (mut policy, key, now) = fixture();
+        policy.max_usage_count = Some(100);
+        policy.rotation_triggers = vec![RotationTrigger::Age(Duration::from_secs(90))];
+        assert!(matches!(
+            evaluate_at(&policy, &key, now),
+            PolicyVerdict::RotationNeeded { .. }
+        ));
+    }
+
+    #[test]
+    fn due_age_takes_precedence_over_warning_in_either_order() {
+        let (mut policy, key, now) = fixture();
+        policy.rotation_triggers = vec![
+            RotationTrigger::Age(Duration::from_secs(100)),
+            RotationTrigger::Age(Duration::from_secs(90)),
+        ];
+        for _ in 0..2 {
+            assert!(matches!(
+                evaluate_at(&policy, &key, now),
+                PolicyVerdict::RotationNeeded { .. }
+            ));
+            policy.rotation_triggers.reverse();
+        }
+    }
+
+    #[test]
+    fn usage_trigger_boundary_without_activation_timestamp() {
+        let (mut policy, mut key, now) = fixture();
+        key.activated_at = None;
+        policy.rotation_triggers = vec![RotationTrigger::UsageCount(95)];
+        for (count, due) in [(94, false), (95, true), (96, true)] {
+            key.usage_count = count;
+            assert_eq!(evaluate_at(&policy, &key, now).needs_rotation(), due);
+        }
+    }
+
+    #[test]
+    fn expiration_then_usage_limit_precede_rotation() {
+        let (mut policy, key, now) = fixture();
+        policy.rotation_triggers = vec![RotationTrigger::UsageCount(1)];
+        policy.max_usage_count = Some(95);
+        policy.max_lifetime = Some(Duration::from_secs(95));
+        policy.enforce_cryptoperiod = true;
+        assert!(matches!(
+            evaluate_at(&policy, &key, now),
+            PolicyVerdict::Expired { .. }
+        ));
+        policy.enforce_cryptoperiod = false;
+        assert!(matches!(
+            evaluate_at(&policy, &key, now),
+            PolicyVerdict::UsageLimitExceeded { .. }
+        ));
+    }
+
+    #[test]
+    fn warning_compliant_and_inactive_controls() {
+        let (mut policy, mut key, now) = fixture();
+        policy.rotation_triggers = vec![RotationTrigger::Age(Duration::from_secs(100))];
+        assert!(matches!(
+            evaluate_at(&policy, &key, now),
+            PolicyVerdict::Warning { .. }
+        ));
+        key.activated_at = Some(now);
+        assert!(matches!(
+            evaluate_at(&policy, &key, now),
+            PolicyVerdict::Compliant
+        ));
+        key.state = KeyState::Revoked;
+        policy.rotation_triggers = vec![RotationTrigger::UsageCount(0)];
+        assert!(matches!(
+            evaluate_at(&policy, &key, now),
+            PolicyVerdict::Compliant
+        ));
+    }
+
+    #[test]
+    fn usage_warning_handles_full_counter_range_and_zero_limit() {
+        let (mut policy, mut key, now) = fixture();
+        policy.max_usage_count = Some(u64::MAX);
+        key.usage_count = u64::MAX - 1;
+        assert!(matches!(
+            evaluate_at(&policy, &key, now),
+            PolicyVerdict::Warning { .. }
+        ));
+        policy.max_usage_count = Some(0);
+        key.usage_count = 0;
+        assert!(matches!(
+            evaluate_at(&policy, &key, now),
+            PolicyVerdict::UsageLimitExceeded { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn rotation_queues_include_usage_limits_and_triggers() {
+        use crate::{InMemoryAuditSink, InMemoryBackend, Keystore, StorageBackend};
+        use std::sync::Arc;
+        let storage = Arc::new(InMemoryBackend::new());
+        let mut ks = Keystore::with_master_key(
+            storage.clone(),
+            Arc::new(InMemoryAuditSink::new()),
+            [0xA7; 32],
+        );
+        let (mut policy, mut key, _) = fixture();
+        // Metadata-only fixture: no secret material or cryptographic operations.
+        key.activated_at = Some(Timestamp::now());
+        policy.max_lifetime = None;
+        policy.max_usage_count = Some(95);
+        storage.put(&key).unwrap();
+        ks.register_policy(policy.clone());
+        for use_trigger in [false, true] {
+            if use_trigger {
+                policy.max_usage_count = None;
+                policy.rotation_triggers = vec![RotationTrigger::UsageCount(95)];
+                ks.register_policy(policy.clone());
+            }
+            assert_eq!(ks.check_rotation_due().await.unwrap()[0].0, key.id);
+            assert_eq!(ks.check_adaptive_rotation_due().await.unwrap()[0].0, key.id);
+        }
+        // Neither advisory warnings nor inactive keys should enter either queue.
+        policy.rotation_triggers.clear();
+        policy.max_usage_count = Some(100);
+        ks.register_policy(policy);
+        assert!(ks.check_rotation_due().await.unwrap().is_empty());
+        assert!(ks.check_adaptive_rotation_due().await.unwrap().is_empty());
+        key.state = KeyState::Revoked;
+        key.usage_count = 100;
+        storage.put(&key).unwrap();
+        assert!(ks.check_rotation_due().await.unwrap().is_empty());
+        assert!(ks.check_adaptive_rotation_due().await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn doctor_distinguishes_expired_due_and_compliant_keys() {
+        use crate::doctor::{check_no_expired_keys, CheckStatus};
+        let (mut policy, mut key, _) = fixture();
+        key.activated_at = Some(Timestamp::now() - jiff::SignedDuration::from_secs(120));
+        policy.max_lifetime = Some(Duration::from_secs(60));
+        policy.enforce_cryptoperiod = true;
+        let check = |p: &KeyPolicy, k: &KeyMetadata| {
+            check_no_expired_keys(&[k.clone()], &[(p.id.as_str().to_string(), p.clone())])
+        };
+        assert_eq!(check(&policy, &key).status, CheckStatus::Fail);
+        policy.enforce_cryptoperiod = false;
+        assert_eq!(check(&policy, &key).status, CheckStatus::Pass);
+        policy.rotation_triggers = vec![RotationTrigger::UsageCount(95)];
+        assert_eq!(check(&policy, &key).status, CheckStatus::Warn);
+        key.state = KeyState::Revoked;
+        assert_eq!(check(&policy, &key).status, CheckStatus::Pass);
     }
 }

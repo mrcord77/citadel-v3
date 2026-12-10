@@ -20,6 +20,11 @@ mod audit_file;
 pub enum AuditAction {
     KeyGenerated,
     KeyActivated,
+    PrimarySelected {
+        previous_version: u32,
+        selected_version: u32,
+        primary_revision: u64,
+    },
     KeyRotated {
         new_version: u32,
     },

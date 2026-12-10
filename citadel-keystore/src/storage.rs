@@ -512,6 +512,7 @@ mod file_backend_concurrency_tests {
             destroyed_at: None,
             versions: Vec::new(),
             current_version: 1,
+            primary_revision: 0,
             usage_count,
             tags: HashMap::new(),
         }

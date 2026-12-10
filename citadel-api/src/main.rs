@@ -18,7 +18,8 @@
 //!
 //! API Key Scopes:
 //!   read    - GET endpoints (status, metrics, keys list, threat, policies)
-//!   encrypt - encrypt/decrypt operations
+//!   encrypt - legacy encryption, decryption and signing bundle
+//!   data-encrypt / data-decrypt / sign - individual native crypto operations
 //!   manage  - key lifecycle (generate, activate, rotate, revoke, destroy)
 //!   admin   - all of the above + API key management
 //!
@@ -46,7 +47,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 use subtle::ConstantTimeEq;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, Semaphore};
 use tower_http::cors::CorsLayer;
 use zeroize::Zeroize;
 
@@ -59,6 +60,11 @@ use zeroize::Zeroize;
 enum Scope {
     Read,
     Encrypt,
+    #[serde(rename = "data-encrypt")]
+    DataEncrypt,
+    #[serde(rename = "data-decrypt")]
+    DataDecrypt,
+    Sign,
     #[serde(rename = "record-read")]
     RecordRead,
     #[serde(rename = "record-write")]
@@ -74,6 +80,9 @@ impl Scope {
             "record-read" => Some(Scope::RecordRead),
             "record-write" => Some(Scope::RecordWrite),
             "encrypt" => Some(Scope::Encrypt),
+            "data-encrypt" => Some(Scope::DataEncrypt),
+            "data-decrypt" => Some(Scope::DataDecrypt),
+            "sign" => Some(Scope::Sign),
             "manage" => Some(Scope::Manage),
             "admin" => Some(Scope::Admin),
             _ => None,
@@ -86,6 +95,9 @@ impl Scope {
             Scope::RecordRead => "record-read",
             Scope::RecordWrite => "record-write",
             Scope::Encrypt => "encrypt",
+            Scope::DataEncrypt => "data-encrypt",
+            Scope::DataDecrypt => "data-decrypt",
+            Scope::Sign => "sign",
             Scope::Manage => "manage",
             Scope::Admin => "admin",
         }
@@ -96,7 +108,10 @@ fn has_scope(granted: &[Scope], required: &Scope) -> bool {
     if granted.contains(&Scope::Admin) {
         return true;
     }
+    // Preserve legacy credentials without giving narrow roles the legacy bundle.
     granted.contains(required)
+        || (granted.contains(&Scope::Encrypt)
+            && matches!(required, Scope::DataEncrypt | Scope::DataDecrypt | Scope::Sign))
 }
 
 fn required_scope(path: &str, method: &str) -> Option<Scope> {
@@ -127,13 +142,16 @@ fn required_scope(path: &str, method: &str) -> Option<Scope> {
     {
         return Some(Scope::RecordRead);
     }
-    if path.ends_with("/encrypt") || path == "/api/decrypt" {
-        return Some(Scope::Encrypt);
+    if path.ends_with("/encrypt") {
+        return Some(Scope::DataEncrypt);
     }
-    // P367 — ML-DSA-65 signing: sign requires Encrypt scope (equivalent sensitivity)
+    if path == "/api/decrypt" {
+        return Some(Scope::DataDecrypt);
+    }
+    // Signing has a distinct permission; legacy Encrypt remains a compatibility bundle.
     // verify and verifying-key require only Read scope (public key operations)
     if path.ends_with("/sign") || path == "/api/assertions/issue" {
-        return Some(Scope::Encrypt);
+        return Some(Scope::Sign);
     }
     if path == "/api/verify" || path.ends_with("/verifying-key") || path == "/api/assertions/verify"
     {
@@ -698,11 +716,37 @@ struct RateLimiter {
     rps_per_key: f64, // P003
     rps_global: f64,  // P003
     burst: u32,
+    // Bound identity tracking independently of the periodic idle cleanup.
+    max_bucket_entries: usize,
 }
 
 struct TokenBucket {
     tokens: f64,
     last_refill: Instant,
+}
+
+fn valid_rate(rate: f64) -> bool {
+    rate.is_finite() && rate >= 0.0 && (rate * 50.0).is_finite()
+}
+
+fn rate_limit_config(
+    rate: Result<String, std::env::VarError>,
+    burst: Result<String, std::env::VarError>,
+) -> Result<(f64, u32), &'static str> {
+    let rate = match rate {
+        Err(std::env::VarError::NotPresent) => 20.0,
+        Ok(value) => value.parse::<f64>().map_err(|_| "invalid CITADEL_RATE_LIMIT_RPS")?,
+        Err(_) => return Err("invalid CITADEL_RATE_LIMIT_RPS encoding"),
+    };
+    if !valid_rate(rate) {
+        return Err("CITADEL_RATE_LIMIT_RPS must be nonnegative with finite tier rates");
+    }
+    let burst = match burst {
+        Err(std::env::VarError::NotPresent) => 50,
+        Ok(value) => value.parse::<u32>().map_err(|_| "invalid CITADEL_RATE_LIMIT_BURST")?,
+        Err(_) => return Err("invalid CITADEL_RATE_LIMIT_BURST encoding"),
+    };
+    Ok((rate, burst))
 }
 
 impl RateLimiter {
@@ -712,6 +756,7 @@ impl RateLimiter {
     /// rps_per_key: requests/sec allowed per API key (default: 100)
     /// rps_global: requests/sec allowed system-wide (default: 1000)
     fn new(rps_per_ip: f64, burst: u32) -> Self {
+        assert!(valid_rate(rps_per_ip), "invalid rate limiter configuration");
         let rps_per_key = rps_per_ip * 5.0; // Authenticated keys get 5x per-IP limit
         let rps_global = rps_per_ip * 50.0; // Global limit = 50x per-IP
 
@@ -719,30 +764,28 @@ impl RateLimiter {
             ip_buckets: Mutex::new(HashMap::new()),
             key_buckets: Mutex::new(HashMap::new()),
             global_bucket: Mutex::new(TokenBucket {
-                tokens: (burst * 10) as f64, // Global burst is 10x larger
+                tokens: f64::from(burst) * 10.0, // Global burst is 10x larger
                 last_refill: Instant::now(),
             }),
             rps_per_ip,
             rps_per_key,
             rps_global,
             burst,
+            max_bucket_entries: 10_000,
         }
     }
 
-    /// P003: Three-tier rate limit check.
-    ///
-    /// ALL three checks must pass:
-    /// 1. IP bucket (prevent single-IP flood)
-    /// 2. API key bucket if key_id provided (prevent key abuse)
-    /// 3. Global bucket (prevent total system overload)
-    ///
-    /// Returns true if request allowed, false if rate limited.
-    async fn check(&self, ip: IpAddr, key_id: Option<&str>) -> bool {
+    /// Charge IP and global admission once, before authentication.
+    /// Denied requests retain charges already made by an earlier tier.
+    async fn check_ingress(&self, ip: IpAddr) -> bool {
         let now = Instant::now();
 
         // Check 1: Per-IP bucket
         {
             let mut buckets = self.ip_buckets.lock().await;
+            if !buckets.contains_key(&ip) && buckets.len() >= self.max_bucket_entries {
+                return false;
+            }
             let bucket = buckets.entry(ip).or_insert(TokenBucket {
                 tokens: self.burst as f64,
                 last_refill: now,
@@ -758,31 +801,12 @@ impl RateLimiter {
             bucket.tokens -= 1.0;
         }
 
-        // Check 2: Per-API-key bucket (if authenticated)
-        if let Some(key) = key_id {
-            let mut buckets = self.key_buckets.lock().await;
-            let bucket = buckets.entry(key.to_string()).or_insert(TokenBucket {
-                tokens: (self.burst * 5) as f64, // Larger burst for authenticated requests
-                last_refill: now,
-            });
-
-            let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
-            bucket.tokens =
-                (bucket.tokens + elapsed * self.rps_per_key).min((self.burst * 5) as f64);
-            bucket.last_refill = now;
-
-            if bucket.tokens < 1.0 {
-                return false; // Key limit exceeded
-            }
-            bucket.tokens -= 1.0;
-        }
-
         // Check 3: Global system bucket
         {
             let mut bucket = self.global_bucket.lock().await;
             let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
             bucket.tokens =
-                (bucket.tokens + elapsed * self.rps_global).min((self.burst * 10) as f64);
+                (bucket.tokens + elapsed * self.rps_global).min(f64::from(self.burst) * 10.0);
             bucket.last_refill = now;
 
             if bucket.tokens < 1.0 {
@@ -791,17 +815,48 @@ impl RateLimiter {
             bucket.tokens -= 1.0;
         }
 
-        true // All three checks passed
+        true
+    }
+
+    /// Charge only the authenticated credential; ingress has already been charged.
+    async fn check_credential(&self, key: &str) -> bool {
+        let now = Instant::now();
+        {
+            let mut buckets = self.key_buckets.lock().await;
+            if !buckets.contains_key(key) && buckets.len() >= self.max_bucket_entries {
+                return false;
+            }
+            let bucket = buckets.entry(key.to_string()).or_insert(TokenBucket {
+                tokens: f64::from(self.burst) * 5.0, // Larger burst for authenticated requests
+                last_refill: now,
+            });
+
+            let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
+            bucket.tokens =
+                (bucket.tokens + elapsed * self.rps_per_key).min(f64::from(self.burst) * 5.0);
+            bucket.last_refill = now;
+
+            if bucket.tokens < 1.0 {
+                return false; // Key limit exceeded
+            }
+            bucket.tokens -= 1.0;
+        }
+
+        true
     }
 }
 
 async fn cleanup_rate_limiter(limiter: &RateLimiter) {
-    let now = Instant::now();
+    // Evict only when recreating a full bucket cannot restore a depleted budget.
+    fn retain(bucket: &TokenBucket, rate: f64, capacity: f64) -> bool {
+        let elapsed = bucket.last_refill.elapsed().as_secs_f64();
+        elapsed < 300.0 || bucket.tokens + elapsed * rate < capacity
+    }
     let mut ip_buckets = limiter.ip_buckets.lock().await;
-    ip_buckets.retain(|_, bucket| now.duration_since(bucket.last_refill).as_secs() < 300);
+    ip_buckets.retain(|_, bucket| retain(bucket, limiter.rps_per_ip, f64::from(limiter.burst)));
     drop(ip_buckets);
     let mut key_buckets = limiter.key_buckets.lock().await;
-    key_buckets.retain(|_, bucket| now.duration_since(bucket.last_refill).as_secs() < 300);
+    key_buckets.retain(|_, bucket| retain(bucket, limiter.rps_per_key, f64::from(limiter.burst) * 5.0));
 }
 
 // ---------------------------------------------------------------------------
@@ -1381,6 +1436,80 @@ async fn audit_health_middleware(
     response
 }
 
+// Bounds active request handlers, not transport connections or response bodies.
+const MAX_IN_FLIGHT_REQUESTS: usize = 128;
+const REQUEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+const MAX_REQUEST_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// Bound actual body bytes before endpoint execution, including handlers that
+/// do not use a bounded extractor. Authentication and rate checks run first.
+async fn request_body_middleware(req: Request, next: Next) -> Response {
+    // Liveness never consumes an incoming body or waits for its completion.
+    if req.uri().path() == "/health" {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    match axum::body::to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
+        Ok(bytes) => next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await,
+        Err(error) => {
+            use std::error::Error;
+            let mut cause: Option<&(dyn Error + 'static)> = Some(&error);
+            let mut oversized = false;
+            while let Some(error) = cause {
+                if error.is::<http_body_util::LengthLimitError>() {
+                    oversized = true;
+                    break;
+                }
+                cause = error.source();
+            }
+            (
+                if oversized { StatusCode::PAYLOAD_TOO_LARGE } else { StatusCode::BAD_REQUEST },
+                Json(ApiError {
+                    error: if oversized { "request body exceeds 2097152 bytes" } else { "request body could not be read" }.into(),
+                    request_id: Some(new_request_id()),
+                }),
+            ).into_response()
+        }
+    }
+}
+
+async fn admission_middleware(
+    State(slots): State<Arc<Semaphore>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    // Liveness is independent of application saturation.
+    if req.uri().path() == "/health" {
+        return next.run(req).await;
+    }
+    let _permit = match slots.try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::RETRY_AFTER, "1")],
+                Json(ApiError {
+                    error: "request capacity exhausted".into(),
+                    request_id: Some(new_request_id()),
+                }),
+            ).into_response();
+        }
+    };
+    // Cooperative deadline includes body extraction and downstream middleware.
+    // Dropping the future cannot undo committed mutations or preempt blocking work.
+    // RAII releases capacity on success, error, cancellation, or deadline expiry.
+    match tokio::time::timeout(REQUEST_DEADLINE, next.run(req)).await {
+        Ok(response) => response,
+        Err(_) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(ApiError {
+                error: "request deadline exceeded; operation outcome may be unknown".into(),
+                request_id: Some(new_request_id()),
+            }),
+        ).into_response(),
+    }
+}
+
 async fn rate_limit_middleware(
     State(state): State<Shared>,
     addr: Option<ConnectInfo<SocketAddr>>,
@@ -1394,9 +1523,8 @@ async fn rate_limit_middleware(
         .map(|a| a.0.ip())
         .unwrap_or_else(|| std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
 
-    // P003: Check IP-level rate limit first (before authentication)
-    // Per-key and global limits are checked in auth_middleware after key is known
-    if !state.rate_limiter.check(ip, None).await {
+    // Charge IP and global budgets once, including unauthenticated requests.
+    if !state.rate_limiter.check_ingress(ip).await {
         state.keystore.record_threat_event(
             ThreatEvent::new(ThreatEventKind::RapidAccessPattern, 0.3)
                 .with_detail(format!("rate limit exceeded: {}", ip)),
@@ -1494,13 +1622,12 @@ async fn auth_middleware(
 
             match store.authenticate(&provided_hash) {
                 Some(entry) => {
-                    // P003: Check per-key and global rate limits now that we know the key
-                    // (IP limit was already checked in rate_limit_middleware)
-                    if !state.rate_limiter.check(addr.ip(), Some(&entry.id)).await {
+                    // Ingress already charged IP/global budgets; charge only this credential.
+                    if !state.rate_limiter.check_credential(&entry.id).await {
                         tracing::warn!(
                             ip = %addr.ip(),
                             key_id = %entry.id,
-                            "per-key or global rate limit exceeded"
+                            "credential rate limit exceeded"
                         );
                         return (
                             StatusCode::TOO_MANY_REQUESTS,
@@ -1905,7 +2032,7 @@ fn parse_threat_kind(s: &str) -> Option<ThreatEventKind> {
 }
 
 fn key_to_response(meta: &KeyMetadata) -> KeyResponse {
-    let ver = meta.versions.last().map(|v| v.version).unwrap_or(0);
+    let ver = meta.current_version;
     KeyResponse {
         id: meta.id.to_string(),
         name: meta.name.clone(),
@@ -2874,7 +3001,7 @@ async fn decrypt_data_inner(
 /// POST /api/keys/:id/sign
 ///
 /// Sign a payload with an ML-DSA-65 signing key.
-/// Requires Scope::Encrypt (signing is as sensitive as decryption — mints trust).
+/// Requires Sign permission (also granted by the legacy Encrypt bundle).
 /// The key must be KeyType::Signing and KeyState::Active.
 ///
 /// Request: { "payload_hex": "<hex>", "context": "<optional>" }
@@ -3107,7 +3234,7 @@ async fn get_verifying_key(
 /// POST /api/assertions/issue
 ///
 /// Issue a Citadel Native Assertion (post-quantum JWT replacement).
-/// Requires Scope::Encrypt (issuing assertions mints trust — same sensitivity as signing).
+/// Requires Sign permission (also granted by the legacy Encrypt bundle).
 ///
 /// Flow:
 ///   1. Authorize sign via StateEnforcer (AuthorizedContext carried through)
@@ -3485,7 +3612,7 @@ async fn create_api_key(
             }
             None => {
                 return err(format!(
-                    "invalid scope '{}' - valid: read, encrypt, record-read, record-write, manage, admin",
+                    "invalid scope '{}' - valid: read, encrypt, data-encrypt, data-decrypt, sign, record-read, record-write, manage, admin",
                     s
                 ))
                 .into_response()
@@ -4121,14 +4248,10 @@ pub async fn build_app() -> Router {
     let seed_demo = std::env::var("CITADEL_SEED_DEMO")
         .map(|v| v == "true")
         .unwrap_or(false);
-    let rate_rps: f64 = std::env::var("CITADEL_RATE_LIMIT_RPS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(20.0);
-    let rate_burst: u32 = std::env::var("CITADEL_RATE_LIMIT_BURST")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(50);
+    let (rate_rps, rate_burst) = rate_limit_config(
+        std::env::var("CITADEL_RATE_LIMIT_RPS"),
+        std::env::var("CITADEL_RATE_LIMIT_BURST"),
+    ).expect("invalid rate limiter configuration");
 
     let device_root = device_root::configured().expect("invalid device custody configuration");
     #[cfg(target_os = "linux")]
@@ -4364,6 +4487,7 @@ pub async fn build_app() -> Router {
         .route("/api/keys", get(list_keys_handler).post(generate_key))
         .route("/api/keys/:id", get(get_key))
         .route("/api/v2/kms/keys/:id/versions", get(key_versions::list))
+        .route("/api/v2/kms/keys/:id/primary", get(key_versions::get_primary).post(key_versions::set_primary))
         .route("/api/v2/kms/keys/:id/versions/:version", get(key_versions::get))
         .route("/api/keys/:id/activate", post(activate_key))
         .route("/api/keys/:id/rotate", post(rotate_key))
@@ -4398,6 +4522,7 @@ pub async fn build_app() -> Router {
         .route("/api/auth/keys", get(list_api_keys).post(create_api_key))
         .route("/api/auth/keys/:id", delete(revoke_api_key))
         .route("/api/auth/whoami", get(whoami))
+        .layer(middleware::from_fn(request_body_middleware))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,
@@ -4410,6 +4535,10 @@ pub async fn build_app() -> Router {
         .layer(middleware::from_fn_with_state(
             state.clone(),
             audit_health_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
+            admission_middleware,
         ))
         .with_state(state);
 
@@ -4959,6 +5088,9 @@ mod integration {
         mac.update(API_KEY_PLAIN.as_bytes());
         hex::encode(mac.finalize().into_bytes())
     }
+
+    include!("granular_scope_tests.rs");
+    include!("bounded_rate_tests.rs");
 
     /// Build a test router: dev mode, memory replay, known API key.
     async fn test_app() -> Router {

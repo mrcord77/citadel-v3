@@ -19,7 +19,7 @@ path = "src/hash_apikey.rs"
 
 [features]
 hqc-records = ["kem-records", "citadel-envelope/experimental-hqc-records"]
-kem-records = ["dep:x-wing", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "citadel-envelope/record-aead"]
+kem-records = ["dep:x-wing", "dep:hyper", "dep:hyper-util", "citadel-envelope/record-aead"]
 mlkem-native = ["citadel-envelope/mlkem-native"]
 default = []
 # Enable Redis-backed distributed replay store.
@@ -32,6 +32,7 @@ redis-backend = ["citadel-keystore/redis-backend"]
 fips = ["citadel-envelope/fips"]
 
 [dependencies]
+http-body-util = "0.1"
 axum = { version = "0.7", features = ["macros"] }
 jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 citadel-envelope = { path = "../citadel-envelope" }
@@ -59,13 +60,13 @@ libc = "0.2"
 x-wing = { version = "=0.1.1", features = ["zeroize", "getrandom"], optional = true }
 hyper = { version = "1", features = ["client", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
-http-body-util = { version = "0.1", optional = true }
 
 [dev-dependencies]
+http-body = "1"
 # In-process HTTP testing via tower::ServiceExt
 tower = { version = "0.4", features = ["util"] }
 http-body-util = "0.1"
 axum = { version = "0.7", features = ["macros"] }
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 serde_json = "1"
 proptest = "1.8.0"

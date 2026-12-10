@@ -1,0 +1,115 @@
+# Native API permissions
+
+New credentials can select `data-encrypt`, `data-decrypt`, or `sign` independently.
+All require an allowed domain unless the credential has `admin`. Existing domain,
+key-state, purpose and revocation checks still apply.
+
+| Permission | Native operations |
+| --- | --- |
+| data-encrypt | POST /api/keys/:id/encrypt |
+| data-decrypt | POST /api/decrypt |
+| sign | POST /api/keys/:id/sign and /api/assertions/issue |
+| read | Public verification, public key retrieval and metadata reads |
+| manage | Key lifecycle; does not grant cryptographic use |
+| encrypt | Compatibility bundle granting data-encrypt, data-decrypt and sign |
+| admin | All permissions, subject to existing domain constraints |
+
+`record-read` and `record-write` remain separate permissions for versioned record
+operations. The new permissions do not grant record access, metadata reads,
+credential management or key lifecycle access. Combine explicit scopes when needed.
+
+Existing `encrypt` credentials retain their broad authority. Provision replacement
+credentials with the required narrow scopes, check the application, then revoke the
+old credentials through the existing credential API. Changing the server binary
+does not narrow existing credentials. Older binaries do not understand the new
+scope values: rollback requires compatible credential records. No stored record or
+ciphertext format changes are introduced.
+
+This is a partial G40/G50 contract. Tenant/project/ring/key/version IAM policies,
+conditional inheritance, policy revisions and test-permissions operations remain
+open. These API-key scopes are not a claim of full resource IAM parity.
+
+## Rate limiter capacity
+
+`CITADEL_RATE_LIMIT_RPS` defaults to 20 only when absent; configured values must
+be nonnegative and finite, including the derived 50x global rate.
+`CITADEL_RATE_LIMIT_BURST` defaults to 50 only when absent and must be a `u32`.
+Malformed values and invalid environment encoding prevent startup rather than
+silently selecting defaults. Zero refill allows only the initial burst; zero burst
+denies rate-limited traffic. Health checks remain exempt. Correct invalid settings
+before restarting; configuration errors do not echo the supplied value.
+
+Each process tracks at most 10,000 IP buckets and 10,000 credential buckets.
+When a map is full, requests requiring a new entry receive the existing 429
+response with Retry-After. Existing entries retain their token budgets; capacity
+pressure never evicts them. Periodic cleanup removes entries idle
+for at least five minutes only when their configured refill would restore the full
+budget. Depleted zero-refill buckets remain until restart; slow-refill buckets
+remain until fully replenished. This prevents cleanup from granting extra tokens. Limits reset on process restart.
+
+This bounds map entry counts, not total service memory. The limits are per process,
+not tenant quotas or distributed enforcement. Capacity exhaustion can deny new
+identities until cleanup. Ingress charges IP and global budgets once before authentication. Authenticated
+requests then charge only their credential budget, shared across client IPs.
+Unauthenticated attempts consume ingress budgets. Denial at a later tier does not
+refund earlier charges. Health checks remain exempt from rate accounting. No throughput,
+load, timing or soak qualification is implied by the deterministic capacity tests.
+
+## Concurrent request admission
+
+Each application instance admits at most 128 non-health request handlers at once.
+Admission is shared across cloned routers and occurs before audit-health checks,
+rate accounting, authentication, body extraction and endpoint execution. Excess
+requests receive HTTP 503 with `Retry-After: 1` and the JSON error
+`request capacity exhausted`; they do not wait in an application admission queue.
+The retry hint is not a promise of capacity or permission to retry a mutation
+whose previous outcome is unknown. Admission rejection consumes no rate tokens.
+
+A slot is released when the handler returns a response or its future is dropped,
+including cancellation and errors. `/health` bypasses this bound but retains its
+existing downstream checks. This bounds handler futures, not connections, response
+body streaming, detached work or total memory. It does not introduce tenant
+fairness, distributed admission or load/soak qualification.
+
+## Cooperative request deadline
+
+Admitted non-health requests have a fixed 30-second deadline starting immediately
+after admission. It covers downstream middleware, authentication, body extraction
+and the handler until it returns a response. Expiry drops the pending future,
+releases its admission slot and returns HTTP 504 with a request ID and JSON error
+`request deadline exceeded; operation outcome may be unknown`. No `Retry-After`
+header is sent and the server does not retry the operation. Rate tokens already
+charged are not refunded. Exact `/health` requests, including query strings,
+bypass this deadline and retain their existing downstream checks.
+
+This is a cooperative Tokio timeout: synchronous CPU/storage work that does not
+yield cannot be interrupted, and detached or blocking tasks can continue. Response
+body streaming and transport setup are outside this deadline. It is not a hard
+wall-clock or total-resource guarantee. A timeout does not roll back changes or
+prove an operation failed before committing; reconcile the operation's state
+before retrying a mutation. Durable idempotency and transactional cancellation
+remain separate requirements. Paused-clock tests qualify control flow only,
+not real-time latency, load or soak behavior.
+
+## Bounded request bodies
+
+Non-health requests have a fixed 2 MiB (2,097,152-byte) body limit. After
+admission, audit, rate and authentication checks, the service buffers actual
+body bytes up to this limit before calling the endpoint. This applies to all
+methods, including handlers that do not read a body; chunked bodies use the
+same limit. Content-Length is not used as the enforcement authority. Existing
+smaller endpoint limits still apply. The limit includes JSON/base64 overhead.
+
+Excess input returns HTTP 413 with a request ID and JSON error
+`request body exceeds 2097152 bytes`. Body read failures return HTTP 400 with
+`request body could not be read`, without transport error details. Neither
+response has Retry-After. These failures do not execute the endpoint, but rate
+charges and earlier middleware effects remain. Authentication failures retain
+their existing precedence. Body collection shares the cooperative request
+deadline and admission slot. Exact `/health` does not collect its request body.
+
+This keeps the existing Axum extractor ceiling explicit and extends it to
+handlers that do not use a bounded extractor. It is not a total-memory bound:
+transport frames, buffering overhead, decoded objects and response bodies may
+consume additional memory. Request headers/connections, tenant fairness and
+production load qualification remain separate work.

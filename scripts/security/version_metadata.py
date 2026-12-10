@@ -17,6 +17,7 @@ def exercise(api, directory):
                CITADEL_RATE_LIMIT_RPS="1000", CITADEL_RATE_LIMIT_BURST="10000",
                CITADEL_API_KEY_HASH=hmac.new(master, admin.encode(), hashlib.sha256).hexdigest())
     checks = 0
+    inventories = {}
     def call(method, path, token, data=None, status=200):
         nonlocal checks
         code, body = request(port, method, path, token, data)
@@ -40,9 +41,10 @@ def exercise(api, directory):
 
     def verify(version, current):
         body = call("GET", path + str(version), reader)
-        if set(body) != {"key_id", "version", "created_at", "current"} or (
+        if set(body) != {"key_id", "version", "created_at", "current", "inventory"} or (
                 body["key_id"], body["version"], body["current"]) != (kid, version, current) or not body["created_at"]:
             raise RuntimeError("Unexpected version metadata")
+        assert body["inventory"] == {"purpose": "envelope-encryption", "algorithm": "citadel-x25519-mlkem768"}
         return body["created_at"]
 
     with server(api, directory, env) as port:
@@ -50,6 +52,33 @@ def exercise(api, directory):
         domain = key("Domain", root)
         other = key("Domain", root)
         kid = key("DataEncrypting", key("KeyEncrypting", domain))
+        # Public mappings at the actual default HTTP boundary. The optional
+        # dual-provider creation route is qualified by its owner team.
+        for kind, parent, suite_field in [
+                ("Root", None, None), ("Domain", root, "wrapping_suite"),
+                ("KeyEncrypting", domain, "wrapping_suite"),
+                ("DataEncrypting", key("KeyEncrypting", domain), "record_suite"),
+                ("HybridIdentity", key("KeyEncrypting", domain), None),
+                ("Signing", key("KeyEncrypting", domain), None)]:
+            for suite in ([None, "x25519-mlkem768", "p384-mlkem1024"] if suite_field else [None]):
+                spec = {"name": "inventory", "key_type": kind}
+                if parent:
+                    spec["parent_id"] = parent
+                if suite:
+                    spec[suite_field] = suite
+                candidate = call("POST", "/api/keys", admin, spec, 201)["key_id"]
+                call("POST", f"/api/keys/{candidate}/activate", admin, {})
+                expected = {"purpose": "asymmetric-sign" if kind == "Signing" else
+                            "hierarchy-protection" if kind in ("Root", "Domain", "KeyEncrypting") else
+                            "envelope-encryption",
+                            "algorithm": "ml-dsa-65" if kind == "Signing" else
+                            "citadel-p384-mlkem1024" if suite == "p384-mlkem1024" else
+                            "citadel-x25519-mlkem768"}
+                candidate_path = f"/api/v2/kms/keys/{candidate}/versions"
+                inventories[candidate_path] = expected
+                assert call("GET", candidate_path + "/1", admin)["inventory"] == expected
+                call("POST", f"/api/keys/{candidate}/rotate", admin, {})
+                assert [v["inventory"] for v in call("GET", candidate_path, admin)["versions"]] == [expected, expected]
         path = f"/api/v2/kms/keys/{kid}/versions/"
         reader = identity("read", domain)
         created_at = verify(1, True)
@@ -84,9 +113,11 @@ def exercise(api, directory):
         assert [v["version"] for v in all_versions["versions"]] == [1, 2, 3]
         assert all_versions["next_page_token"] is None
         for v in all_versions["versions"]:
-            assert set(v) == {"key_id", "version", "created_at", "current"}
+            assert set(v) == {"key_id", "version", "created_at", "current", "inventory"}
             assert v == call("GET", path + str(v["version"]), reader)
     with server(api, directory, env) as port:
+        for candidate_path, expected in inventories.items():
+            assert [v["inventory"] for v in call("GET", candidate_path, admin)["versions"]] == [expected, expected]
         if verify(1, False) != created_at:
             raise RuntimeError("Historical creation time changed after restart")
         verify(2, False)

@@ -1503,6 +1503,7 @@ impl Keystore {
             destroyed_at: None,
             versions: vec![version],
             current_version: 1,
+            primary_revision: 0,
             usage_count: 0,
             tags: HashMap::new(),
         };
@@ -1583,6 +1584,57 @@ impl Keystore {
         Ok(())
     }
 
+    /// Select an existing primary with optimistic concurrency. This is a trusted
+    /// control-plane primitive: callers must authorize key management first.
+    /// Atomicity is scoped to this Keystore instance and a single-writer backend.
+    /// The revision covers primary selection and rotation, not all metadata.
+    pub async fn select_primary(
+        &self,
+        id: &KeyId,
+        version: u32,
+        expected_revision: u64,
+    ) -> Result<u64, KeystoreError> {
+        let _guard = self.lock_mutation(id).await;
+        let mut meta = self.get(id).await?;
+        if meta.state != KeyState::Active {
+            return Err(KeystoreError::NotActive(id.clone()));
+        }
+        if meta.primary_revision != expected_revision {
+            return Err(KeystoreError::PolicyViolation("primary revision conflict".into()));
+        }
+        let mut ids = std::collections::HashSet::new();
+        if meta.versions.iter().any(|v| v.version == 0 || !ids.insert(v.version))
+            || !ids.contains(&meta.current_version)
+        {
+            return Err(KeystoreError::StorageError("invalid version history".into()));
+        }
+        let selected = meta.get_version(version)
+            .ok_or_else(|| KeystoreError::PolicyViolation("primary version unavailable".into()))?;
+        if selected.secret_key_material.is_destroyed()
+            || selected.native_inventory(meta.key_type)
+                != meta.current_key_version().unwrap().native_inventory(meta.key_type)
+        {
+            return Err(KeystoreError::PolicyViolation("primary version unavailable".into()));
+        }
+        // Matching retries are no-ops only at the current revision. Stale retries
+        // conflict even if an intervening change restored the same primary.
+        if meta.current_version == version {
+            return Ok(meta.primary_revision);
+        }
+        let revision = meta.primary_revision.checked_add(1)
+            .ok_or_else(|| KeystoreError::StorageError("primary revision exhausted".into()))?;
+        let previous_version = meta.current_version;
+        meta.current_version = version;
+        meta.primary_revision = revision;
+        meta.updated_at = Timestamp::now();
+        self.storage.put(&meta)?;
+        self.audit.record(AuditEvent::key_event(id, meta.key_type, meta.state,
+            AuditAction::PrimarySelected {
+                previous_version, selected_version: version, primary_revision: revision,
+            }));
+        Ok(revision)
+    }
+
     pub async fn rotate(&self, id: &KeyId) -> Result<KeyId, RotateError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(RotateError)?;
@@ -1591,7 +1643,32 @@ impl Keystore {
             return Err(RotateError(KeystoreError::NotActive(id.clone())));
         }
 
+        // Version identity is independent of the selected primary. Validate the
+        // retained history before generating or unwrapping any secret material.
+        let mut version_ids = std::collections::HashSet::new();
+        for version in &meta.versions {
+            if version.version == 0 || !version_ids.insert(version.version) {
+                return Err(RotateError(KeystoreError::StorageError(
+                    "invalid version history".into(),
+                )));
+            }
+        }
+        if !version_ids.contains(&meta.current_version) {
+            return Err(RotateError(KeystoreError::StorageError(
+                "missing current version".into(),
+            )));
+        }
+        let new_version_num = version_ids.iter().max().copied()
+            .and_then(|version| version.checked_add(1))
+            .ok_or_else(|| RotateError(KeystoreError::StorageError(
+                "version number exhausted".into(),
+            )))?;
+
         // Fail-closed master key check.
+        let primary_revision = meta.primary_revision.checked_add(1)
+            .ok_or_else(|| RotateError(KeystoreError::StorageError(
+                "primary revision exhausted".into(),
+            )))?;
         if !self.has_root_custody() {
             let dev_mode = std::env::var("CITADEL_ALLOW_PLAINTEXT_KEYS").as_deref() == Ok("1")
                 && std::env::var("CITADEL_ENV").as_deref() == Ok("development");
@@ -1634,7 +1711,6 @@ impl Keystore {
         } else {
             self.encryption_keypair(record_suite)
         };
-        let new_version_num = meta.current_version + 1;
         let now = Timestamp::now();
 
         // V2: re-use the same parent for rotation (hierarchy is preserved).
@@ -1663,6 +1739,7 @@ impl Keystore {
         // Rotated state (cannot encrypt). Single put eliminates that window.
         meta.versions.push(new_version);
         meta.current_version = new_version_num;
+        meta.primary_revision = primary_revision;
         meta.state = KeyState::Active; // stays Active — new version is live
         meta.activated_at = Some(now);
         meta.rotated_at = Some(now); // records when the rotation occurred
@@ -2277,7 +2354,7 @@ impl Keystore {
             if let Some(pid) = &meta.policy_id {
                 if let Some(policy) = self.policies.get(pid.as_str()) {
                     let verdict = policy::evaluate(policy, &meta);
-                    if let policy::PolicyVerdict::RotationNeeded { reason } = verdict {
+                    if let Some(reason) = verdict.rotation_reason() {
                         due.push((meta.id.clone(), reason));
                     }
                 }
@@ -2584,6 +2661,12 @@ impl Keystore {
                 state = ?meta.state,
                 "decrypt: key state does not permit decryption"
             );
+            return Err(DecryptError("operation failed".into()));
+        }
+
+        // Match the encryption purpose gate before decoding, replay claims or
+        // unwrapping any secret. Hierarchy and signing keys are not data keys.
+        if !matches!(meta.key_type, KeyType::DataEncrypting | KeyType::HybridIdentity) {
             return Err(DecryptError("operation failed".into()));
         }
 
@@ -2971,7 +3054,7 @@ impl Keystore {
                 if let Some(base_policy) = self.policies.get(pid.as_str()) {
                     let adapted = PolicyAdapter::adapt(base_policy, level);
                     let verdict = policy::evaluate(&adapted, &meta);
-                    if let policy::PolicyVerdict::RotationNeeded { reason } = verdict {
+                    if let Some(reason) = verdict.rotation_reason() {
                         due.push((
                             meta.id.clone(),
                             format!("{} [threat:{}]", reason, level.label()),
@@ -3116,6 +3199,7 @@ impl Keystore {
             destroyed_at: None,
             versions: vec![version],
             current_version: 1,
+            primary_revision: 0,
             usage_count: 0,
             tags: HashMap::new(),
         };
@@ -3404,3 +3488,7 @@ mod record_format_tests {
         assert_eq!(message.as_bytes(), b"d:ab");
     }
 }
+
+#[cfg(test)]
+#[path = "native_inventory_tests.rs"]
+mod native_inventory_tests;
