@@ -270,6 +270,8 @@ def restore(api, cli, package):
         # the API's intentionally uniform public error message.
         without_claims = work / "no-replay-control"
         backup_command(cli, without_claims, env, restore_action, package / f"retained-{index}.ctdlbak")
+        if Path("/audit-witness-enabled").exists():
+            shutil.copy2(witness / "citadel-audit.jsonl", without_claims / "citadel-audit.jsonl")
         with server(api, without_claims, env) as port:
             for name in ("consumed", "live"):
                 status, body = request(port, "POST", "/api/decrypt", fixture["survivor"],
