@@ -16,3 +16,7 @@ The JSON receipt records the executable SHA-256, timestamps, actual claim respon
 A process kill does not emulate storage power loss. A local hash chain detects incomplete lines, inconsistent sequence numbers and broken links. Whole-log replacement and removal of a valid suffix require an independently retained checkpoint to detect. The existing revocation checkpoint protects its revocation history separately from the service audit chain.
 
 The scenario qualifies the single-writer file profile. The optional PostgreSQL replay adapter has its own qualification. Shared native key-state transactions and multi-writer key fencing require additional implementation and tests under A4. Multiple API processes using separate data directories and shared credential authority do not establish shared transactional key state.
+
+## Audit write failure on native data operations
+
+The native keystore checks audit health before envelope, managed AES, MAC and signing operations. It requires a successful event append before returning ciphertext, plaintext, a signature or a verification result. These checks also apply when an application calls the Rust keystore directly. File-backed audit chains latch a write failure until recovery. A completed usage reservation or replay claim can survive a withheld response. Preserve the audit file and retained replay state when recovering. A custom audit sink determines its durability guarantees through the fallible append interface.

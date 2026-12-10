@@ -2638,6 +2638,8 @@ impl Keystore {
         purpose: CiphertextPurpose<'_>,
     ) -> Result<EncryptedBlob, EncryptError> {
         let _guard = self.lock_mutation(key_id).await;
+        self.audit_health()
+            .map_err(|e| EncryptError(e.to_string()))?;
         let mut meta = self
             .get(key_id)
             .await
@@ -2752,14 +2754,15 @@ impl Keystore {
             .put(&meta)
             .map_err(|e| EncryptError(e.to_string()))?;
 
-        self.audit.record(AuditEvent::key_event(
+        self.record_required_operation(AuditEvent::key_event(
             key_id,
             meta.key_type,
             meta.state,
             AuditAction::EncryptionPerformed {
                 key_version: meta.current_version,
             },
-        ));
+        ))
+        .map_err(|e| EncryptError(e.to_string()))?;
 
         Ok(EncryptedBlob {
             key_id: key_id.as_str().to_string(),
@@ -2892,6 +2895,8 @@ impl Keystore {
     ) -> Result<Vec<u8>, DecryptError> {
         let key_id = KeyId::new(&blob.key_id);
         let _guard = self.lock_mutation(&key_id).await;
+        self.audit_health()
+            .map_err(|_| DecryptError("operation failed".into()))?;
 
         // P004: All decrypt errors must be uniform to prevent information leakage
         // Log details internally, return opaque error to caller
@@ -3089,7 +3094,7 @@ impl Keystore {
             })?;
 
         let bound_aad = purpose.bound_aad(&domain_id, &key_id, blob.key_version, aad);
-        let plaintext = self
+        let mut plaintext = self
             .open_for_version(&key_version, &sk_bytes, &ciphertext, &bound_aad, context)
             .ok_or_else(|| {
                 self.record_threat_event(
@@ -3115,14 +3120,18 @@ impl Keystore {
         // P319: Slot was claimed before decrypt. Successful decryption keeps
         // the claim — no release needed. TTL expiry handles slot cleanup.
 
-        self.audit.record(AuditEvent::key_event(
+        self.record_required_operation(AuditEvent::key_event(
             &key_id,
             meta.key_type,
             meta.state,
             AuditAction::DecryptionPerformed {
                 key_version: blob.key_version,
             },
-        ));
+        ))
+        .map_err(|_| {
+            plaintext.zeroize();
+            DecryptError("operation failed".into())
+        })?;
 
         Ok(plaintext)
     }
@@ -3521,6 +3530,7 @@ impl Keystore {
         message: &[u8],
     ) -> Result<SignedPayload, SignError> {
         let _guard = self.lock_mutation(key_id).await;
+        self.audit_health().map_err(|e| SignError(e.to_string()))?;
         let meta = self
             .get(key_id)
             .await
@@ -3586,7 +3596,7 @@ impl Keystore {
         let sig_bytes = citadel_signer::dsa::sign_message(&seed_bytes, message)
             .map_err(|e| SignError(format!("ML-DSA sign failed: {}", e)))?;
 
-        self.audit.record(AuditEvent::key_event(
+        self.record_required_operation(AuditEvent::key_event(
             key_id,
             meta.key_type,
             meta.state,
@@ -3594,7 +3604,8 @@ impl Keystore {
                 key_version: kv.version,
                 payload_bytes: message.len(),
             },
-        ));
+        ))
+        .map_err(|e| SignError(e.to_string()))?;
 
         Ok(SignedPayload {
             key_id: key_id.as_str().to_string(),
@@ -3629,6 +3640,8 @@ impl Keystore {
         signed_payload: &SignedPayload,
     ) -> Result<bool, VerifyError> {
         let _guard = self.lock_mutation(key_id).await;
+        self.audit_health()
+            .map_err(|e| VerifyError(e.to_string()))?;
         let meta = self
             .get(key_id)
             .await
@@ -3672,7 +3685,7 @@ impl Keystore {
         let valid = citadel_signer::dsa::verify_message(&vk_bytes, message, &sig_bytes)
             .map_err(|e| VerifyError(format!("ML-DSA verify failed: {}", e)))?;
 
-        self.audit.record(AuditEvent::key_event(
+        self.record_required_operation(AuditEvent::key_event(
             key_id,
             meta.key_type,
             meta.state,
@@ -3680,7 +3693,8 @@ impl Keystore {
                 key_version: signed_payload.key_version,
                 valid,
             },
-        ));
+        ))
+        .map_err(|e| VerifyError(e.to_string()))?;
 
         Ok(valid)
     }
@@ -3764,6 +3778,10 @@ mod mac;
 pub use mac::MacOutput;
 #[path = "version_destruction.rs"]
 mod version_destruction;
+
+#[cfg(test)]
+#[path = "operation_audit_tests.rs"]
+mod operation_audit_tests;
 
 #[path = "managed_aes.rs"]
 mod managed_aes;

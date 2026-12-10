@@ -89,7 +89,7 @@ impl Keystore {
         self.storage
             .put(&meta)
             .map_err(|e| SignError(e.to_string()))?;
-        self.audit.record(AuditEvent::key_event(
+        self.record_required_operation(AuditEvent::key_event(
             &id,
             meta.key_type,
             meta.state,
@@ -97,8 +97,8 @@ impl Keystore {
                 key_version: version,
                 payload_bytes: digest.len(),
             },
-        ));
-        self.audit_health().map_err(|e| SignError(e.to_string()))?;
+        ))
+        .map_err(|e| SignError(e.to_string()))?;
         Ok(SignedPayload {
             key_id: id.to_string(),
             key_version: version,
