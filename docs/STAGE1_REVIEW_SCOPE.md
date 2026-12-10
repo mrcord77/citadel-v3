@@ -8,6 +8,7 @@ The local branch now also includes raw AES-GCM, RSA-OAEP-3072/SHA-256 and native
 
 | Operation | API and storage boundary | Behavior exercised |
 |---|---|---|
+| Envelope and stored-record operations | [Record handlers](../citadel-api/src/record_operations.rs) | Covers replay-protected decrypt, repeated authorized stored reads and migration. The router and shared decrypt response floor remain in the API main module. |
 | Managed AES | [API](../citadel-api/src/managed_aes.rs) and [keystore](../citadel-keystore/src/managed_aes.rs) | The retained usage limit survived a stale restore. Historical keys recovered the original invoice bytes. |
 | ECDSA | [HTTP](../citadel-api/src/ecdsa_operations.rs), [authorized keystore operation](../citadel-keystore/src/ecdsa_keys.rs), [signature implementation](../citadel-signer/src/classical.rs) | OpenSSL verified both curves against the original invoice after rotation and restore. A revoked key could no longer sign. |
 | Ed25519 | [HTTP](../citadel-api/src/ed25519_operations.rs), [authorized classical operations](../citadel-keystore/src/ecdsa_keys.rs), [primitive adapter](../citadel-signer/src/ed25519.rs) | Candidate cb218eb signs exact bounded messages, exports historical keys and retains denials on restore. OpenSSL independently verifies binary and empty messages. |
