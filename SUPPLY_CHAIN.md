@@ -25,6 +25,8 @@ The root [Cargo.lock](Cargo.lock), service [go.mod](citadel-kem/go.mod),
 independent-client [Cargo.lock](citadel-kem/interop/Cargo.lock) and
 [HQC build script](citadel-kem/hqc/build.sh) control the exact dependency inputs.
 
+RustCrypto's published security warning for the selected 0.3.3 release states that the ML-KEM implementation has never undergone independent audit. Citadel's local test evidence covers known-answer vectors, interoperability and recovery. An assessment of this provider and its use in Citadel remains an external assurance requirement. [Version-pinned upstream documentation](https://docs.rs/ml-kem/0.3.3/ml_kem/#%EF%B8%8F-security-warning).
+
 The 0.3.4 RustCrypto candidate passed functional vectors and randomized
 roundtrips. The recorded eight-reader throughput bound missed the release
 acceptance criterion. The selected 0.3.3 pin remains. See [provider decisions](PROVIDER_DECISION_LOG.md)
