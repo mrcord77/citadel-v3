@@ -96,6 +96,8 @@ pub enum OperationType {
     /// Managed AES uses request-bound secret operations distinct from envelopes.
     ManagedAes,
     RawGcm,
+    /// Version-bound native RSA-OAEP decryption.
+    RsaOaep,
 }
 
 /// P329: ReplayToken removed — replay authority belongs to ReplayStore::claim()
@@ -136,6 +138,9 @@ pub enum OperationParams {
     RawGcm {
         request_hash: [u8; 32],
     },
+    RsaOaep {
+        request_hash: [u8; 32],
+    },
 }
 
 #[path = "symmetric_authorization.rs"]
@@ -144,6 +149,8 @@ pub use symmetric_authorization::SymmetricRequest;
 #[path = "raw_gcm_authorization.rs"]
 mod raw_gcm_authorization;
 pub use raw_gcm_authorization::RawGcmRequest;
+#[path = "rsa_authorization.rs"]
+mod rsa_authorization;
 
 fn mac_request_hash(message: &[u8], verification: Option<(u32, &[u8])>) -> [u8; 32] {
     use sha2::{Digest, Sha256};

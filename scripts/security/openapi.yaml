@@ -5,7 +5,7 @@ info:
   description: |
     Post-quantum cryptographic key management server.
     Hybrid X25519 + ML-KEM-768 KEM, AES-256-GCM AEAD, ML-DSA-65 signing.
-    4-level key hierarchy: Root → Domain → KEK → DEK.
+    4-level key hierarchy: Root â†’ Domain â†’ KEK â†’ DEK.
     Non-health requests share a per-instance limit of 128 active handlers.
     Admission exhaustion returns 503 with Retry-After: 1 and an ApiError body
     (error: request capacity exhausted) before authentication or endpoint execution.
@@ -207,10 +207,10 @@ components:
       properties:
         purpose:
           type: string
-          enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign, mac, managed-symmetric-encryption, raw-symmetric-encryption]
+          enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign, mac, managed-symmetric-encryption, raw-symmetric-encryption, asymmetric-decrypt]
         algorithm:
           type: string
-          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm, aes128-gcm, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-ed25519]
+          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm, aes128-gcm, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-ed25519, rsa-decrypt-oaep-3072-sha256]
 
     ApiError:
       type: object
@@ -223,7 +223,7 @@ components:
 
     KeyType:
       type: string
-      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, Mac, Symmetric, RawAes128Gcm, RawAes256Gcm, EcdsaP256, EcdsaP384, Ed25519]
+      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, Mac, Symmetric, RawAes128Gcm, RawAes256Gcm, EcdsaP256, EcdsaP384, Ed25519, RsaOaep3072Sha256]
 
     KeyState:
       type: string
@@ -231,7 +231,7 @@ components:
 
     Scope:
       type: string
-      enum: [read, encrypt, data-encrypt, data-decrypt, sign, mac-sign, mac-verify, record-read, record-write, outbox-deliver, key-handle, manage, admin]
+      enum: [read, encrypt, data-encrypt, data-decrypt, asymmetric-decrypt, sign, mac-sign, mac-verify, record-read, record-write, outbox-deliver, key-handle, manage, admin]
       description: Native operations accept their separate scopes. Legacy encrypt grants data-encrypt, data-decrypt and sign. MAC and record scopes remain separate; manage does not grant cryptographic use.
 
     GenerateKeyReq:
@@ -832,6 +832,40 @@ paths:
         '503': {$ref: '#/components/responses/AdmissionUnavailable503'}
         '504': {$ref: '#/components/responses/RequestDeadline504'}
 
+  /api/v2/kms/keys/{id}/asymmetric-decrypt:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Decrypt an external RSA-3072 OAEP ciphertext using the specified version
+      description: Requires asymmetric-decrypt scope and access to the key domain. The software profile uses SHA-256 for OAEP and MGF1 with an empty label. Conditional credentials are unsupported.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [key_version, ciphertext_hex]
+              properties:
+                key_version: {type: integer, minimum: 1, maximum: 4294967295}
+                ciphertext_hex: {type: string, minLength: 768, maxLength: 768, pattern: '^[a-fA-F0-9]{768}$'}
+      responses:
+        '200':
+          description: Up to 318 recovered bytes encoded as lowercase hex
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [plaintext_hex]
+                properties:
+                  plaintext_hex: {type: string, maxLength: 636, pattern: '^(?:[0-9a-f]{2})*$'}
+        '400': {description: Operation failed}
+        '401': {description: Credential unavailable}
+        '403': {description: Permission denied}
+        '429': {description: Request limit reached}
+        '503': {description: Required service unavailable}
+
   /api/v2/kms/keys/{id}/sign-digest:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
@@ -905,13 +939,13 @@ paths:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
       - {name: version, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 4294967295}}
     get:
-      summary: Export the public key of a retained signing version
+      summary: Export the public key of a retained signing or asymmetric-decryption version
       parameters:
         - {name: format, in: query, schema: {type: string, enum: [raw, spki-der, spki-pem]}}
-      description: Requires read scope and domain access. Enabled versions of active or rotated signing keys. ML-DSA and pure Ed25519 default to raw. ECDSA supports DER (default) and PEM. Ed25519 also supports DER and PEM. SHA-256 covers the decoded raw or DER bytes, or the exact ASCII PEM text including its final newline.
+      description: Requires read scope and domain access. Enabled versions of active or rotated keys. RSA-3072 OAEP public keys support SPKI DER (default) and PEM. ML-DSA and pure Ed25519 default to raw. ECDSA supports DER (default) and PEM. Ed25519 also supports DER and PEM. SHA-256 covers the decoded raw or DER bytes, or the exact ASCII PEM text including its final newline.
       responses:
         '200':
-          description: Historical or current signing public key
+          description: Historical or current public key
           content:
             application/json:
               schema:
@@ -921,15 +955,25 @@ paths:
                 properties:
                   key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
                   version: {type: integer, minimum: 1}
-                  purpose: {const: asymmetric-sign}
-                  algorithm: {enum: [ml-dsa-65, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-ed25519]}
+                  purpose: {enum: [asymmetric-sign, asymmetric-decrypt]}
+                  algorithm: {enum: [ml-dsa-65, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-ed25519, rsa-decrypt-oaep-3072-sha256]}
                   format: {enum: [RFC-8032-raw, FIPS-204-raw, SubjectPublicKeyInfo-DER, SubjectPublicKeyInfo-PEM]}
                   encoding: {enum: [hex, pem]}
                   public_key_hex: {type: string, pattern: '^[0-9a-f]+$'}
-                  public_key_bytes: {enum: [32, 44, 113, 1952, 1974, 2726, 91, 120, 178, 215]}
+                  public_key_bytes: {enum: [32, 44, 113, 1952, 1974, 2726, 91, 120, 178, 215, 422, 625]}
                   public_key_pem: {type: string, minLength: 113, maxLength: 2726}
                   sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                allOf:
+                  - if: {properties: {algorithm: {const: rsa-decrypt-oaep-3072-sha256}}}
+                    then: {properties: {purpose: {const: asymmetric-decrypt}}}
+                    else: {properties: {purpose: {const: asymmetric-sign}}}
                 oneOf:
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: rsa-decrypt-oaep-3072-sha256}, format: {const: SubjectPublicKeyInfo-DER}, encoding: {const: hex}, public_key_bytes: {const: 422}, public_key_hex: {minLength: 844, maxLength: 844}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: rsa-decrypt-oaep-3072-sha256}, format: {const: SubjectPublicKeyInfo-PEM}, encoding: {const: pem}, public_key_bytes: {const: 625}, public_key_pem: {minLength: 625, maxLength: 625}}
                   - required: [public_key_hex]
                     not: {required: [public_key_pem]}
                     properties: {algorithm: {const: ec-sign-ed25519}, encoding: {const: hex}, format: {const: RFC-8032-raw}, public_key_bytes: {const: 32}, public_key_hex: {minLength: 64, maxLength: 64}}
@@ -1901,7 +1945,7 @@ paths:
     post:
       summary: Decrypt data
       description: |
-        All error paths return 400 "operation failed" — no distinction between
+        All error paths return 400 "operation failed" â€” no distinction between
         auth failure, wrong key, corrupted blob, or crypto failure. This prevents
         decrypt error oracles.
       requestBody:
@@ -2636,7 +2680,7 @@ paths:
                     type: string
                   api_key:
                     type: string
-                    description: Plaintext key — shown once, never stored
+                    description: Plaintext key â€” shown once, never stored
                   name:
                     type: string
                   scopes:

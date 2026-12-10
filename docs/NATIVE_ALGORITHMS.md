@@ -19,7 +19,7 @@ For an X.509 public-key container, append `?format=spki-der`. The response uses 
 
 The checksum detects accidental corruption. Applications must authenticate the API connection and retain the trusted key ID, version and expected algorithm when they distribute or cache a public key. A checksum received together with a replacement public key authenticates neither one.
 
-Only active or rotated signing keys with enabled, retained versions are returned. Missing, wrong-purpose, cross-domain, disabled, destroyed or terminally revoked versions return the same `404` response. Malformed persisted public bytes return `503`. Export only inspects public metadata and uses no secret unwrapping operation. Revocation can stop future exports and online verification. Applications that retain an exported public key apply their own revocation policy when they verify offline.
+Only active or rotated signing and asymmetric-decrypt keys with enabled, retained versions are returned. Missing, wrong-purpose, cross-domain, disabled, destroyed or terminally revoked versions return the same `404` response. Malformed persisted public bytes return `503`. Export only inspects public metadata and uses no secret unwrapping operation. Revocation can stop future exports and online verification. Applications that retain an exported public key apply their own revocation policy when they verify offline.
 
 The older current-version `/api/keys/{id}/verifying-key` endpoint remains available for existing integrations.
 
@@ -51,3 +51,5 @@ and algorithms require their own qualification.
 For classical P-256 and P-384 digest signing, see [ECDSA software signing](ECDSA_SIGNING.md).
 
 The raw symmetric purpose offers AES-128-GCM and AES-256-GCM with exact caller AAD, an explicit version, a service-generated IV and a separate full tag. Its profiles interoperate with standard AES-GCM clients. [Raw GCM operations](RAW_GCM.md)
+
+The software asymmetric-decrypt purpose publishes `rsa-decrypt-oaep-3072-sha256`. Public keys export as SPKI DER/PEM, with explicit historical versions. External senders use OAEP SHA256/MGF1SHA256 and an empty label. [RSA-OAEP interoperability](RSA_OAEP.md)

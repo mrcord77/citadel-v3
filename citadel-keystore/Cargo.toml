@@ -26,6 +26,7 @@ name = "postgres_replay_probe"
 required-features = ["postgres-backend"]
 
 [dependencies]
+aws-lc-rs = { version = "=1.17.1", default-features = false, features = ["aws-lc-sys", "alloc"] }
 tempfile = "3"
 citadel-envelope = { path = "../citadel-envelope" }
 citadel-core = { path = "../citadel-core" }

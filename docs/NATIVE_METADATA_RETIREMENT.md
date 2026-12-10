@@ -9,3 +9,5 @@ Use GET on `/api/v2/kms/keys/{id}/retirement` to inspect state and the primary r
 The local functional test uses temporary keys. It checks refusal to destroy a held key, the receipt after restart, and the public view returned by both API and CLI after substituting a stale active key file or removing that file. This qualifies the tested native file profile on Linux. Provider custody and distributed catalog retirement require separate qualification.
 
 The ECDSA rehearsal can select each software curve explicitly. Run `python3 scripts/security/metadata_retirement_live.py <api> <cli> p256.json EcdsaP256` and repeat with `EcdsaP384`. Each selected curve signs an invoice that OpenSSL verifies before withdrawal. Signing is denied after revocation, destruction, and stale or missing metadata recovery, while the original retirement receipt is retained. Native delayed-destruction tests use injected clocks and separately verify both signing purposes.
+
+Native RSA3072/OAEP-SHA256 is an accepted leaf purpose for metadata retirement after destruction and retention clearance. [RSA profile](RSA_OAEP.md)

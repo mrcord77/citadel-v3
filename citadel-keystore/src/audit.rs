@@ -178,6 +178,10 @@ pub enum AuditAction {
         decryption: bool,
         plaintext_bytes: usize,
     },
+    RsaOaepPerformed {
+        key_version: u32,
+        plaintext_bytes: usize,
+    },
     ManagedAesPerformed {
         key_version: u32,
         decryption: bool,

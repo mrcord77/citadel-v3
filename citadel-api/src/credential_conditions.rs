@@ -277,6 +277,7 @@ mod route_tests {
             "/api/v2/records/invoice/decrypt",
             "/api/auth/keys",
             "/api/decrypt",
+            "/api/v2/kms/keys/key/asymmetric-decrypt",
             "/api/v1/records/invoice/migrate/prepare",
         ] {
             assert!(!supports_path(path, "POST"));

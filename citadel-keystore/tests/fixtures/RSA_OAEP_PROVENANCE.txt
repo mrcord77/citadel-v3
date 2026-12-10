@@ -1,0 +1,5 @@
+﻿Source: https://github.com/C2SP/wycheproof/blob/c0cfeee0654850a5f407628a00381e6e685227cd/testvectors_v1/rsa_oaep_3072_sha256_mgf1sha256_test.json
+Commit: c0cfeee0654850a5f407628a00381e6e685227cd
+License: Apache-2.0 (upstream LICENSE). Public disposable test keys only.
+The empty-label profile is qualified. Non-empty-label vectors must reject under this profile, including otherwise-valid non-empty-label vectors.
+SHA-256: c8122302f522bfd539650c71c4aa966bd1f89acb50c6f4c190030fdb9b2684a4

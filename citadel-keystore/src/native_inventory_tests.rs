@@ -766,6 +766,7 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
         KeyType::EcdsaP256,
         KeyType::EcdsaP384,
         KeyType::Ed25519,
+        KeyType::RsaOaep3072Sha256,
         KeyType::Symmetric,
         KeyType::RawAes128Gcm,
         KeyType::RawAes256Gcm,
@@ -861,6 +862,8 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 NativeAlgorithm::EcdsaP384
             } else if kind == KeyType::Ed25519 {
                 NativeAlgorithm::Ed25519
+            } else if kind == KeyType::RsaOaep3072Sha256 {
+                NativeAlgorithm::RsaOaep3072Sha256
             } else if kind == KeyType::RawAes128Gcm {
                 NativeAlgorithm::Aes128Gcm
             } else if matches!(kind, KeyType::Symmetric | KeyType::RawAes256Gcm) {
@@ -880,6 +883,7 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 KeyType::RawAes128Gcm | KeyType::RawAes256Gcm => {
                     NativePurpose::RawSymmetricEncryption
                 }
+                KeyType::RsaOaep3072Sha256 => NativePurpose::AsymmetricDecrypt,
                 KeyType::Mac => NativePurpose::Mac,
                 KeyType::Root | KeyType::Domain | KeyType::KeyEncrypting => {
                     NativePurpose::HierarchyProtection
@@ -935,6 +939,19 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                         assert!(public.is_empty());
                         assert_eq!(secret.len(), 16);
                     }
+                    NativeAlgorithm::RsaOaep3072Sha256 => {
+                        assert!(super::rsa_oaep::valid_public_der(&public));
+                        use aws_lc_rs::encoding::{AsDer, PublicKeyX509Der};
+                        let rsa =
+                            aws_lc_rs::rsa::PrivateDecryptingKey::from_pkcs8(&secret).unwrap();
+                        assert_eq!(
+                            {
+                                let der: PublicKeyX509Der = rsa.public_key().as_der().unwrap();
+                                der.as_ref().to_vec()
+                            },
+                            public
+                        );
+                    }
                     NativeAlgorithm::Aes256Gcm => {
                         assert!(public.is_empty());
                         assert_eq!(secret.len(), 32);
@@ -980,5 +997,5 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             cases += 1;
         }
     }
-    assert_eq!(cases, 20);
+    assert_eq!(cases, 21);
 }

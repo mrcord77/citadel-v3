@@ -46,6 +46,9 @@ fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     cp "$here/ecdsa_signing.py" "$g/"
 fi
+if [[ ${CITADEL_VM_RSA_OAEP:-0} == 1 ]]; then
+    cp "$here/rsa_oaep.py" "$here/rsa_oaep_recovery.py" "$g/"
+fi
 if [[ ${CITADEL_VM_ED25519:-0} == 1 ]]; then
     cp "$here/ed25519_signing.py" "$g/"
 fi
@@ -201,6 +204,11 @@ if phase == 'prepare':
         record = json.loads(Path('/tmp/ecdsa.json').read_text())
         assert record['result'] == 'PASS'
         print('ECDSA_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/rsa_oaep.py').exists():
+        run('python3', '/rsa_oaep.py', '/bin/citadel-api', '/bin/citadel', '/tmp/rsa-oaep.json')
+        record = json.loads(Path('/tmp/rsa-oaep.json').read_text())
+        assert record['result'] == 'PASS'
+        print('RSA_OAEP_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/ed25519_signing.py').exists():
         run('python3', '/ed25519_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ed25519.json')
         record = json.loads(Path('/tmp/ed25519.json').read_text())
@@ -236,6 +244,8 @@ if phase == 'prepare':
         record = json.loads(Path('/tmp/raw-gcm.json').read_text())
         assert record['result'] == 'PASS'
         print('RAW_GCM_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/rsa_oaep_recovery.py').exists():
+        run('python3', '/rsa_oaep_recovery.py', 'prepare')
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
         os.environ.update(CITADEL_REVOCATION_DIR='/source/state/journal',
@@ -314,6 +324,8 @@ else:
         assert record['result'] == 'PASS' and record['source_disk_absent']
         print('RAW_GCM_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'restore')
+    if Path('/rsa_oaep_recovery.py').exists():
+        run('python3', '/rsa_oaep_recovery.py', 'restore')
     if Path('/release-enabled').exists():
         run('/release-candidate/bin/citadel', '--help')
         # The helper uses positional arguments and may print usage with a nonzero exit.
@@ -399,6 +411,11 @@ fi
 if [[ ${CITADEL_VM_AUDIT_PUBLICATION:-0} == 1 ]]; then
     grep '^AUDIT_PUBLICATION_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^AUDIT_PUBLICATION_GUEST_RESULT //' > "$results/audit-publication.json"
 fi
+if [[ ${CITADEL_VM_RSA_OAEP:-0} == 1 ]]; then
+    grep -q '^RSA_TWO_BOOT_PASS ' "$results/restore.serial.log"
+    grep '^RSA_TWO_BOOT_PASS ' "$results/restore.serial.log" | sed 's/^RSA_TWO_BOOT_PASS //' > "$results/rsa-two-boot.json"
+    grep '^RSA_OAEP_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^RSA_OAEP_GUEST_RESULT //' > "$results/rsa-oaep.json"
+fi
 if [[ ${CITADEL_VM_AUDIT_CHECKPOINT:-0} == 1 ]]; then
     grep '^AUDIT_CHECKPOINT_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^AUDIT_CHECKPOINT_GUEST_RESULT //' > "$results/audit-checkpoint.json"
 fi
@@ -439,7 +456,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in file-lifecycle.json native-retirement.json ecdsa.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json raw-gcm.json raw-gcm-restore.json; do
+    for receipt in file-lifecycle.json native-retirement.json ecdsa.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"

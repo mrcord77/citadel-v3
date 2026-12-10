@@ -230,7 +230,7 @@ def restore(api, cli, package):
                     log.write_bytes(prefix)
                 attempt = subprocess.run([api], env=dict(env, CITADEL_DATA_DIR=str(data), CITADEL_PORT="0"),
                                          capture_output=True, timeout=10)
-                assert attempt.returncode == 1 and b"audit chain recovery failed" in attempt.stderr, attempt.stderr
+                assert attempt.returncode == 1 and b"audit chain recovery failed" in attempt.stderr.lower(), (attempt.returncode, attempt.stderr)
                 assert (log.read_bytes() if log.exists() else None) == prefix
             log.write_bytes(current)
         with server(api, data, env) as port:

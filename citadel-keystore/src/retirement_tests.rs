@@ -493,3 +493,63 @@ async fn retained_reference_and_retirement_race_has_one_atomic_winner() {
         assert!(inventory.references["backup-1"].active);
     }
 }
+#[tokio::test]
+async fn rsa_retirement_preserves_tombstone_after_stale_restore() {
+    use aws_lc_rs::rsa::{OaepPublicEncryptingKey, PublicEncryptingKey, OAEP_SHA256_MGF1SHA256};
+    let mut f = Fixture::new_for(KeyType::RsaOaep3072Sha256).await;
+    let mut rules = citadel_core::StateEnforcer::new();
+    rules.register_key(f.key.to_string(), None);
+    let rules = Arc::new(RwLock::new(rules));
+    f.store.set_enforcer(rules.clone());
+    let meta = f.store.get(&f.key).await.unwrap();
+    let public =
+        PublicEncryptingKey::from_der(&hex::decode(&meta.versions[0].public_key_hex).unwrap())
+            .unwrap();
+    let public = OaepPublicEncryptingKey::new(public).unwrap();
+    let mut ct = vec![0; public.ciphertext_size()];
+    public
+        .encrypt(
+            &OAEP_SHA256_MGF1SHA256,
+            b"record before retirement",
+            &mut ct,
+            None,
+        )
+        .unwrap();
+    let cap = rules
+        .read()
+        .await
+        .authorize_rsa_oaep(f.key.as_str(), None, 1, &ct)
+        .unwrap();
+    assert_eq!(
+        &*f.store
+            .rsa_oaep_decrypt_authorized(&cap, 1, &ct)
+            .await
+            .unwrap(),
+        b"record before retirement"
+    );
+    let file = f.root.path().join("keys").join(format!("{}.json", f.key));
+    let stale = std::fs::read(&file).unwrap();
+    f.enroll().await;
+    f.destroy().await;
+    f.store
+        .retire_key_metadata(&f.key, "retire-rsa", 0, 1, "owner-a")
+        .await
+        .unwrap();
+    let compacted: KeyMetadata = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(compacted.name, "retired");
+    assert!(compacted.retirement.is_some());
+    std::fs::write(&file, stale).unwrap();
+    let restored = f.store.get(&f.key).await.unwrap();
+    assert!(restored.retirement.is_some());
+    assert_eq!(restored.state, KeyState::Destroyed);
+    let cap = rules
+        .read()
+        .await
+        .authorize_rsa_oaep(f.key.as_str(), None, 1, &ct)
+        .unwrap();
+    assert!(f
+        .store
+        .rsa_oaep_decrypt_authorized(&cap, 1, &ct)
+        .await
+        .is_err());
+}

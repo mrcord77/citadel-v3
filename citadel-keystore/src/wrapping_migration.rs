@@ -66,6 +66,7 @@ impl Keystore {
                     | KeyType::EcdsaP256
                     | KeyType::EcdsaP384
                     | KeyType::Ed25519
+                    | KeyType::RsaOaep3072Sha256
                     | KeyType::HybridIdentity
                     | KeyType::Mac
                     | KeyType::Symmetric
