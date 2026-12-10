@@ -42,6 +42,19 @@ python3 examples/managed_objects.py objects.db get billing december > recovered.
 cmp invoice.txt recovered.txt
 ```
 
+A Node.js application can use `examples/record_client.mjs` to create and open the same native v1 blobs. The application supplies the key assigned to the resource and persists the returned blob. Use the same record ID, associated data and context for every read of that record. Supply the appropriate scoped credential for each operation. The client requires an HTTPS origin and refuses redirects.
+
+```js
+import { recordClient } from "./examples/record_client.mjs";
+
+const origin = process.env.CITADEL_API_URL;
+const key = process.env.CITADEL_DATA_KEY_ID;
+const writer = recordClient(origin, process.env.CITADEL_WRITER, key);
+const reader = recordClient(origin, process.env.CITADEL_READER, key);
+const blob = await writer.encrypt("invoice-17", "Paid in full", "billing", "invoice-v1");
+const message = await reader.decrypt("invoice-17", blob, "billing", "invoice-v1");
+```
+
 Revoking a reader blocks that identity. Revoking the bucket's key blocks even a surviving reader from opening objects encrypted under that key. The application database retains ciphertext. Protect access to the local database, its assignment records, the credential environment, and any recovered files. The example uses UTF-8 objects and a single SQLite database. This is a self-hosted integration. The [functional rehearsal](scripts/security/managed_objects_recovery.py) also checks key rotation, cross-domain denial, object substitution and restart.
 
 ### Client-side envelope encryption with Tink

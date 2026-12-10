@@ -11,7 +11,7 @@ from threading import Thread
 
 
 @contextmanager
-def client(binary, backend, key):
+def tls_origin(backend):
     class Forward(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -45,19 +45,25 @@ def client(binary, backend, key):
             thread = Thread(target=tls.serve_forever)
             thread.start()
             try:
-                def invoke(mode, token, value, aad, *, expected=True, trusted=True):
-                    env=dict(os.environ,CITADEL_API_KEY=token,CITADEL_API_URL=f"https://127.0.0.1:{tls.server_port}")
-                    if trusted:
-                        env["SSL_CERT_FILE"]=str(cert)
-                    else:
-                        env.pop("SSL_CERT_FILE",None)
-                    result = subprocess.run([binary,mode,key,"billing/2026/receipt",aad.decode()],env=env,
-                                             input=value,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=25)
-                    assert (result.returncode==0)==expected, (mode,result.returncode,result.stderr[:250])
-                    if not expected:
-                        assert not result.stdout
-                    return result.stdout
-                yield invoke
+                yield f"https://127.0.0.1:{tls.server_port}", cert
             finally:
                 tls.shutdown()
                 thread.join()
+
+
+@contextmanager
+def client(binary, backend, key):
+    with tls_origin(backend) as (origin, cert):
+        def invoke(mode, token, value, aad, *, expected=True, trusted=True):
+            env=dict(os.environ,CITADEL_API_KEY=token,CITADEL_API_URL=origin)
+            if trusted:
+                env["SSL_CERT_FILE"]=str(cert)
+            else:
+                env.pop("SSL_CERT_FILE",None)
+            result = subprocess.run([binary,mode,key,"billing/2026/receipt",aad.decode()],env=env,
+                                     input=value,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=25)
+            assert (result.returncode==0)==expected, (mode,result.returncode,result.stderr[:250])
+            if not expected:
+                assert not result.stdout
+            return result.stdout
+        yield invoke

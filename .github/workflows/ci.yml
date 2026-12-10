@@ -132,8 +132,12 @@ jobs:
       - name: Verify the documented stored-record read and credential revocation
         run: python3 scripts/security/record_quickstart.py --binary target/debug/citadel-api
 
-      - name: Exercise the SQLite customer-key application across restart and revocation
-        run: python3 scripts/security/managed_objects_recovery.py target/debug/citadel-api
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+
+      - name: Exercise SQLite and Node record clients across restart and revocation
+        run: python3 scripts/security/managed_objects_recovery.py target/debug/citadel-api node
 
       - name: Verify client-side encryption with upstream Tink and native Citadel
         run: |
