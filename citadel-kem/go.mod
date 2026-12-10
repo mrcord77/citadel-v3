@@ -1,6 +1,6 @@
 module github.com/mrcord77/citadel-v3/citadel-kem
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/cloudflare/circl v1.6.5

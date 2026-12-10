@@ -17,7 +17,7 @@ tree when identifying a deployed build.
 | Classical message signing | ed25519-dalek =3.0.0 with zeroization and PKCS#8 | Native pure Ed25519 software signing |
 | Classical digest signing | p256 and p384 0.14.0, ecdsa 0.17.1, elliptic-curve 0.14.3 | Native software signing of SHA-256 or SHA-384 digests |
 | Post-quantum signing | ml-dsa =0.1.0-rc.9 with zeroization | Signatures, assertions and custody approval |
-| Linux X-Wing/ML-KEM provider | CIRCL 1.6.5, Go 1.26.11 | Separate UID-authorized service |
+| Linux X-Wing/ML-KEM provider | CIRCL 1.6.5, Go 1.26.12 | Separate UID-authorized service |
 | Experimental HQC | Pinned HQC v5.1 source and C bridge | Explicit HQC-enabled Linux build |
 | Optional native ML-KEM | Pinned mlkem-native submodule | Explicit native feature |
 | Optional FIPS backend | aws-lc-rs with aws-lc-fips-sys =0.13.11 | Explicit fips feature |

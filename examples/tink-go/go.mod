@@ -1,6 +1,6 @@
 module github.com/mrcord77/citadel-v3/examples/tink-go
 
-go 1.26.11
+go 1.26.12
 
 require github.com/tink-crypto/tink-go/v2 v2.9.0
 

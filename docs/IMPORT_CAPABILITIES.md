@@ -23,7 +23,7 @@ General import destinations can be SOFTWARE, HSM or HSM_SINGLE_TENANT subject to
 
 Guarded/release are software custody profiles, not HSM protection levels. Existing software signing or native AES functionality does not imply import support. Citadel seed formats are not claimed to be Google's asymmetric import encoding. Native KMS material import and transport/target decoupling remain separate work.
 
-The smallest extension uses the maintained standard library crypto/rsa and crypto/x509 in the repository-pinned Go1.26.11 toolchain. There is no custom OAEP padding implementation or additional dependency. Exact provider version/build receipts are retained with the candidate; independent OpenSSL checks verify the bytes. Provider API source: https://pkg.go.dev/crypto/rsa@go1.26.11 .
+The smallest extension uses the maintained standard library crypto/rsa and crypto/x509 in the repository-pinned Go1.26.12 toolchain. There is no custom OAEP padding implementation or additional dependency. Exact provider version/build receipts are retained with the candidate; independent OpenSSL checks verify the bytes. Provider API source: https://pkg.go.dev/crypto/rsa@go1.26.12 .
 
 The original HPKE method remains default. RSA requires explicit selection. Existing job authorization, recipient identity, resource context, approved customer version, expiry, operation receipts and publication verification remain mandatory. RSA import rejects the guarded/release and HQC combinations rather than downgrading their custody.
 
