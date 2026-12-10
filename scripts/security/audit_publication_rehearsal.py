@@ -1,5 +1,6 @@
 """Test operator publication using real audit records written by the Citadel CLI."""
 from concurrent.futures import ThreadPoolExecutor
+import grp
 import hashlib
 import json
 import os
@@ -24,9 +25,9 @@ def exercise(binary, root):
                         "--name", name, "--activate"], env=dict(os.environ, CITADEL_MASTER_KEY="11" * 32),
                        check=True, capture_output=True)
 
-    def call(mode, source=original, destination=anchor):
+    def call(mode, source=original, destination=anchor, extra=()):
         return subprocess.run([sys.executable, publisher, mode, "--cli", binary, "--snapshot", source,
-                               "--checkpoint", destination], capture_output=True)
+                               "--checkpoint", destination, *extra], capture_output=True)
 
     def check(name, result, ok):
         assert (result.returncode == 0) == ok, (name, result.stderr)
@@ -39,9 +40,11 @@ def exercise(binary, root):
     check("advance requires established observation", call("advance"), False)
     check("publication inside service data rejected", call("init", destination=original / "anchor"), False)
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(lambda _: call("init"), range(8)))
+        group = grp.getgrgid(os.getgid()).gr_name
+        results = list(pool.map(lambda _: call("init", extra=("--reader-group", group)), range(8)))
     assert sum(r.returncode == 0 for r in results) == 1
     checks.append(["concurrent initialization", [r.returncode for r in results]])
+    assert anchor.stat().st_gid == os.getgid() and anchor.stat().st_mode & 0o777 == 0o640
     first = anchor.read_bytes()
     check("refuse second initialization", call("init"), False)
     check("retry on same history", call("advance"), True)
@@ -54,6 +57,7 @@ def exercise(binary, root):
     expected = {"record_count": len(extended.splitlines()),
                 "sha256": hashlib.sha256(extended.splitlines()[-1]).hexdigest()}
     assert all(json.loads(r.stdout) == expected for r in results)
+    assert anchor.stat().st_gid == os.getgid() and anchor.stat().st_mode & 0o777 == 0o640
     retained = anchor.read_bytes()
     assert json.loads(retained) == expected
     checks.append(["concurrent advance", [r.returncode for r in results]])

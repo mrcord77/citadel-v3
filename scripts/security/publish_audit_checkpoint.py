@@ -2,6 +2,7 @@
 """Publish one audit observation from a consistent snapshot on a trusted Linux operator host."""
 import argparse
 import fcntl
+import grp
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,10 @@ def observation(raw):
     return value
 
 
-def publish(mode, cli, snapshot, destination):
+def publish(mode, cli, snapshot, destination, reader_group=None):
+    if reader_group and mode != "init":
+        raise ValueError("select the reader group during initialization")
+    reader_gid = grp.getgrnam(reader_group).gr_gid if reader_group else None
     directory = destination.parent.resolve(strict=True)
     if directory.is_relative_to(snapshot.resolve(strict=True)):
         raise ValueError("select independently retained storage outside the service data directory")
@@ -38,8 +42,13 @@ def publish(mode, cli, snapshot, destination):
             # A lost observation must not silently establish a new trust baseline.
             fd = os.open(anchor, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as source:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
                     raise ValueError("checkpoint is not a regular file")
+                if info.st_mode & 0o022:
+                    raise ValueError("checkpoint permits writes by a group or other users")
+                if info.st_mode & stat.S_IRGRP:
+                    reader_gid = info.st_gid
                 raw = source.read(1025)
                 if len(raw) > 1024:
                     raise ValueError("checkpoint exceeds 1024 bytes")
@@ -56,6 +65,9 @@ def publish(mode, cli, snapshot, destination):
         path = Path(name)
         try:
             with os.fdopen(fd, "wb") as file:
+                if reader_gid is not None:
+                    os.fchown(fd, -1, reader_gid)
+                    os.fchmod(fd, 0o640)
                 file.write((json.dumps(current, separators=(",", ":")) + "\n").encode())
                 file.flush()
                 os.fsync(file.fileno())
@@ -78,10 +90,11 @@ def main():
     parser.add_argument("--cli", required=True, type=Path)
     parser.add_argument("--snapshot", required=True, type=Path)
     parser.add_argument("--checkpoint", required=True, type=Path)
+    parser.add_argument("--reader-group", help="Linux group granted read-only access on initialization")
     args = parser.parse_args()
     try:
-        value = publish(args.mode, args.cli.resolve(strict=True), args.snapshot, args.checkpoint)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        value = publish(args.mode, args.cli.resolve(strict=True), args.snapshot, args.checkpoint, args.reader_group)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Audit checkpoint publication failed: {error}\n")
     print(json.dumps(value))
 
