@@ -121,6 +121,9 @@ jobs:
       - name: Verify historical key version metadata and tenant isolation
         run: python3 scripts/security/version_metadata.py target/debug/citadel-api
 
+      - name: Verify MAC purpose isolation, rotation, restart and custody failures
+        run: python3 scripts/security/mac_recovery.py target/debug/citadel-api
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: citadel-kem/go.mod

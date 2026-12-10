@@ -105,6 +105,8 @@ pub enum KeyType {
     /// NOT subject to the replay store. Signatures are not one-time-use.
     /// Applications that need one-time assertion semantics track assertion IDs themselves.
     Signing,
+    /// HMAC-SHA256 key with 32 random secret bytes, wrapped under a KEK.
+    Mac,
 }
 
 impl fmt::Display for KeyType {
@@ -116,6 +118,7 @@ impl fmt::Display for KeyType {
             KeyType::DataEncrypting => write!(f, "DEK"),
             KeyType::HybridIdentity => write!(f, "HYBRID-ID"),
             KeyType::Signing => write!(f, "SIGNING"),
+            KeyType::Mac => write!(f, "MAC"),
         }
     }
 }

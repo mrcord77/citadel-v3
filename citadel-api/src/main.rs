@@ -20,6 +20,7 @@
 //!   read    - GET endpoints (status, metrics, keys list, threat, policies)
 //!   encrypt - legacy encryption, decryption and signing bundle
 //!   data-encrypt / data-decrypt / sign - individual native crypto operations
+//!   mac-sign / mac-verify - separate secret-dependent HMAC operations
 //!   manage  - key lifecycle (generate, activate, rotate, revoke, destroy)
 //!   admin   - all of the above + API key management
 //!
@@ -31,6 +32,7 @@ mod domain_authorization;
 use domain_authorization::{authorize_domain_access, require_global_admin, Operation};
 mod key_versions;
 mod algorithm_contracts;
+mod mac_operations;
 mod rotation_schedule;
 mod version_destruction;
 #[cfg(feature = "workload-tokens")]
@@ -86,6 +88,10 @@ enum Scope {
     #[serde(rename = "data-decrypt")]
     DataDecrypt,
     Sign,
+    #[serde(rename = "mac-sign")]
+    MacSign,
+    #[serde(rename = "mac-verify")]
+    MacVerify,
     #[serde(rename = "record-read")]
     RecordRead,
     #[serde(rename = "record-write")]
@@ -104,6 +110,8 @@ impl Scope {
             "data-encrypt" => Some(Scope::DataEncrypt),
             "data-decrypt" => Some(Scope::DataDecrypt),
             "sign" => Some(Scope::Sign),
+            "mac-sign" => Some(Scope::MacSign),
+            "mac-verify" => Some(Scope::MacVerify),
             "manage" => Some(Scope::Manage),
             "admin" => Some(Scope::Admin),
             _ => None,
@@ -119,6 +127,8 @@ impl Scope {
             Scope::DataEncrypt => "data-encrypt",
             Scope::DataDecrypt => "data-decrypt",
             Scope::Sign => "sign",
+            Scope::MacSign => "mac-sign",
+            Scope::MacVerify => "mac-verify",
             Scope::Manage => "manage",
             Scope::Admin => "admin",
         }
@@ -136,6 +146,8 @@ fn has_scope(granted: &[Scope], required: &Scope) -> bool {
 }
 
 fn required_scope(path: &str, method: &str) -> Option<Scope> {
+    if path.ends_with("/mac-sign") { return Some(Scope::MacSign); }
+    if path.ends_with("/mac-verify") { return Some(Scope::MacVerify); }
     if path == "/" || path == "/health" {
         return None;
     }
@@ -1626,6 +1638,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "dek" | "dataencrypting" => Some(KeyType::DataEncrypting),
         "hybrid-id" | "hybrididentity" => Some(KeyType::HybridIdentity),
         "signing" | "sign" => Some(KeyType::Signing),
+        "mac" | "hmac" => Some(KeyType::Mac),
         _ => None,
     }
 }
@@ -1887,6 +1900,7 @@ async fn generate_key(
         KeyType::KeyEncrypting => Operation::CreateKek,
         KeyType::DataEncrypting | KeyType::HybridIdentity => Operation::CreateDek,
         KeyType::Signing => Operation::CreateSigningKey, // P377: audit clarity
+        KeyType::Mac => Operation::CreateMacKey,
     };
 
     // For KEK/DEK, authorize against parent domain
@@ -4119,6 +4133,8 @@ pub async fn build_app() -> Router {
     let app = app
         .merge(collections::routes())
         .route("/api/v2/kms/algorithms", get(algorithm_contracts::algorithms))
+        .route("/api/v2/kms/keys/:id/mac-sign", post(mac_operations::sign))
+        .route("/api/v2/kms/keys/:id/mac-verify", post(mac_operations::verify))
         .route("/api/v2/kms/keys/:id/versions/:version/public-key", get(algorithm_contracts::public_key))
         .route("/", get(dashboard))
         .route("/health", get(health))

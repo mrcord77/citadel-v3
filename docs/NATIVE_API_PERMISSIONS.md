@@ -1,6 +1,6 @@
 # Native API permissions
 
-New credentials can select `data-encrypt`, `data-decrypt`, or `sign` independently.
+New credentials can select `data-encrypt`, `data-decrypt`, `sign`, `mac-sign` or `mac-verify` independently.
 All require an allowed domain unless the credential has `admin`. Existing domain,
 key-state, purpose and revocation checks still apply.
 
@@ -9,6 +9,8 @@ key-state, purpose and revocation checks still apply.
 | data-encrypt | POST /api/keys/:id/encrypt |
 | data-decrypt | POST /api/decrypt |
 | sign | POST /api/keys/:id/sign and /api/assertions/issue |
+| mac-sign | POST /api/v2/kms/keys/:id/mac-sign |
+| mac-verify | POST /api/v2/kms/keys/:id/mac-verify; uses secret material |
 | read | Public verification, public key retrieval and metadata reads |
 | manage | Key lifecycle; does not grant cryptographic use |
 | encrypt | Compatibility bundle granting data-encrypt, data-decrypt and sign |

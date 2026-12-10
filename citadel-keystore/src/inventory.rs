@@ -10,6 +10,7 @@ pub enum NativePurpose {
     EnvelopeEncryption,
     DualProviderRecordOuter,
     AsymmetricSign,
+    Mac,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +21,8 @@ pub enum NativeAlgorithm {
     P384MlKem1024,
     #[serde(rename = "ml-dsa-65")]
     MlDsa65,
+    #[serde(rename = "hmac-sha256")]
+    HmacSha256,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +43,7 @@ impl KeyVersion {
         use NativePurpose::*;
         let purpose = match key_type {
             KeyType::Signing => AsymmetricSign,
+            KeyType::Mac => Mac,
             KeyType::Root | KeyType::Domain | KeyType::KeyEncrypting => HierarchyProtection,
             KeyType::DataEncrypting | KeyType::HybridIdentity => {
                 if matches!(self.record_suite, Some(RecordSuite::DualProvider)) {
@@ -51,6 +55,8 @@ impl KeyVersion {
         };
         let algorithm = if key_type == KeyType::Signing {
             NativeAlgorithm::MlDsa65
+        } else if key_type == KeyType::Mac {
+            NativeAlgorithm::HmacSha256
         } else {
             match self.record_suite.unwrap_or_default() {
                 RecordSuite::X25519 | RecordSuite::DualProvider => NativeAlgorithm::X25519MlKem768,
