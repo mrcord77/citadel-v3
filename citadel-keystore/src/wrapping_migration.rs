@@ -66,6 +66,8 @@ impl Keystore {
                     | KeyType::EcdsaP256
                     | KeyType::EcdsaP384
                     | KeyType::EcdsaSecp256k1
+                    | KeyType::RsaPss3072Sha256
+                    | KeyType::RsaPkcs13072Sha256
                     | KeyType::Ed25519
                     | KeyType::RsaOaep3072Sha256
                     | KeyType::HybridIdentity

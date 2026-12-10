@@ -54,6 +54,9 @@ fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     cp "$here/ecdsa_signing.py" "$g/"
 fi
+if [[ ${CITADEL_VM_RSA_SIGN:-0} == 1 ]]; then
+    cp "$here/rsa_signing.py" "$g/"
+fi
 if [[ ${CITADEL_VM_RSA_OAEP:-0} == 1 ]]; then
     cp "$here/rsa_oaep.py" "$here/rsa_oaep_recovery.py" "$g/"
 fi
@@ -220,6 +223,11 @@ if phase == 'prepare':
                 record = json.loads(Path(output).read_text())
                 assert record['result'] == 'PASS' and record['openssl_signature_verified']
                 print('ECDSA_RETIREMENT_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/rsa_signing.py').exists():
+        run('python3', '/rsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/rsa-sign.json', '--recovery-package', '/package/rsa-sign')
+        record = json.loads(Path('/tmp/rsa-sign.json').read_text())
+        assert record['result'] == 'PASS'
+        print('RSA_SIGN_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/ecdsa_signing.py').exists():
         run('python3', '/ecdsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ecdsa.json', '--recovery-package', '/package/ecdsa')
         record = json.loads(Path('/tmp/ecdsa.json').read_text())
@@ -351,6 +359,11 @@ elif phase == 'resume':
     run('python3', '/clean_restore_guest.py', 'export')
     print('REKEY_RESUMED verified=true', flush=True)
 else:
+    if Path('/rsa_signing.py').exists():
+        run('python3', '/rsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/rsa-sign-restore.json', '--restore-package', '/package/rsa-sign')
+        record = json.loads(Path('/tmp/rsa-sign-restore.json').read_text())
+        assert record['result'] == 'PASS' and record['source_disk_absent']
+        print('RSA_SIGN_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/ecdsa_signing.py').exists():
         run('python3', '/ecdsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ecdsa-restore.json', '--restore-package', '/package/ecdsa')
         record = json.loads(Path('/tmp/ecdsa-restore.json').read_text())
@@ -442,6 +455,10 @@ for phase in "${phases[@]}"; do
         grep -q "^RELEASE_GUEST_VERIFIED phase=$phase source=$RELEASE_COMMIT signature=true executed_bytes_match=true" "$results/$phase.serial.log"
     fi
 done
+if [[ ${CITADEL_VM_RSA_SIGN:-0} == 1 ]]; then
+    grep '^RSA_SIGN_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^RSA_SIGN_GUEST_RESULT //' > "$results/rsa-sign.json"
+    grep '^RSA_SIGN_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^RSA_SIGN_RESTORE_RESULT //' > "$results/rsa-sign-restore.json"
+fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     grep '^ECDSA_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ECDSA_GUEST_RESULT //' > "$results/ecdsa.json"
     grep '^ECDSA_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^ECDSA_RESTORE_RESULT //' > "$results/ecdsa-restore.json"
@@ -516,7 +533,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in public-integrity.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
+    for receipt in rsa-sign.json rsa-sign-restore.json public-integrity.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"

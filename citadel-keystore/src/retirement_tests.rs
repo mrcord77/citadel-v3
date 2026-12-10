@@ -559,3 +559,15 @@ async fn secp256k1_retirement_retains_denial() {
     classical_retirement_preserves_tombstone_after_stale_metadata_restore(KeyType::EcdsaSecp256k1)
         .await;
 }
+
+#[tokio::test]
+async fn rsa_signing_retains_permanent_denials() {
+    classical_retirement_preserves_tombstone_after_stale_metadata_restore(
+        KeyType::RsaPss3072Sha256,
+    )
+    .await;
+    classical_retirement_preserves_tombstone_after_stale_metadata_restore(
+        KeyType::RsaPkcs13072Sha256,
+    )
+    .await;
+}

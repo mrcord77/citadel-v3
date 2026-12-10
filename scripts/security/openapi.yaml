@@ -221,7 +221,7 @@ components:
           enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign, mac, managed-symmetric-encryption, raw-symmetric-encryption, asymmetric-decrypt]
         algorithm:
           type: string
-          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm, aes128-gcm, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, ec-sign-ed25519, rsa-decrypt-oaep-3072-sha256]
+          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm, aes128-gcm, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, rsa-sign-pss-3072-sha256, rsa-sign-pkcs1-3072-sha256, ec-sign-ed25519, rsa-decrypt-oaep-3072-sha256]
 
     ApiError:
       type: object
@@ -234,7 +234,7 @@ components:
 
     KeyType:
       type: string
-      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, Mac, Symmetric, RawAes128Gcm, RawAes256Gcm, EcdsaP256, EcdsaP384, EcdsaSecp256k1, Ed25519, RsaOaep3072Sha256]
+      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, Mac, Symmetric, RawAes128Gcm, RawAes256Gcm, EcdsaP256, EcdsaP384, EcdsaSecp256k1, RsaPss3072Sha256, RsaPkcs13072Sha256, Ed25519, RsaOaep3072Sha256]
 
     KeyState:
       type: string
@@ -881,8 +881,8 @@ paths:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
     post:
-      summary: Sign a single precomputed digest using the active ECDSA version
-      description: Requires signing scope and key-domain access. P-256 accepts SHA-256 and P-384 accepts SHA-384.
+      summary: Sign a single precomputed digest using the active signing version
+      description: Requires signing scope and key-domain access. P-256 and secp256k1 accept SHA-256 and P-384 accepts SHA-384. RSA-PSS-3072/SHA256 and RSA-PKCS1-3072/SHA256 accept exactly one SHA-256 digest. RSA-PSS uses MGF1-SHA256 and a 32-byte salt. RSA signatures are 384 raw bytes.
       requestBody:
         required: true
         content:
@@ -895,7 +895,7 @@ paths:
                 digest_hex: {type: string, pattern: '^(?:[a-fA-F0-9]{64}|[a-fA-F0-9]{96})$'}
       responses:
         '200':
-          description: DER-encoded ECDSA signature in hex
+          description: ECDSA DER or fixed-width RSA signature in hex
           content:
             application/json:
               schema:
@@ -954,7 +954,7 @@ paths:
       summary: Export the public key of a retained signing or asymmetric-decryption version
       parameters:
         - {name: format, in: query, schema: {type: string, enum: [raw, spki-der, spki-pem]}}
-      description: Requires read scope and domain access. Enabled versions of active or rotated keys. RSA-3072 OAEP public keys support SPKI DER (default) and PEM. ML-DSA and pure Ed25519 default to raw. ECDSA supports DER (default) and PEM. Ed25519 also supports DER and PEM. SHA-256 covers the decoded raw or DER bytes, or the exact ASCII PEM text including its final newline.
+      description: Requires read scope and domain access. Enabled versions of active or rotated keys. RSA-3072 signing and OAEP public keys support SPKI DER (default) and PEM. ML-DSA and pure Ed25519 default to raw. ECDSA supports DER (default) and PEM. Ed25519 also supports DER and PEM. SHA-256 covers the decoded raw or DER bytes, or the exact ASCII PEM text including its final newline.
       responses:
         '200':
           description: Historical or current public key
@@ -969,7 +969,7 @@ paths:
                   key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
                   version: {type: integer, minimum: 1}
                   purpose: {enum: [asymmetric-sign, asymmetric-decrypt]}
-                  algorithm: {enum: [ml-dsa-65, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, ec-sign-ed25519, rsa-decrypt-oaep-3072-sha256]}
+                  algorithm: {enum: [ml-dsa-65, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, rsa-sign-pss-3072-sha256, rsa-sign-pkcs1-3072-sha256, ec-sign-ed25519, rsa-decrypt-oaep-3072-sha256]}
                   format: {enum: [RFC-8032-raw, FIPS-204-raw, SubjectPublicKeyInfo-DER, SubjectPublicKeyInfo-PEM]}
                   encoding: {enum: [hex, pem]}
                   public_key_hex: {type: string, pattern: '^[0-9a-f]+$'}
@@ -1005,6 +1005,18 @@ paths:
                   - required: [public_key_pem]
                     not: {required: [public_key_hex]}
                     properties: {algorithm: {const: ml-dsa-65}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 2726}, public_key_pem: {minLength: 2726, maxLength: 2726}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: rsa-sign-pss-3072-sha256}, purpose: {const: asymmetric-sign}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 422}, public_key_hex: {minLength: 844, maxLength: 844}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: rsa-sign-pss-3072-sha256}, purpose: {const: asymmetric-sign}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 625}, public_key_pem: {minLength: 625, maxLength: 625}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: rsa-sign-pkcs1-3072-sha256}, purpose: {const: asymmetric-sign}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 422}, public_key_hex: {minLength: 844, maxLength: 844}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: rsa-sign-pkcs1-3072-sha256}, purpose: {const: asymmetric-sign}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 625}, public_key_pem: {minLength: 625, maxLength: 625}}
                   - required: [public_key_hex]
                     not: {required: [public_key_pem]}
                     properties: {algorithm: {const: ec-sign-p256-sha256}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 91}, public_key_hex: {minLength: 182, maxLength: 182}}
