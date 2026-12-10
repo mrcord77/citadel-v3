@@ -32,6 +32,8 @@ use domain_authorization::{authorize_domain_access, require_global_admin, Operat
 mod key_versions;
 mod algorithm_contracts;
 mod rotation_schedule;
+#[cfg(feature = "workload-tokens")]
+mod workload_tokens;
 mod credential_admission;
 mod tenant_admission;
 mod request_limits;
@@ -667,6 +669,8 @@ struct AppState {
     api_keys_path: String,
     usage_writer: tokio::sync::mpsc::Sender<(String, jiff::Timestamp)>,
     rate_limiter: RateLimiter,
+    #[cfg(feature = "workload-tokens")]
+    workload_verifier: Option<workload_tokens::Verifier>,
     credential_admission: CredentialAdmission,
     tenant_admission: tenant_admission::TenantAdmission,
     enforcer: Arc<RwLock<citadel_core::StateEnforcer>>, // P247.1: Runtime enforcement choke point
@@ -1194,7 +1198,14 @@ async fn auth_middleware(
                 Err(status) => return status.into_response(),
             };
 
-            match store.authenticate(&provided_hash) {
+            let credential = store.authenticate(&provided_hash);
+            #[cfg(feature = "workload-tokens")]
+            let workload = if credential.is_none() {
+                state.workload_verifier.as_ref().and_then(|v| v.authenticate(provided, &store, &path, &method))
+            } else { None };
+            #[cfg(feature = "workload-tokens")]
+            let credential = credential.or(workload.as_ref());
+            match credential {
                 Some(entry) => {
                     // Ingress already charged IP/global budgets; charge only this credential.
                     if !state.rate_limiter.check_credential(&entry.id).await {
@@ -3858,6 +3869,11 @@ pub async fn build_app() -> Router {
     ).expect("invalid rate limiter configuration");
 
     let tenant_admission = tenant_admission::TenantAdmission::configured().expect("invalid tenant admission policy");
+    #[cfg(feature = "workload-tokens")]
+    let workload_verifier = workload_tokens::Verifier::configured().expect("invalid workload trust");
+    #[cfg(not(feature = "workload-tokens"))]
+    assert!(std::env::var_os("CITADEL_WORKLOAD_TRUST_JSON").is_none(),
+            "workload trust requires the workload-tokens build feature");
     let device_root = device_root::configured().expect("invalid device custody configuration");
     #[cfg(target_os = "linux")]
     let store_directory_lease =
@@ -3998,6 +4014,8 @@ pub async fn build_app() -> Router {
         api_keys_path,
         rate_limiter: RateLimiter::new(rate_rps, rate_burst),
         tenant_admission,
+        #[cfg(feature = "workload-tokens")]
+        workload_verifier,
         credential_admission: CredentialAdmission::new(MAX_ACTIVE_PER_CREDENTIAL, MAX_IN_FLIGHT_REQUESTS),
         enforcer, // P247.2: Add enforcer to state
         timing_dummy: TimingDummy::new(),
