@@ -23,7 +23,7 @@ denies admission. At most 128 active identities are tracked; entries disappear
 when their last permit is dropped. These counts are separate from rate buckets,
 so idle rate cleanup cannot reset live request accounting.
 
-The limit reduces one credential's ability to occupy every handler. Multiple
+The limit reduces one credential's ability to occupy every handler. By default, multiple
 credentials in the same tenant do not share this budget. It is not a tenant quota,
 a distributed limit, a total-memory bound or guaranteed fairness. Counts reset on
 process restart; they are not persistent billing or operation records. Limits
@@ -34,3 +34,27 @@ Functional evidence uses disposable in-process routers and pending-body fixtures
 plus concurrent admission contenders and a paused-clock deadline control. It is
 not live-network capacity, latency, throughput or soak qualification. Existing
 2 MiB body, IP/global/credential rate and 128-handler controls continue to apply.
+
+## Shared tenant concurrency
+
+Set `CITADEL_TENANT_ADMISSION_JSON` to an operator-controlled array to enable
+per-instance shared tenant budgets. For example:
+
+```json
+[{"tenant":"billing","max_active":4,"credentials":["ck_writerid","ck_readerid"]}]
+```
+
+Use the actual credential IDs returned by provisioning, never bearer secrets.
+Assign **every** intended caller, including an administrator, before restarting
+the service. An unmapped valid credential receives 403 even when its scopes allow
+the operation. An empty configured array denies all authenticated operations.
+An absent setting preserves default behavior. Health remains available.
+Duplicate membership, invalid limits and malformed configuration prevent startup.
+Admission is charged after scope verification and before reading the request body.
+
+When one tenant fills its budget, another credential assigned to that tenant
+receives 503 and Retry-After. Other tenants can still use their available capacity
+subject to the shared ingress limits. Per-credential limits continue to apply.
+Mappings take effect at process start. The operator must configure every replica;
+each replica has its own counters. This limits simultaneous requests within a
+process and measures neither completed operations nor billing usage.

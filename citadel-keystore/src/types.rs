@@ -105,6 +105,8 @@ pub enum KeyType {
     /// NOT subject to the replay store. Signatures are not one-time-use.
     /// Applications that need one-time assertion semantics track assertion IDs themselves.
     Signing,
+    /// HMAC-SHA256 key with 32 random secret bytes, wrapped under a KEK.
+    Mac,
 }
 
 impl fmt::Display for KeyType {
@@ -116,6 +118,7 @@ impl fmt::Display for KeyType {
             KeyType::DataEncrypting => write!(f, "DEK"),
             KeyType::HybridIdentity => write!(f, "HYBRID-ID"),
             KeyType::Signing => write!(f, "SIGNING"),
+            KeyType::Mac => write!(f, "MAC"),
         }
     }
 }
@@ -579,6 +582,32 @@ pub enum ScheduledRotationStatus {
     Pending,
     Completed,
     Blocked,
+    Cancelled,
+}
+
+/// Persisted destruction request for one native leaf version. Control-plane callers
+/// must authorize both identities again before execution.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionDestruction {
+    pub operation_id: String,
+    pub requester_key_id: String,
+    pub approver_key_id: Option<String>,
+    pub retention_clearance_id: String,
+    pub requested_at: Timestamp,
+    pub destroy_at: Timestamp,
+    pub expected_revision: u64,
+    pub scheduled_revision: u64,
+    pub status: VersionDestructionStatus,
+    pub result_revision: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionDestructionStatus {
+    AwaitingApproval,
+    Approved,
+    Restored,
+    Destroyed,
 }
 
 /// Complete metadata for a managed key.
@@ -619,6 +648,9 @@ pub struct KeyMetadata {
     /// Only the latest schedule is retained. Registration consumes a primary revision.
     #[serde(default)]
     pub rotation_schedule: Option<ScheduledRotation>,
+    /// Latest destruction request per version; absent in legacy metadata.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub destruction_schedules: std::collections::BTreeMap<u32, VersionDestruction>,
     /// Number of times this key has been used for encryption.
     pub usage_count: u64,
     /// Arbitrary metadata tags.

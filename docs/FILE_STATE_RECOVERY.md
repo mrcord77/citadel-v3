@@ -1,0 +1,18 @@
+# File state recovery qualification
+
+The Linux file profile supports one API process per data directory. Startup must acquire the resource catalog writer lease before opening mutable credential, keystore, replay and audit state. Every process retains the lease for its lifetime. Offline commands have their own documented directory and migration fences.
+
+The disposable functional scenario exercises G43, G44 and G45 through a compiled service. It starts a second writer on the first writer's directory, verifies startup refusal and byte-for-byte audit preservation, then races sixteen HTTP decrypts of one managed message. Exactly one response must recover the original plaintext. All losing responses must deny without plaintext. The test kills the first process and verifies that its successful claim remains denied after restart, while a fresh message decrypts correctly.
+
+The scenario also truncates the replay store and appends an incomplete audit record while the service is stopped. Each affected startup must fail and preserve the damaged bytes. After explicitly restoring the saved files, the earlier claim must remain denied and the service must start successfully. These are synthetic recovery exercises on disposable data.
+
+```sh
+python3 scripts/security/file_state_recovery.py target/debug/citadel-api \
+  --output file-state-receipt.json
+```
+
+The JSON receipt records the executable SHA-256, timestamps, actual claim response statuses, every passing assertion and startup diagnostics. Failures retain their receipt and audit artifact beside it. Run on a private loopback network namespace when that environment is available. Replaying uses fresh random keys and records.
+
+A process kill does not emulate storage power loss. A local hash chain detects incomplete lines, inconsistent sequence numbers and broken links. Whole-log replacement and removal of a valid suffix require an independently retained checkpoint to detect. The existing revocation checkpoint protects its revocation history separately from the service audit chain.
+
+The scenario qualifies the single-writer file profile. A transactional database adapter, durable outbox, shared key-state transactions and multi-writer fencing require additional implementation and tests under A4. Multiple API processes using separate data directories and shared credential authority do not establish shared transactional key state.

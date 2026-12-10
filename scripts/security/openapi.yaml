@@ -32,6 +32,66 @@ components:
       scheme: bearer
 
   schemas:
+    MacSignRequest:
+      type: object
+      additionalProperties: false
+      required: [payload_hex]
+      properties:
+        payload_hex: {type: string, maxLength: 1048576, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+    MacVerifyRequest:
+      type: object
+      additionalProperties: false
+      required: [payload_hex, key_version, mac_hex]
+      properties:
+        payload_hex: {type: string, maxLength: 1048576, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        mac_hex: {type: string, pattern: '^[0-9a-fA-F]{64}$'}
+    MacTag:
+      type: object
+      additionalProperties: false
+      required: [key_id, key_version, algorithm, mac_hex]
+      properties:
+        key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        algorithm: {const: hmac-sha256}
+        mac_hex: {type: string, pattern: '^[0-9a-f]{64}$'}
+    MacVerification:
+      type: object
+      additionalProperties: false
+      required: [key_id, key_version, algorithm, valid]
+      properties:
+        key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        algorithm: {const: hmac-sha256}
+        valid: {type: boolean}
+    VersionDestruction:
+      type: object
+      additionalProperties: false
+      required: [operation_id, requester_key_id, approver_key_id, retention_clearance_id, requested_at, destroy_at, expected_revision, scheduled_revision, status, result_revision]
+      properties:
+        operation_id: { type: string, minLength: 1, maxLength: 128 }
+        requester_key_id: { type: string, minLength: 1, maxLength: 128 }
+        approver_key_id: { type: [string, 'null'], minLength: 1, maxLength: 128 }
+        retention_clearance_id: { type: string, minLength: 1, maxLength: 128 }
+        requested_at: { type: string, format: date-time }
+        destroy_at: { type: string, format: date-time }
+        expected_revision: { type: integer, minimum: 0 }
+        scheduled_revision: { type: integer, minimum: 1 }
+        status: { type: string, enum: [awaiting_approval, approved, restored, destroyed] }
+        result_revision: { type: [integer, 'null'], minimum: 0 }
+
+    VersionDestructionResponse:
+      type: object
+      additionalProperties: false
+      required: [key_id, version, destruction]
+      properties:
+        key_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        version: { type: integer, minimum: 1, maximum: 4294967295 }
+        destruction:
+          oneOf:
+            - { $ref: '#/components/schemas/VersionDestruction' }
+            - { type: 'null' }
+
     ScheduledRotation:
       type: object
       additionalProperties: false
@@ -47,7 +107,7 @@ components:
           description: Primary revision reserved when the schedule was durably accepted.
         rotate_at: { type: string, format: date-time }
         expected_activation: { type: [string, 'null'], format: date-time }
-        status: { type: string, enum: [pending, completed, blocked] }
+        status: { type: string, enum: [pending, completed, blocked, cancelled] }
         result_version: { type: [integer, 'null'], minimum: 1, maximum: 4294967295 }
         result_revision: { type: [integer, 'null'], minimum: 0, maximum: 18446744073709551615 }
         failure: { type: [string, 'null'], maxLength: 256 }
@@ -368,6 +428,120 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v2/kms/keys/{id}/mac-sign:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Compute a full HMAC-SHA256 tag using the current primary
+      description: Requires mac-sign scope and domain access. Keys have the immutable Mac purpose. Exact decoded message bytes are authenticated.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MacSignRequest'}
+      responses:
+        '200':
+          description: Computed tag and exact version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MacTag'}
+        '400': {description: Invalid request}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Required mac-sign scope denied}
+        '404': {description: MAC key unavailable including wrong purpose, domain or state}
+        '413': {description: Request body or decoded MAC payload exceeds limit}
+        '503': {description: Custody, storage, authority or admission unavailable}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+  /api/v2/kms/keys/{id}/mac-verify:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Verify a full HMAC-SHA256 tag with its exact retained version
+      description: Requires mac-verify scope and domain access. Verification uses secret key material. Invalid tags return valid false for an available version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MacVerifyRequest'}
+      responses:
+        '200':
+          description: Verification decision for the named version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MacVerification'}
+        '400': {description: Invalid request including truncated tags or version zero}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Required mac-verify scope denied}
+        '404': {description: MAC key unavailable including wrong purpose, domain, version or state}
+        '413': {description: Request body or decoded MAC payload exceeds limit}
+        '503': {description: Custody, storage, authority or admission unavailable}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+  /api/v2/kms/algorithms:
+    get:
+      summary: List native keystore algorithm contracts
+      description: Requires read scope. Optional external provider capabilities use their own boundaries.
+      responses:
+        '200':
+          description: Existing native algorithms and their operation semantics
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [scope, algorithms]
+                additionalProperties: false
+                properties:
+                  scope: {const: native-keystore}
+                  algorithms:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, purposes, format, operations, generation]
+                      properties:
+                        id: {type: string}
+                        purposes: {type: array, items: {type: string}}
+                        format: {type: string}
+                        operations: {type: array, items: {type: string}}
+                        generation: {type: boolean}
+        '401':
+          $ref: '#/components/responses/AuthError401'
+        '403':
+          description: Required read scope denied
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
+  /api/v2/kms/keys/{id}/versions/{version}/public-key:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+      - {name: version, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 4294967295}}
+    get:
+      summary: Export the public key of a retained signing version
+      description: Requires read scope and domain access. Enabled versions of active or rotated ML-DSA-65 signing keys only. SHA-256 covers the decoded public bytes.
+      responses:
+        '200':
+          description: Historical or current signing public key
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, version, purpose, algorithm, format, encoding, public_key_hex, public_key_bytes, sha256]
+                properties:
+                  key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+                  version: {type: integer, minimum: 1}
+                  purpose: {const: asymmetric-sign}
+                  algorithm: {const: ml-dsa-65}
+                  format: {const: FIPS-204-raw}
+                  encoding: {const: hex}
+                  public_key_hex: {type: string, pattern: '^[0-9a-f]{3904}$'}
+                  public_key_bytes: {const: 1952}
+                  sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        '401':
+          $ref: '#/components/responses/AuthError401'
+        '403':
+          description: Required read scope denied
+        '404':
+          description: Public key unavailable, including wrong purpose, domain, state or version
+        '503':
+          description: Storage, malformed public bytes, authorization authority or admission unavailable
   /api/v1/revocations/keys/{id}:
     parameters:
       - name: id
@@ -747,6 +921,114 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+
+  /api/v2/kms/keys/{id}/versions/{version}/destruction:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+      - { name: version, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 4294967295 } }
+    get:
+      summary: Read the latest native version destruction request (read scope, opt-in Linux)
+      description: Requires CITADEL_ENABLE_VERSION_DESTRUCTION=1. Returns destruction null before registration. Current credential and domain authorization apply.
+      responses:
+        '200':
+          description: Latest destruction request or null.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VersionDestructionResponse' }
+        '401': { description: Authentication required }
+        '403': { description: Read or domain permission denied }
+        '404': { description: Key or feature unavailable }
+        '409': { description: Version unavailable }
+        '429': { description: Rate budget exceeded }
+        '503': { description: Storage or authority unavailable }
+        '504': { $ref: '#/components/responses/RequestDeadline504' }
+    post:
+      summary: Schedule, separately approve, restore or explicitly execute native version destruction
+      description: >
+        Opt-in single-writer Linux operation requiring manage scope, independent
+        revocation/checkpoint authority and supported native leaf material. Schedule
+        disables the target and reserves a revision with at least 24 hours for review.
+        Approval requires a different current credential and exact retention clearance.
+        Restore before deadline leaves material disabled. Explicit execution after
+        deadline reauthorizes both original identities and confirms retention clearance
+        again, checks live native dependencies, retains permanent version denial and
+        publishes the destroyed marker. Operator clearance covers known retained copies.
+        The service cannot discover unreported external ciphertext or archives.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [action, operation_id, expected_revision, destroy_at, retention_clearance_id]
+                  properties:
+                    action: { const: schedule }
+                    operation_id: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
+                    expected_revision: { type: integer, minimum: 0 }
+                    destroy_at: { type: string, format: date-time }
+                    retention_clearance_id: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
+                - type: object
+                  additionalProperties: false
+                  required: [action, operation_id, scheduled_revision, retention_clearance_id, retained_dependencies_cleared]
+                  properties:
+                    action: { type: string, enum: [approve, execute] }
+                    operation_id: { type: string, minLength: 1, maxLength: 128 }
+                    scheduled_revision: { type: integer, minimum: 1 }
+                    retention_clearance_id: { type: string, minLength: 1, maxLength: 128 }
+                    retained_dependencies_cleared: { const: true }
+                - type: object
+                  additionalProperties: false
+                  required: [action, operation_id, scheduled_revision]
+                  properties:
+                    action: { const: restore }
+                    operation_id: { type: string, minLength: 1, maxLength: 128 }
+                    scheduled_revision: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Durable lifecycle result or exact retained retry result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VersionDestructionResponse' }
+        '400': { description: Invalid request JSON }
+        '401': { description: Authentication required }
+        '403': { description: Current manager, original requester, approver, domain or policy denied }
+        '404': { description: Key or feature unavailable }
+        '409': { description: Revision, identity, retention, deadline, approval, lifecycle, provider or live dependency gate failed }
+        '413': { $ref: '#/components/responses/RequestBody413' }
+        '429': { description: Rate budget exceeded }
+        '503': { description: Storage, audit or authority unavailable }
+        '504': { $ref: '#/components/responses/RequestDeadline504' }
+
+  /api/v2/kms/keys/{id}/rotation-schedule/cancel:
+    post:
+      summary: Cancel the exact pending rotation for a domain-managed key
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, scheduled_revision]
+              properties:
+                operation_id: { type: string }
+                scheduled_revision: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Cancelled schedule, including exact retries.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RotationScheduleResponse' }
+        '400': { description: Invalid cancellation request }
+        '401': { description: Authentication required }
+        '403': { description: Domain management permission required }
+        '404': { description: Key unavailable or scheduler disabled }
+        '409': { description: Operation or revision mismatch, or already completed or blocked }
+        '503': { description: Authority or storage unavailable }
 
   /api/v2/kms/keys/{id}/rotation-schedule:
     parameters:

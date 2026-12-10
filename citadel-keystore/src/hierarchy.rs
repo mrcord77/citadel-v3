@@ -42,6 +42,8 @@ pub enum KeyRole {
     /// Signing key — P361. Holds ML-DSA-65 (NIST FIPS 204) keypair seed.
     /// Wrapped by Kek. Cannot be a parent of any other key.
     SigningKey = 6,
+    /// Symmetric MAC key. A KEK wraps it and it cannot wrap other keys.
+    MacKey = 7,
 }
 
 impl KeyRole {
@@ -59,6 +61,7 @@ impl KeyRole {
             KeyRole::Dek => "Dek",
             KeyRole::HybridIdentityKey => "HybridIdentityKey",
             KeyRole::SigningKey => "SigningKey",
+            KeyRole::MacKey => "MacKey",
         }
     }
 
@@ -76,6 +79,7 @@ impl KeyRole {
                 | (KeyRole::Kek, KeyRole::Dek)
                 | (KeyRole::Kek, KeyRole::HybridIdentityKey)
                 | (KeyRole::Kek, KeyRole::SigningKey)
+                | (KeyRole::Kek, KeyRole::MacKey)
         )
     }
 
@@ -95,6 +99,7 @@ impl From<KeyType> for KeyRole {
             KeyType::DataEncrypting => KeyRole::Dek,
             KeyType::HybridIdentity => KeyRole::HybridIdentityKey,
             KeyType::Signing => KeyRole::SigningKey,
+            KeyType::Mac => KeyRole::MacKey,
         }
     }
 }

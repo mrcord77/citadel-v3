@@ -152,7 +152,7 @@ mod granular_scopes {
                 let expected = granted == &Scope::Admin || granted == required
                     || (granted == &Scope::Encrypt && matches!(required,
                         Scope::DataEncrypt | Scope::DataDecrypt | Scope::Sign));
-                assert_eq!(has_scope(&[granted.clone()], required), expected);
+                assert_eq!(has_scope(std::slice::from_ref(granted), required), expected);
                 assert!(!has_scope(&[], required));
             }
         }

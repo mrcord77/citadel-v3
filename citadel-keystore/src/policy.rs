@@ -351,6 +351,7 @@ mod tests {
             current_version: 1,
             primary_revision: 0,
             rotation_schedule: None,
+            destruction_schedules: Default::default(),
             usage_count: 95,
             tags: Default::default(),
         };
@@ -544,7 +545,7 @@ mod tests {
         policy.max_lifetime = Some(Duration::from_secs(60));
         policy.enforce_cryptoperiod = true;
         let check = |p: &KeyPolicy, k: &KeyMetadata| {
-            check_no_expired_keys(&[k.clone()], &[(p.id.as_str().to_string(), p.clone())])
+            check_no_expired_keys(std::slice::from_ref(k), &[(p.id.as_str().to_string(), p.clone())])
         };
         assert_eq!(check(&policy, &key).status, CheckStatus::Fail);
         policy.enforce_cryptoperiod = false;

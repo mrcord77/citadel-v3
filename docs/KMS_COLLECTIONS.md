@@ -31,9 +31,11 @@ PATCH accepts `{"expected_revision":1,"labels":{"team":"claims"}}` and replaces 
 
 Reads require `read` or `admin`. Creation and patch require `manage` or `admin`. Each operation reloads the caller's active credential and its scopes and Domain restrictions from the current credential authority. Cross-tenant access is denied. Global administrators may access every registered active Domain. A revoked or destroyed Domain refuses nested operations.
 
-Credential rollback protection follows the deployment's existing authority profile. Restoring an older internal `api-keys.json` can restore an older credential state. Deployments that require retained revocation across restore use the external credential authority and its independently retained checkpoint. A metadata catalog restore must preserve that authority arrangement.
+Credential rollback protection follows the deployment's enrolled revocation authority. An independently retained journal and checkpoint preserve acknowledged denials across restoration of either the internal `api-keys.json` or an external credential table. A metadata catalog restore must preserve that authority arrangement. Restoring every authority file to an older snapshot also rolls back its knowledge of later revocations.
 
 The file profile stores one versioned catalog in `resource-collections.json` under `CITADEL_DATA_DIR`. The existing service directory lease establishes the single writer. Catalog mutations serialize, write an owner-private temporary file, fsync, rename and sync the parent directory on Unix. An uncertain persistence result makes the catalog unavailable until restart reloads disk state. Startup rejects malformed catalogs, unknown schema versions, inconsistent identities and missing parents. This catalog has a 10,000-resource and 16 MiB bound. File-profile multi-host transactions remain part of A4.
+
+Startup acquires the catalog's process-lifetime writer lease before credential bootstrap, audit initialization or keystore reconciliation. A rejected second API writer therefore cannot append events to the first writer's audit chain. The file recovery scenario verifies this ordering, concurrent managed-message claims, denial after process kill/restart, and refusal to overwrite corrupted replay or audit files. [File recovery procedure](FILE_STATE_RECOVERY.md)
 
 Run the functional scenario against a fresh compiled API executable:
 
@@ -42,3 +44,23 @@ python3 scripts/security/resource_collections.py target/debug/citadel-api
 ```
 
 The scenario verifies a complete hierarchy, bounded pages, wrong-tenant and wrong-scope denials, competing patches, restart identity and labels, credential revocation, and refusal to overwrite an invalid catalog. It uses disposable directories and random credentials. The supplemental [OpenAPI contract](../scripts/security/kms_collections_openapi.yaml) describes these routes independently of the legacy API contract.
+
+## Tenant-scoped usage report
+
+A reader can export the current native key metadata for one ring using the
+[ring usage report](../examples/ring_usage_report.py). Point `CITADEL_API_URL`
+at the trusted HTTPS service and set `CITADEL_API_KEY` to the scoped reader's
+credential. Specify the tenant, project, location and ring followed by the
+age threshold used by your monitoring system.
+
+```sh
+python3 examples/ring_usage_report.py TENANT accounts us-central1 invoices --max-age-days 90
+```
+
+The JSON includes the primary version's age, reported key usage counter,
+algorithm, purpose, inactive or disabled state and any age threshold alert.
+An age alert reflects the operator's specified threshold. It does not schedule
+rotation. The command pages through known ring bindings and makes one authorized
+version lookup per key. An inaccessible page or changed primary aborts the report.
+Unbound keys and offline archives require separate inventory. Observations
+span multiple requests and do not form a transactional snapshot.

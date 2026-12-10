@@ -1,6 +1,6 @@
 # Native API permissions
 
-New credentials can select `data-encrypt`, `data-decrypt`, or `sign` independently.
+New credentials can select `data-encrypt`, `data-decrypt`, `sign`, `mac-sign` or `mac-verify` independently.
 All require an allowed domain unless the credential has `admin`. Existing domain,
 key-state, purpose and revocation checks still apply.
 
@@ -9,6 +9,8 @@ key-state, purpose and revocation checks still apply.
 | data-encrypt | POST /api/keys/:id/encrypt |
 | data-decrypt | POST /api/decrypt |
 | sign | POST /api/keys/:id/sign and /api/assertions/issue |
+| mac-sign | POST /api/v2/kms/keys/:id/mac-sign |
+| mac-verify | POST /api/v2/kms/keys/:id/mac-verify; uses secret material |
 | read | Public verification, public key retrieval and metadata reads |
 | manage | Key lifecycle; does not grant cryptographic use |
 | encrypt | Compatibility bundle granting data-encrypt, data-decrypt and sign |
@@ -68,7 +70,7 @@ whose previous outcome is unknown. Admission rejection consumes no rate tokens.
 A slot is released when the handler returns a response or its future is dropped,
 including cancellation and errors. `/health` bypasses this bound but retains its
 existing downstream checks. This bounds handler futures, not connections, response
-body streaming, detached work or total memory. It does not introduce tenant
+body streaming, detached work or total memory. By default it does not introduce tenant
 fairness, distributed admission or load/soak qualification.
 
 ## Cooperative request deadline
@@ -113,3 +115,8 @@ handlers that do not use a bounded extractor. It is not a total-memory bound:
 transport frames, buffering overhead, decoded objects and response bodies may
 consume additional memory. Request headers/connections, tenant fairness and
 production load qualification remain separate work.
+
+An operator can enable an additional shared concurrency limit for explicitly
+assigned tenant credentials. See [Native API request limits](REQUEST_LIMITS.md#shared-tenant-concurrency)
+for membership, denial responses and restart behavior. Authentication and
+resource permissions still apply to each credential separately.

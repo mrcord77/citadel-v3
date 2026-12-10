@@ -1474,7 +1474,11 @@ impl Keystore {
         let id = KeyId::generate();
         let now = Timestamp::now();
 
-        let (public_key_hex, sk_bytes) = self.encryption_keypair(record_suite);
+        let (public_key_hex, sk_bytes) = if key_type == KeyType::Mac {
+            (String::new(), Self::mac_key_bytes().map_err(GenerateError)?)
+        } else {
+            self.encryption_keypair(record_suite)
+        };
 
         // V2: decide wrapping strategy based on parent key type.
         let (material, wrapping_key_id, wrapping_key_version) = self
@@ -1515,6 +1519,7 @@ impl Keystore {
             current_version: 1,
             primary_revision: 0,
             rotation_schedule: None,
+            destruction_schedules: Default::default(),
             usage_count: 0,
             tags: HashMap::new(),
         };
@@ -1666,6 +1671,11 @@ impl Keystore {
         {
             return Err(KeystoreError::StorageError("invalid version history".into()));
         }
+        if !disabled && meta.destruction_schedules.get(&version).is_some_and(|job| {
+            matches!(job.status, VersionDestructionStatus::AwaitingApproval | VersionDestructionStatus::Approved)
+        }) {
+            return Err(KeystoreError::PolicyViolation("version has pending destruction".into()));
+        }
         let selected = meta.versions.iter_mut().find(|v| v.version == version)
             .ok_or_else(|| KeystoreError::PolicyViolation("version unavailable".into()))?;
         if selected.is_destroyed() {
@@ -1798,6 +1808,8 @@ impl Keystore {
             let (pk, seed) = citadel_signer::dsa::generate_keypair()
                 .map_err(|e| RotateError(KeystoreError::StorageError(e.to_string())))?;
             (hex::encode(pk), Zeroizing::new(seed.to_vec()))
+        } else if meta.key_type == KeyType::Mac {
+            (String::new(), Self::mac_key_bytes().map_err(RotateError)?)
         } else {
             self.encryption_keypair(record_suite)
         };
@@ -1970,7 +1982,7 @@ impl Keystore {
             }
             if !matches!(
                 key.key_type,
-                KeyType::DataEncrypting | KeyType::Signing | KeyType::HybridIdentity
+                KeyType::DataEncrypting | KeyType::Signing | KeyType::HybridIdentity | KeyType::Mac
             ) || self
                 .resolve_domain_for_key(&key.id)
                 .await
@@ -2257,6 +2269,11 @@ impl Keystore {
     pub async fn destroy(&self, id: &KeyId) -> Result<(), LifecycleError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(LifecycleError)?;
+        if meta.destruction_schedules.values().any(|job| {
+            matches!(job.status, VersionDestructionStatus::AwaitingApproval | VersionDestructionStatus::Approved)
+        }) {
+            return Err(LifecycleError(KeystoreError::PolicyViolation("version destruction is pending".into())));
+        }
 
         if !meta.state.can_transition_to(KeyState::Destroyed) {
             return Err(LifecycleError(KeystoreError::InvalidTransition {
@@ -3301,6 +3318,7 @@ impl Keystore {
             current_version: 1,
             primary_revision: 0,
             rotation_schedule: None,
+            destruction_schedules: Default::default(),
             usage_count: 0,
             tags: HashMap::new(),
         };
@@ -3601,3 +3619,9 @@ mod native_inventory_tests;
 
 #[path = "scheduled_rotation.rs"]
 mod scheduled_rotation;
+
+#[path = "mac.rs"]
+mod mac;
+pub use mac::MacOutput;
+#[path = "version_destruction.rs"]
+mod version_destruction;

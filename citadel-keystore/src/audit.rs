@@ -39,6 +39,11 @@ pub enum AuditAction {
         scheduled_revision: u64,
         rotate_at: Timestamp,
     },
+    RotationScheduleCancelled {
+        operation_id: String,
+        actor_key_id: String,
+        scheduled_revision: u64,
+    },
     RotationScheduleBlocked {
         operation_id: String,
         reason: String,
@@ -50,6 +55,13 @@ pub enum AuditAction {
         reason: String,
     },
     KeyDestroyed,
+    VersionDestructionChanged {
+        version: u32,
+        operation_id: String,
+        status: crate::types::VersionDestructionStatus,
+        actor_key_id: String,
+        primary_revision: u64,
+    },
     EncryptionPerformed {
         key_version: u32,
     },
@@ -144,6 +156,13 @@ pub enum AuditAction {
     VerificationPerformed {
         key_version: u32,
         valid: bool,
+    },
+    /// Secret-dependent MAC use. Candidate tags and messages are omitted.
+    MacPerformed {
+        key_version: u32,
+        payload_bytes: usize,
+        verification: bool,
+        valid: Option<bool>,
     },
 }
 

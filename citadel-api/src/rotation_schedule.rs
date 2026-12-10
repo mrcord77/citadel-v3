@@ -276,6 +276,36 @@ pub(super) async fn create(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CancelRequest {
+    operation_id: String,
+    scheduled_revision: u64,
+}
+
+pub(super) async fn cancel(
+    State(state): State<Shared>, Extension(auth): Extension<AuthContext>, Path(key): Path<String>,
+    request: Result<Json<CancelRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let (id, current) = match request_access(&state, &auth, &key, true).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let Ok(Json(request)) = request else {
+        return failure(StatusCode::BAD_REQUEST, "invalid cancellation request");
+    };
+    match state.keystore.cancel_scheduled_rotation(&id, &request.operation_id,
+            request.scheduled_revision, &current.key_id).await {
+        Ok(schedule) => {
+            state.rotation_scheduler.track(&key, &schedule);
+            Json(serde_json::json!({"key_id":key,"schedule":schedule})).into_response()
+        }
+        Err(KeystoreError::KeyNotFound(_)) => failure(StatusCode::NOT_FOUND, "key unavailable"),
+        Err(KeystoreError::PolicyViolation(_)) => failure(StatusCode::CONFLICT, "schedule cancellation rejected"),
+        Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE, "schedule unavailable"),
+    }
+}
+
 async fn process_due(state: &Shared) {
     if !state.rotation_scheduler.enabled {
         return;

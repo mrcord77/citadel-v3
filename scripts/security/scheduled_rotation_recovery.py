@@ -161,6 +161,26 @@ def exercise(binary, directory):
         assert (resumed["status"], resumed["result_version"]) == ("completed", outcome["result_version"] + 1)
         assert call("POST", read, dict(binding, blob=before))["plaintext"] == invoice
         print("PASS due job stayed pending during authority outage and resumed once on recovery")
+        cancel = job + "/cancel"
+        call("POST", cancel, {"operation_id": resumed["operation_id"],
+                              "scheduled_revision": resumed["scheduled_revision"]}, expected=409)
+        deadline_at = int(time.time()) + 4
+        body = dict(operation_id=secrets.token_hex(16), expected_revision=resumed["result_revision"],
+                    rotate_at=datetime.fromtimestamp(deadline_at, timezone.utc).isoformat())
+        pending = call("POST", job, body)["schedule"]
+        request_id = dict(operation_id=body["operation_id"], scheduled_revision=pending["scheduled_revision"])
+        call("POST", cancel, request_id, token=reader, expected=403)
+        call("POST", cancel, dict(request_id, scheduled_revision=request_id["scheduled_revision"]-1), expected=409)
+        cancelled = call("POST", cancel, request_id)["schedule"]
+        assert cancelled["status"] == "cancelled" and cancelled["result_version"] is None
+        assert cancelled["result_revision"] == pending["scheduled_revision"] + 1
+        assert call("POST", cancel, request_id)["schedule"] == cancelled
+    time.sleep(max(0, deadline_at + 1 - time.time()))
+    with server_process(binary, directory, dict(env, CITADEL_API_KEYS_PATH=str(credentials))) as (port, _):
+        assert call("GET", job)["schedule"] == cancelled
+        assert call("GET", kms + "/primary")["version"] == resumed["result_version"]
+        assert call("POST", read, dict(binding, blob=before))["plaintext"] == invoice
+        print("PASS cancellation survived deadline and restart; duplicate and stale calls preserved the primary")
 
 
 if __name__ == "__main__":

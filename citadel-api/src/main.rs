@@ -20,6 +20,7 @@
 //!   read    - GET endpoints (status, metrics, keys list, threat, policies)
 //!   encrypt - legacy encryption, decryption and signing bundle
 //!   data-encrypt / data-decrypt / sign - individual native crypto operations
+//!   mac-sign / mac-verify - separate secret-dependent HMAC operations
 //!   manage  - key lifecycle (generate, activate, rotate, revoke, destroy)
 //!   admin   - all of the above + API key management
 //!
@@ -30,8 +31,14 @@
 mod domain_authorization;
 use domain_authorization::{authorize_domain_access, require_global_admin, Operation};
 mod key_versions;
+mod algorithm_contracts;
+mod mac_operations;
 mod rotation_schedule;
+mod version_destruction;
+#[cfg(feature = "workload-tokens")]
+mod workload_tokens;
 mod credential_admission;
+mod tenant_admission;
 mod request_limits;
 mod rate_limiter;
 use rate_limiter::{RateLimiter, rate_limit_config, cleanup_rate_limiter};
@@ -81,6 +88,10 @@ enum Scope {
     #[serde(rename = "data-decrypt")]
     DataDecrypt,
     Sign,
+    #[serde(rename = "mac-sign")]
+    MacSign,
+    #[serde(rename = "mac-verify")]
+    MacVerify,
     #[serde(rename = "record-read")]
     RecordRead,
     #[serde(rename = "record-write")]
@@ -99,6 +110,8 @@ impl Scope {
             "data-encrypt" => Some(Scope::DataEncrypt),
             "data-decrypt" => Some(Scope::DataDecrypt),
             "sign" => Some(Scope::Sign),
+            "mac-sign" => Some(Scope::MacSign),
+            "mac-verify" => Some(Scope::MacVerify),
             "manage" => Some(Scope::Manage),
             "admin" => Some(Scope::Admin),
             _ => None,
@@ -114,6 +127,8 @@ impl Scope {
             Scope::DataEncrypt => "data-encrypt",
             Scope::DataDecrypt => "data-decrypt",
             Scope::Sign => "sign",
+            Scope::MacSign => "mac-sign",
+            Scope::MacVerify => "mac-verify",
             Scope::Manage => "manage",
             Scope::Admin => "admin",
         }
@@ -131,6 +146,8 @@ fn has_scope(granted: &[Scope], required: &Scope) -> bool {
 }
 
 fn required_scope(path: &str, method: &str) -> Option<Scope> {
+    if path.ends_with("/mac-sign") { return Some(Scope::MacSign); }
+    if path.ends_with("/mac-verify") { return Some(Scope::MacVerify); }
     if path == "/" || path == "/health" {
         return None;
     }
@@ -665,7 +682,10 @@ struct AppState {
     api_keys_path: String,
     usage_writer: tokio::sync::mpsc::Sender<(String, jiff::Timestamp)>,
     rate_limiter: RateLimiter,
+    #[cfg(feature = "workload-tokens")]
+    workload_verifier: Option<workload_tokens::Verifier>,
     credential_admission: CredentialAdmission,
+    tenant_admission: tenant_admission::TenantAdmission,
     enforcer: Arc<RwLock<citadel_core::StateEnforcer>>, // P247.1: Runtime enforcement choke point
     /// Pre-computed dummy decrypt material for timing-oracle mitigation. On every
     /// decrypt code path that exits before reaching real crypto (nonexistent key,
@@ -1191,7 +1211,14 @@ async fn auth_middleware(
                 Err(status) => return status.into_response(),
             };
 
-            match store.authenticate(&provided_hash) {
+            let credential = store.authenticate(&provided_hash);
+            #[cfg(feature = "workload-tokens")]
+            let workload = if credential.is_none() {
+                state.workload_verifier.as_ref().and_then(|v| v.authenticate(provided, &store, &path, &method))
+            } else { None };
+            #[cfg(feature = "workload-tokens")]
+            let credential = credential.or(workload.as_ref());
+            match credential {
                 Some(entry) => {
                     // Ingress already charged IP/global budgets; charge only this credential.
                     if !state.rate_limiter.check_credential(&entry.id).await {
@@ -1241,6 +1268,20 @@ async fn auth_middleware(
 
                     // Hold across body collection and endpoint execution. Dropping
                     // this future (including the outer deadline) returns capacity.
+                    let _tenant_permit = match state.tenant_admission.acquire(&key_id) {
+                        Ok(permit) => permit,
+                        Err(tenant_admission::Denied::Unassigned) => return (
+                            StatusCode::FORBIDDEN,
+                            Json(ApiError { error: "credential has no tenant admission assignment".into(),
+                                            request_id: Some(new_request_id()) }),
+                        ).into_response(),
+                        Err(tenant_admission::Denied::Busy) => return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [(header::RETRY_AFTER, "1")],
+                            Json(ApiError { error: "tenant active request capacity exhausted".into(),
+                                            request_id: Some(new_request_id()) }),
+                        ).into_response(),
+                    };
                     let Some(_credential_permit) = state.credential_admission.try_acquire(&key_id) else {
                         return (
                             StatusCode::SERVICE_UNAVAILABLE,
@@ -1597,6 +1638,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "dek" | "dataencrypting" => Some(KeyType::DataEncrypting),
         "hybrid-id" | "hybrididentity" => Some(KeyType::HybridIdentity),
         "signing" | "sign" => Some(KeyType::Signing),
+        "mac" | "hmac" => Some(KeyType::Mac),
         _ => None,
     }
 }
@@ -1858,6 +1900,7 @@ async fn generate_key(
         KeyType::KeyEncrypting => Operation::CreateKek,
         KeyType::DataEncrypting | KeyType::HybridIdentity => Operation::CreateDek,
         KeyType::Signing => Operation::CreateSigningKey, // P377: audit clarity
+        KeyType::Mac => Operation::CreateMacKey,
     };
 
     // For KEK/DEK, authorize against parent domain
@@ -3874,6 +3917,12 @@ pub async fn build_app() -> Router {
         std::env::var("CITADEL_RATE_LIMIT_BURST"),
     ).expect("invalid rate limiter configuration");
 
+    let tenant_admission = tenant_admission::TenantAdmission::configured().expect("invalid tenant admission policy");
+    #[cfg(feature = "workload-tokens")]
+    let workload_verifier = workload_tokens::Verifier::configured().expect("invalid workload trust");
+    #[cfg(not(feature = "workload-tokens"))]
+    assert!(std::env::var_os("CITADEL_WORKLOAD_TRUST_JSON").is_none(),
+            "workload trust requires the workload-tokens build feature");
     let device_root = device_root::configured().expect("invalid device custody configuration");
     #[cfg(target_os = "linux")]
     let store_directory_lease =
@@ -3882,6 +3931,10 @@ pub async fn build_app() -> Router {
     #[cfg(not(target_os = "linux"))]
     device_enrollment::check(std::path::Path::new(&data_dir), device_root.as_deref())
         .expect("device custody enrollment denied");
+    // Acquire the process-lifetime writer lease before bootstrap or keystore
+    // initialization can append audit events or reconcile persisted metadata.
+    let collections = collections::Store::open(std::path::Path::new(&data_dir))
+        .expect("invalid resource collections");
     let api_keys_path = {
         match std::env::var("CITADEL_API_KEYS_PATH") {
             Ok(path) => {
@@ -3997,7 +4050,7 @@ pub async fn build_app() -> Router {
         .expect("invalid scheduled rotation configuration or persisted schedules");
     let state: Shared = Arc::new(AppState {
         rotation_scheduler,
-        collections: collections::Store::open(std::path::Path::new(&data_dir)).expect("invalid resource collections"),
+        collections,
         #[cfg(target_os = "linux")]
         _store_directory_lease: store_directory_lease,
         #[cfg(all(target_os = "linux", feature = "kem-records"))]
@@ -4009,6 +4062,9 @@ pub async fn build_app() -> Router {
         usage_writer: ApiKeyStore::usage_writer(api_keys_path.clone(), credential_authority),
         api_keys_path,
         rate_limiter: RateLimiter::new(rate_rps, rate_burst),
+        tenant_admission,
+        #[cfg(feature = "workload-tokens")]
+        workload_verifier,
         credential_admission: CredentialAdmission::new(MAX_ACTIVE_PER_CREDENTIAL, MAX_IN_FLIGHT_REQUESTS),
         enforcer, // P247.2: Add enforcer to state
         timing_dummy: TimingDummy::new(),
@@ -4110,6 +4166,10 @@ pub async fn build_app() -> Router {
     };
     let app = app
         .merge(collections::routes())
+        .route("/api/v2/kms/algorithms", get(algorithm_contracts::algorithms))
+        .route("/api/v2/kms/keys/:id/mac-sign", post(mac_operations::sign))
+        .route("/api/v2/kms/keys/:id/mac-verify", post(mac_operations::verify))
+        .route("/api/v2/kms/keys/:id/versions/:version/public-key", get(algorithm_contracts::public_key))
         .route("/", get(dashboard))
         .route("/health", get(health))
         .route("/api/status", get(get_status))
@@ -4119,9 +4179,11 @@ pub async fn build_app() -> Router {
         .route("/api/v2/kms/keys/:id/versions", get(key_versions::list))
         .route("/api/v2/kms/keys/:id/primary", get(key_versions::get_primary).post(key_versions::set_primary))
         .route("/api/v2/kms/keys/:id/rotate", post(key_versions::rotate))
+        .route("/api/v2/kms/keys/:id/rotation-schedule/cancel", post(rotation_schedule::cancel))
         .route("/api/v2/kms/keys/:id/rotation-schedule", get(rotation_schedule::get).post(rotation_schedule::create))
         .route("/api/v2/kms/keys/:id/versions/:version", get(key_versions::get))
         .route("/api/v2/kms/keys/:id/versions/:version/state", post(key_versions::set_version_state))
+        .route("/api/v2/kms/keys/:id/versions/:version/destruction", get(version_destruction::get).post(version_destruction::change))
         .route("/api/keys/:id/activate", post(activate_key))
         .route("/api/keys/:id/rotate", post(rotate_key))
         .route("/api/keys/:id/revoke", post(revoke_key))

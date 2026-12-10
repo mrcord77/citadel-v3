@@ -22,6 +22,7 @@ hqc-records = ["kem-records", "citadel-envelope/experimental-hqc-records"]
 kem-records = ["dep:x-wing", "dep:hyper", "dep:hyper-util", "citadel-envelope/record-aead"]
 mlkem-native = ["citadel-envelope/mlkem-native"]
 default = []
+workload-tokens = ["dep:jsonwebtoken"]
 # Enable Redis-backed distributed replay store.
 # Must match the feature enabled in citadel-keystore.
 # Build: cargo build --features redis-backend
@@ -33,6 +34,7 @@ postgres-backend = ["citadel-keystore/postgres-backend"]
 fips = ["citadel-envelope/fips"]
 
 [dependencies]
+jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"], optional = true }
 http-body-util = "0.1"
 axum = { version = "0.7", features = ["macros"] }
 jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }

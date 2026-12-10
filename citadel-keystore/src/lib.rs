@@ -79,7 +79,7 @@ pub use graph::{GraphNode, KeyGraph};
 pub use hierarchy::{
     validate_wrapping_graph, GraphViolation, KeyRole, ViolationKind, WrapAlgorithm, WrappingMode,
 };
-pub use keystore::{EncryptedBlob, Keystore, SignError, SignedPayload, VerifyError};
+pub use keystore::{EncryptedBlob, Keystore, MacOutput, SignError, SignedPayload, VerifyError};
 pub use migration::{plan_migration, MigrationOptions, MigrationPlan};
 pub use policy::{KeyPolicy, PolicyVerdict, RotationTrigger};
 // P388: V2 replay types (FileReplayCache, InMemoryReplayCache, ReplayCacheBackend)
@@ -101,7 +101,7 @@ pub use threat::{
 };
 pub use types::{
     KeyId, KeyMetadata, KeyState, KeyType, KeyVersion, PolicyId, ScheduledRotation,
-    ScheduledRotationStatus, SecretKeyMaterial,
+    ScheduledRotationStatus, SecretKeyMaterial, VersionDestruction, VersionDestructionStatus,
 };
 
 // ---------------------------------------------------------------------------
