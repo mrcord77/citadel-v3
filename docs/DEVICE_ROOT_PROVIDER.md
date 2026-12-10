@@ -2,6 +2,10 @@
 
 The Linux `device-root` profile asks a PKCS#11 token to encrypt and decrypt upper-hierarchy secrets. Its AES-256 wrapping key and a separate credential HMAC key are generated inside the token as sensitive, nonextractable private token objects. The service receives operation results and unwrapped hierarchy secrets in memory. The provider validates both objects on each process invocation. It reports the module's actual hardware-slot flag. SoftHSM reports software emulation.
 
+## Client compatibility
+
+Citadel uses a vendor module as a PKCS#11 client for root custody. Applications reach Citadel through its service API. Its C library exposes the Citadel envelope API. OpenSC loaded the SoftHSM module and reported Cryptoki 2.40. On the Citadel FFI build from `fdd6a62`, OpenSC refused the library and inspection found none of the three standard function-list or interface discovery entry points. Applications that require a loadable Citadel PKCS#11 module remain unsupported.
+
 ## Prepare the provider
 
 Install the system Python PyKCS11 package and the selected vendor's PKCS#11 module. The local emulator rehearsal uses Ubuntu packages `python3-pykcs11`, `softhsm2` and `opensc`. Keep the helper, module and their parent paths under the service owner's or root's control. Use canonical absolute paths. Configuration and PIN files require service ownership, one hard link and mode 0600. Private parent directories should be mode 0700. Preserve a trusted checksum for the selected module.

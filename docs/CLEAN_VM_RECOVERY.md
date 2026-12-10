@@ -69,6 +69,8 @@ complete overlay. `SHA256SUMS` identifies the retained evidence. Disk images
 contain synthetic private key and credential bytes. Share serial logs and
 public hashes separately when those images are unnecessary for review.
 
+Set `CITADEL_VM_FILE_LIFECYCLE=1` to run the file-store CLI/API rehearsal in the preparation guest. It generates a pending data key, checks that it cannot encrypt, activates it after the API stops, recovers the exact invoice after restart and checks that revocation prevents reactivation. The host saves the guest receipt in `file-lifecycle.json`. This option requires a CLI with `key activate`.
+
 The QEMU cut occurs after a completed durable replacement. It tests continuation
 after guest loss at that boundary. Other interruption locations need the
 coordinator's own fault-injection checks. Multiple guests on one host exercise

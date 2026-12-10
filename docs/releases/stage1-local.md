@@ -15,6 +15,10 @@ Applications can use scoped credentials to protect stored records and can contin
 | Import recovery | The operator could tell whether an imported key was published even when final acknowledgement was interrupted. Bounded listing continued across reboot for X-Wing, ML-KEM-768 and ML-KEM-1024. | Two KVM boots for status and two for listing through `8a33e8f`. |
 | Workload signer rollover | During the overlap, credentials from both signing keys recovered the invoice. Withdrawing the old signer denied its credential and the new signer still recovered the same invoice. | Pinned issuer keys through `7feb46e`, 48 checks without shared admission and 51 with it. |
 
+An operator can generate a pending file-store key, stop the service and run `citadel key activate <full-key-id>` against the same data directory. The API can then use it after restart. The 46-check CLI/API rehearsal included denial before activation, writer exclusion, exact invoice recovery and refusal to reactivate after revocation. Offline `key inspect` describes metadata present on disk. The running service applies the retained authorization state when deciding access.
+
+At `fdd6a62` the workspace passed 574 tests in the project's serial configuration, with eight skipped. An initial parallel run encountered four writer conflicts in environment-sharing fixtures. With separate store paths and rate budgets, the 125 API tests passed three consecutive eight-thread runs.
+
 The full default workspace at `545971d` passed 563 tests, with eight skipped in that command. Fourteen live service scenarios passed on its binaries. Each later integration has its own test record. An unfiltered dependency scan at `9ddf817` reported RUSTSEC-2026-0042 and RUSTSEC-2026-0043 on the optional FIPS dependency. The configured dependency policy passed with its existing exceptions.
 
 Physical-host loss, an independent operator's recovery, physical HSM custody and deployment-scale endurance remain open. The historical private-byte timing observation remains unresolved. [Validation matrix](../../VALIDATION_MATRIX.md) and [timing record](../../TIMING.md)

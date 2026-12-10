@@ -279,5 +279,5 @@ boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -
 if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
     grep -q '^RELEASE_CLEAN_VM_PASS ' "$results/restore.serial.log"
 fi
-(cd "$results"; find overlay -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum *.serial.log *.host-exit *.raw environment.txt) >"$results/SHA256SUMS"
+(cd "$results"; find overlay -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum *.serial.log *.host-exit *.raw environment.txt; if [[ -f file-lifecycle.json ]]; then sha256sum file-lifecycle.json; fi) >"$results/SHA256SUMS"
 echo "CLEAN_RESTORE_VM_PASS distinct_boots=$boots source_disk_detached=true"
