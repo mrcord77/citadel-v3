@@ -43,7 +43,7 @@ sudo /usr/local/libexec/citadel-kem disable \
   /var/lib/citadel-recipient/operations/invoice-key-001/authority "$OLD_VERSION"
 ```
 
-This command uses the existing single-authority provider workflow. Restoring an old authority can restore its earlier active marker. The guarded witness and dual-provider release workflows retain their existing enrollment interfaces and migration tests. Their independent approval requirements must be preserved when extending managed provisioning to those profiles.
+The generated-key CLI uses single-authority custody. Restoring an old single authority can restore its earlier active marker. For customer keys, the [import administrator](CUSTOMER_KEY_IMPORT.md) can enroll a fresh recipient under a retained witness or require two ciphertext-specific approvals. The recovery command reads the enrolled profile and witness identity from the retained configuration.
 
 Provisioning holds the same shared version-directory lock used by provider requests throughout readiness, functional verification, publication, and durable completion. An operator disable requires its exclusive lock and waits for that transaction to finish. The active marker is checked again after taking the lock.
 

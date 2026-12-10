@@ -94,6 +94,8 @@ struct Checkpoint {
     requested: BTreeSet<String>,
     /// Only these exact journal bytes are authorized during an interrupted commit.
     next_digest: Option<String>,
+    #[serde(default)]
+    revoked_credentials: BTreeSet<String>,
 }
 
 fn canonical_hex(value: &str, len: usize) -> bool {
@@ -101,6 +103,13 @@ fn canonical_hex(value: &str, len: usize) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn valid_credential_id(value: &str) -> bool {
+    value == "ck_bootstrap"
+        || value
+            .strip_prefix("ck_")
+            .is_some_and(|id| canonical_hex(id, 16))
 }
 
 impl Revocations {
@@ -167,6 +176,7 @@ impl Revocations {
                 deployment: String::new(),
                 requested: BTreeSet::new(),
                 next_digest: None,
+                revoked_credentials: BTreeSet::new(),
             });
         }
         let cp: Checkpoint = serde_json::from_str(&raw)?;
@@ -177,6 +187,10 @@ impl Revocations {
                 .as_ref()
                 .is_some_and(|v| !canonical_hex(v, 64))
             || cp.requested.iter().any(|v| !canonical_hex(v, 32))
+            || cp
+                .revoked_credentials
+                .iter()
+                .any(|v| !valid_credential_id(v))
         {
             return Err(invalid("invalid revocation checkpoint"));
         }
@@ -215,9 +229,21 @@ impl Revocations {
         Ok(history)
     }
 
+    /// Keep acknowledged revocations ordered after this synchronous read operation.
+    /// The snapshot and its shared authority lock cannot escape the callback.
+    pub(crate) fn with_snapshot<T>(&self, read: impl FnOnce(&History) -> T) -> io::Result<T> {
+        let (_guard, history) = self.locked_snapshot()?;
+        Ok(read(&history))
+    }
+
+    fn locked_snapshot(&self) -> io::Result<(File, History)> {
+        let guard = self.lock(false)?;
+        let history = self.checked(&self.checkpoint()?)?;
+        Ok((guard, history))
+    }
+
     pub fn snapshot(&self) -> io::Result<History> {
-        let _lock = self.lock(false)?;
-        self.checked(&self.checkpoint()?)
+        Ok(self.locked_snapshot()?.1)
     }
 
     fn commit(&self, history: &History, cp: &mut Checkpoint) -> io::Result<()> {
@@ -285,6 +311,31 @@ impl Revocations {
         ))
     }
 
+    /// Permanent credential denials survive restoration of the mutable credential file.
+    /// The checkpoint must have its own current retention history.
+    pub fn retain_credentials(&self, deployment: &str, ids: &[String]) -> io::Result<()> {
+        if ids.iter().any(|id| !valid_credential_id(id)) {
+            return Err(invalid("invalid credential ID"));
+        }
+        let _guard = self.lock(true)?;
+        let mut cp = self.checkpoint()?;
+        if cp.deployment != deployment || deployment.is_empty() {
+            return Err(invalid("unexpected credential authority"));
+        }
+        cp.revoked_credentials.extend(ids.iter().cloned());
+        // Repeat the durable write when retrying an ambiguous filesystem acknowledgement.
+        self.write_checkpoint(&cp, false)
+    }
+
+    pub fn revoked_credentials(&self, deployment: &str) -> io::Result<BTreeSet<String>> {
+        let _guard = self.lock(false)?;
+        let cp = self.checkpoint()?;
+        if cp.deployment != deployment || deployment.is_empty() {
+            return Err(invalid("unexpected credential authority"));
+        }
+        Ok(cp.revoked_credentials)
+    }
+
     pub fn reconcile(&self) -> io::Result<()> {
         let _guard = self.lock(true)?;
         let mut cp = self.checkpoint()?;
@@ -330,6 +381,7 @@ impl Revocations {
                 deployment: history.deployment,
                 requested: BTreeSet::new(),
                 next_digest: None,
+                revoked_credentials: BTreeSet::new(),
             },
             true,
         )
@@ -350,5 +402,115 @@ impl Revocations {
             self.commit(&history, &mut cp)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod credential_tests {
+    use super::*;
+
+    pub(crate) fn authority() -> (tempfile::TempDir, Revocations, String) {
+        let root = tempfile::tempdir().unwrap();
+        let journal_dir = root.path().join("journal");
+        let checkpoint_dir = root.path().join("checkpoint");
+        fs::create_dir(&journal_dir).unwrap();
+        fs::create_dir(&checkpoint_dir).unwrap();
+        let history = Revocations {
+            journal_dir,
+            checkpoint_dir,
+        };
+        history.initialize(&[]).unwrap();
+        let deployment = history.deployment().unwrap();
+        (root, history, deployment)
+    }
+
+    #[test]
+    fn scoped_snapshot_excludes_writers_and_releases_on_every_return() {
+        let (_root, history, deployment) = authority();
+        let writer = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(history.checkpoint_dir.join("authority.lock"))
+            .unwrap();
+        let key = "0123456789abcdef0123456789abcdef";
+        history
+            .with_snapshot(|snapshot| {
+                assert_eq!(snapshot.deployment(), deployment);
+                assert!(matches!(
+                    writer.try_lock(),
+                    Err(fs::TryLockError::WouldBlock)
+                ));
+                assert!(!snapshot.requests.contains(key));
+            })
+            .unwrap();
+        writer.try_lock().unwrap();
+        writer.unlock().unwrap();
+        history.request(&deployment, key).unwrap();
+        let error: Result<(), &str> = history
+            .with_snapshot(|snapshot| {
+                assert!(snapshot.requests.contains(key));
+                assert!(matches!(
+                    writer.try_lock(),
+                    Err(fs::TryLockError::WouldBlock)
+                ));
+                Err("metadata rejected")
+            })
+            .unwrap();
+        assert!(error.is_err());
+        writer.try_lock().unwrap();
+        writer.unlock().unwrap();
+        fs::write(history.journal_dir.join("revocations.json"), b"invalid").unwrap();
+        assert!(history.with_snapshot(|_| ()).is_err());
+        writer.try_lock().unwrap();
+    }
+
+    #[test]
+    fn credential_denials_survive_journal_outage_and_retries() {
+        let (_root, history, deployment) = authority();
+        let key = "ck_0123456789abcdef".to_owned();
+        fs::remove_file(history.journal_dir.join("revocations.json")).unwrap();
+        history
+            .retain_credentials(&deployment, std::slice::from_ref(&key))
+            .unwrap();
+        history
+            .retain_credentials(&deployment, std::slice::from_ref(&key))
+            .unwrap();
+        assert_eq!(
+            history.revoked_credentials(&deployment).unwrap(),
+            BTreeSet::from([key])
+        );
+        assert!(history.snapshot().is_err());
+        assert!(history
+            .retain_credentials("wrong", &["ck_bootstrap".into()])
+            .is_err());
+        assert!(history
+            .retain_credentials(&deployment, &["invalid".into()])
+            .is_err());
+        fs::remove_file(history.checkpoint_dir.join("checkpoint.sha256")).unwrap();
+        assert!(history.revoked_credentials(&deployment).is_err());
+        assert!(history
+            .retain_credentials(&deployment, &["ck_bootstrap".into()])
+            .is_err());
+    }
+
+    #[test]
+    fn historical_checkpoint_remains_compatible_and_key_commit_preserves_denials() {
+        let (_root, history, deployment) = authority();
+        let path = history.checkpoint_dir.join("checkpoint.sha256");
+        let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("revoked_credentials");
+        fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(history.revoked_credentials(&deployment).unwrap().is_empty());
+        history
+            .retain_credentials(&deployment, &["ck_bootstrap".into()])
+            .unwrap();
+        history
+            .request(&deployment, "0123456789abcdef0123456789abcdef")
+            .unwrap();
+        history.reconcile().unwrap();
+        assert!(history
+            .revoked_credentials(&deployment)
+            .unwrap()
+            .contains("ck_bootstrap"));
     }
 }

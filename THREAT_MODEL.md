@@ -106,8 +106,7 @@ local-pilot profile loads it through an owner-controlled file provider; the
 ordinary profile can load CITADEL_MASTER_KEY from the environment. Both retain
 loaded material in software memory. The [root custody scope](citadel-keystore/ROOT_CUSTODY_SCOPE.md)
 lists the actual Root, Domain and child-key recovery dependencies.
-Hardware-backed custody and deployment-wide ExternalMaster rekey require
-their own implementation and qualification.
+The [offline rotation procedure](citadel-keystore/OFFLINE_MASTER_ROTATION.md) covers one fenced Linux file deployment and its declared archives. Coverage of external copies depends on operator inventory. The [device-root profile](docs/DEVICE_ROOT_PROVIDER.md) delegates wrapping and credential MACs to separate PKCS#11 objects. An authorized process can request device operations and receive unwrapped child material. Physical device custody and cross-host coordinated cutover require separate qualification.
 
 ### Multi-node replay safety (without Redis)
 The FileReplayStore is safe for single-node deployments. Multiple API instances

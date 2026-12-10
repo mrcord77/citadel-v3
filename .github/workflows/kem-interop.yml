@@ -69,6 +69,16 @@ jobs:
           cargo build --locked -p citadel-api --features hqc-records
           sudo /usr/bin/python3 hqc/native_api.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem"
           cargo build --locked -p citadel-signer --bin citadel-custodian
+          sudo bash interop/import_linux.sh "$RUNNER_TEMP/citadel-versioned-kem" interop/target/debug/citadel-kem-independent-client ../target/debug/citadel-custodian
+          # The managed API, providers, and verification clients run under separate UIDs.
+          # Install their executables outside the runner's private build directories.
+          trial=$(mktemp -d /tmp/citadel-import-pair.XXXXXXXX)
+          trap 'rm -rf -- "$trial"' EXIT
+          chmod 0755 "$trial"
+          install -m 0755 "$CITADEL_HQC_BUILD/citadel-kem" interop/target/debug/citadel-kem-independent-client ../target/debug/citadel-custodian ../target/debug/citadel-api hqc/client.mjs "$(command -v node)" "$trial/"
+          cp -R hqc/node_modules "$trial/node_modules"
+          chmod -R a+rX "$trial/node_modules"
+          sudo env PATH="$trial:$PATH" unshare --mount --pid --fork --mount-proc /usr/bin/python3 hqc/customer_pair_trial.py "$trial/citadel-kem" "$trial/citadel-kem-independent-client" "$trial/client.mjs" "$trial/citadel-custodian" "$trial/citadel-api"
           sudo /usr/bin/python3 hqc/external_approval.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian
           sudo /usr/bin/python3 hqc/release_trial.py ../target/debug/citadel-api "$CITADEL_HQC_BUILD/citadel-kem" ../target/debug/citadel-custodian
           cargo build --locked -p citadel-signer --bin citadel-release-request

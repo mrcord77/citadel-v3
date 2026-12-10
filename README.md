@@ -1,6 +1,6 @@
 # Citadel
 
-Citadel is a self-hosted post-quantum encryption and key management service. Applications store encrypted records in their own databases. Citadel checks the caller, key hierarchy and record metadata before returning plaintext. **Status: beta.** The December 2026 documentation edition explains the tested deployment profiles and the remaining release gates. [Edition guide](docs/releases/2026-12-08.md)
+Citadel is a self-hosted post-quantum encryption and key management service. Applications store encrypted records in their own databases. Citadel checks the caller, key hierarchy and record metadata before returning plaintext. **Status: beta.** The December 2026 documentation edition explains the tested deployment profiles and the remaining release gates. [Current upgrades and qualification results](docs/releases/2026-12-09.md)
 
 ## Quick start
 
@@ -23,6 +23,7 @@ For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{recor
 | --- | --- |
 | Default record API | A3 uses X25519 + ML-KEM-768. A4 uses P-384 + ML-KEM-1024. Both use AES-256-GCM. Citadel manages key generation, versions, rotation, revocation and the wrapping hierarchy. |
 | Provider-backed Linux API | The optional `kem-records` feature binds a tenant key to an enrolled X-Wing provider. The standalone Linux KEM service also supports authorized shared-secret decapsulation. |
+| Device-root custody on Linux | An opt-in profile wraps Root and Domain secrets and computes credential verifiers on a PKCS#11 token. SoftHSM2 is the local rehearsal provider. [Setup and limits](docs/DEVICE_ROOT_PROVIDER.md) |
 | Experimental dual custody | The optional `hqc-records` build and HQC-enabled provider add HQC-1 v5.1 alongside X-Wing for selected records or project wrapping keys. Both providers must participate. Root and Domain keys retain their configured custody. |
 | FIPS-feature build | Reports the pinned AWS-LC module identity and operating mode. Primitive coverage, key generation, operating environment and deployment assurance have distinct boundaries. |
 
@@ -32,7 +33,7 @@ For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{recor
 
 ### What the tests verified
 
-The full Rust workspace runs recorded 461 default, 462 HQC-enabled and 494 FIPS-feature test passes in the December local qualification. Counts overlap across builds. The invoice rehearsal checked exact plaintext, denial, recovery and fresh signatures from restored custodians. Other runs exercised Windows startup, Redis-backed replay, systemd restart, container recreation and Kubernetes pod replacement. Operator diagnostics identify an unavailable provider; a successful authorized invoice read tests decryption end to end. [Validation matrix](VALIDATION_MATRIX.md), [Provider diagnostics](scripts/ops/README.md), [Invoice rehearsal](citadel-kem/hqc/INVOICE_REHEARSAL.md)
+The December 9 workspace runs passed 478 default, 479 HQC-enabled, 511 FIPS-feature tests. Counts overlap across profiles. [Profile results and exclusions](docs/releases/2026-12-09.md#workspace-qualification) The invoice rehearsal checked exact plaintext, denial, recovery and fresh signatures from restored custodians. Other runs exercised Windows startup, Redis-backed replay, systemd restart, container recreation and Kubernetes pod replacement. Operator diagnostics identify an unavailable provider; a successful authorized invoice read tests decryption end to end. [Validation matrix](VALIDATION_MATRIX.md), [Provider diagnostics](scripts/ops/README.md), [Invoice rehearsal](citadel-kem/hqc/INVOICE_REHEARSAL.md)
 
 Physical-site recovery, representative deployment capacity, independent cryptographic review and the private-byte timing assessment remain open. [Security maturity](SECURITY_MATURITY.md), [Timing evidence](TIMING.md)
 
@@ -42,7 +43,7 @@ Physical-site recovery, representative deployment capacity, independent cryptogr
 
 A global administrator can send `PUT /api/v1/revocations/keys/{id}` for a lowercase 32-character hexadecimal key ID. A 202 response means the independent checkpoint has durably accepted the denial. A running API reconciles the terminal journal automatically when it is available. Poll the same URL with GET until its status is `completed`. Repeating PUT is safe. The checkpoint permanently reserves the supplied ID, including an ID that does not exist. Verify the ID before submission. If the authority returns 503, acceptance is unconfirmed. Retry the same ID. For global administrators the original key revoke endpoint also submits a retained request during a journal outage or a storage write failure. Domain-scoped callers require healthy authority data to verify ownership. The ordinary credential DELETE endpoint can operate while the key journal is offline when the external credential store is configured.
 
-For a bearer credential use `PUT /api/v1/revocations/credentials/{id}`. This requires an explicitly configured credential store via `CITADEL_API_KEYS_PATH`. A completed response means the credential store records the credential as inactive. Protect that file separately from data backups. Keep both the revocation journal and its checkpoint outside the restored data tree and retain the latest checkpoint independently. Restoring every authority to an older point in time can undo a denial.
+For a bearer credential use `PUT /api/v1/revocations/credentials/{id}`. This requires an explicitly configured credential store via `CITADEL_API_KEYS_PATH`. A completed response records the credential as inactive. When the external authority and independent checkpoint are configured together, the checkpoint also retains the denial across a restore of an older credential file. Protect both from simultaneous rollback. Keep both the revocation journal and its checkpoint outside the restored data tree and retain the latest checkpoint independently. Restoring every authority to an older point in time can undo a denial.
 
 Stop all API and CLI writers before upgrading an existing authority. The first API startup verifies the legacy checkpoint against the journal and upgrades its format. Older binaries cannot read the upgraded checkpoint. Start the new API with both authorities online. During a subsequent journal outage ordinary data operations fail closed.
 

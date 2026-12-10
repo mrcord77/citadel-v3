@@ -1,15 +1,31 @@
 # Citadel validation matrix
 
-Updated December 8, 2026.
+The [December 9 release record](docs/releases/2026-12-09.md) maps the integrated upgrades to their operating guides and qualification limits.
+
+Updated December 9, 2026.
 
 This edition replaces the older alpha-promotion checklist with the implemented
 test paths and their observed scope. The source repository and test commands
 identify the behavior to reproduce. Local evidence archives record each
 executable, source revision, input, output and failed setup attempt.
 
-## Completed local test configurations
+## Integrated December 9 upgrades
 
-| Configuration | Latest completed result | Interpretation |
+The repaired source at `2057f35` passed 478 default, 479 HQC-enabled and 511 FIPS-feature workspace tests. Each profile reported eight ignored cases. Separate runs exercised selected ignored cases, and the prepared-token workflow exercised device custody. Counts and individual exclusions appear in the [profile receipt](gauntlet/receipts/integrated-workload/2026-12-09-workspace-profiles.json).
+
+| Milestone | Local evidence and scope |
+| --- | --- |
+| A3, A4, A7 | The signed Linux rehearsal interrupted offline master-key rotation, recovered on a fresh kernel and verified exact plaintext and retained denials. It checked the installed release files under the local signing identity. |
+| A2 | Fresh-store Linux device custody was exercised using an emulated PKCS#11 device. Removing the device denied access. Reinstalling the enrolled device restored an authorized read. |
+| C1 | Guarded and dual-custody customer imports were exercised with the provider services. The stored-invoice endpoint required both providers in the dual profile. |
+| A5 | Two services sharing an authority on a third Linux VM preserved acknowledged credential revocation through restart, stale credential-file restore and network rejoin. Two fresh runs each completed 62 recorded steps and decisions. |
+| A6 | The [integrated workload](docs/INTEGRATED_WORKLOAD.md) exercises authorized data, refused requests and operator actions under traffic. Its performance claims apply only to the measured profile. |
+
+These milestones used one physical host. The file-backed workload, the emulated device rehearsal and the dual-provider rehearsal exercised different custody configurations. Physical second-host recovery, independent review and the private-byte timing finding remain open.
+
+## December 8 baseline configurations
+
+| Configuration | Recorded result | Interpretation |
 | --- | --- | --- |
 | Default Rust workspace | 461 passed, zero failures | Ordinary run initially listed nine ignores |
 | Experimental HQC Rust workspace | 462 passed, zero failures | Opt-in hqc-records configuration |
@@ -27,6 +43,18 @@ roundtrips, large-message roundtrips, an unprivileged permission-denial test and
 a quiet public-failure timing comparison. Three ignored examples passed with
 their intended features. Two keystore setup examples were repaired into
 executable documentation and passed separately.
+
+## December 9 offline rotation and recovery
+
+The Linux file-provider coordinator passed 35 interruption and refusal cases with real key and backup files. The campaign covers process exits immediately around publication, cancellation before publication, damaged inputs or staged outputs, and competing locks. Replay with `scripts/security/test_offline_master_rekey.py` against the built CLI, root-key utility and artifact helper.
+
+A disk-backed QEMU rehearsal cut the preparation guest after the first durable replacement, resumed the transaction in another guest, then restored two pre-revocation backups in a fresh guest with the source disk detached. It checked exact message recovery, credential and key denial and retained replay decisions. See [clean guest recovery](docs/CLEAN_VM_RECOVERY.md) and the [offline rotation procedure](citadel-keystore/OFFLINE_MASTER_ROTATION.md). These tests ran on one physical host.
+
+The local release rehearsal exercised a detached signature, an independently supplied expected commit and public key, a complete file manifest, an SPDX bill of materials and local build provenance. A substituted binary, manifest, signer, revision or provenance file, and an extra file each caused rejection. See [candidate verification](scripts/release/README.md).
+
+## Device-root custody rehearsal
+
+The opt-in Linux device-root profile runs credential HMACs and upper-hierarchy wrapping on separate PKCS#11 token objects. The SoftHSM provider suite exercises object attributes, refused export, replaced keys, binding to the ID and version, and successful recovery after trusted module relocation. The VM rehearsal exercises an actual authorized decrypt across boot, loss of the token during service, refusal of a substituted token, and recovery with the original one. See the [device operator guide](docs/DEVICE_ROOT_PROVIDER.md) and `scripts/security/device_root_vm.sh`. Results apply to this emulator. Hardware qualification and device backup recovery require separate work.
 
 ## Required behavior and replay entry points
 

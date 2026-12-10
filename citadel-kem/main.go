@@ -109,11 +109,7 @@ func enrollSlot(root, id, marker string) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	f, err := os.OpenFile(filepath.Join(stage, "active"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0444)
-	if err != nil {
-		return err
-	}
-	if err = f.Close(); err != nil {
+	if err = writeMarker(filepath.Join(stage, "active"), ""); err != nil {
 		return err
 	}
 	if marker != "" {

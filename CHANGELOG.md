@@ -5,11 +5,15 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Integrated offline external-master rotation, signed clean-guest recovery, Linux device-root custody, guarded customer key import and distributed credential authority improvements. The release record links each operating procedure, functional results and outstanding qualification limits. [December 9 upgrade record](docs/releases/2026-12-09.md)
+
 - The [December 8 documentation edition](docs/releases/2026-12-08.md) replaces the earlier deployment, integration and migration instructions. It covers provider health, cold recovery, fresh release grants and separate deployment profiles.
 - The operator probe checks ownership and permissions on its manifest. The cold rehearsal verifies which executable each guest actually runs. The persistence test checks that it started the service answering its requests.
 - The FIPS-feature health response reports module identity and operating mode and distinguishes those observations from deployment validation.
 
 ### Fixed
+
+- On a missing distributed credential lookup, authentication reopens the current snapshot once under the publisher lock. Persistent absence continues to deny the request. [Functional checks](docs/CREDENTIAL_REVOCATION_LATENCY.md)
 
 - The Windows validation script now waits on its Cargo process directly, drains both output streams concurrently and checks the exit code before parsing generated credentials.
 

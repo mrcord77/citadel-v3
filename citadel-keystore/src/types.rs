@@ -244,6 +244,8 @@ pub enum SecretKeyMaterial {
     /// AES-256-GCM encrypted at rest using CITADEL_MASTER_KEY.
     /// Format: `"enc:" + hex(nonce[12]) + hex(aes_gcm_ciphertext)`.
     Encrypted(String),
+    /// Device-encrypted root material, bound to key ID and version.
+    DeviceWrapped(String),
     /// Sealed using parent KEK's Citadel hybrid public key (V2).
     /// Format: `"ckw:" + hex(full_citadel_ciphertext)`.
     /// Unwrap requires online parent key access and recursive decryption.
@@ -271,6 +273,7 @@ impl fmt::Debug for SecretKeyMaterial {
         match self {
             Self::LiveKek(_) => f.write_str("LiveKek([REDACTED])"),
             Self::Encrypted(_) => f.write_str("Encrypted([REDACTED])"),
+            Self::DeviceWrapped(_) => f.write_str("DeviceWrapped([REDACTED])"),
             Self::CitadelWrapped(_) => f.write_str("CitadelWrapped([REDACTED])"),
             Self::Plaintext(_) => f.write_str("Plaintext([REDACTED])"),
             Self::Destroyed => f.write_str("Destroyed"),
@@ -282,7 +285,10 @@ impl Drop for SecretKeyMaterial {
     fn drop(&mut self) {
         use zeroize::Zeroize;
         match self {
-            Self::Encrypted(s) | Self::CitadelWrapped(s) | Self::Plaintext(s) => s.zeroize(),
+            Self::Encrypted(s)
+            | Self::DeviceWrapped(s)
+            | Self::CitadelWrapped(s)
+            | Self::Plaintext(s) => s.zeroize(),
             Self::LiveKek(_) | Self::Destroyed => {}
         }
     }
@@ -299,7 +305,7 @@ impl SecretKeyMaterial {
     }
     /// Returns `true` if the material is wrapped by any method (AES or Citadel).
     pub fn is_wrapped(&self) -> bool {
-        self.is_encrypted() || self.is_citadel_wrapped()
+        self.is_encrypted() || matches!(self, Self::DeviceWrapped(_)) || self.is_citadel_wrapped()
     }
     /// Returns `true` if the material is plaintext (dev/test only).
     pub fn is_plaintext(&self) -> bool {
@@ -314,7 +320,10 @@ impl SecretKeyMaterial {
     pub fn zeroize_and_destroy(&mut self) {
         use zeroize::Zeroize;
         match self {
-            Self::Encrypted(s) | Self::CitadelWrapped(s) | Self::Plaintext(s) => s.zeroize(),
+            Self::Encrypted(s)
+            | Self::DeviceWrapped(s)
+            | Self::CitadelWrapped(s)
+            | Self::Plaintext(s) => s.zeroize(),
             Self::LiveKek(_) | Self::Destroyed => {}
         }
         *self = Self::Destroyed;
@@ -324,7 +333,10 @@ impl SecretKeyMaterial {
 impl serde::Serialize for SecretKeyMaterial {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Encrypted(v) | Self::CitadelWrapped(v) | Self::Plaintext(v) => s.serialize_str(v),
+            Self::Encrypted(v)
+            | Self::DeviceWrapped(v)
+            | Self::CitadelWrapped(v)
+            | Self::Plaintext(v) => s.serialize_str(v),
             Self::LiveKek(v) => v.serialize(s),
             Self::Destroyed => s.serialize_str("DESTROYED"),
         }
@@ -347,6 +359,8 @@ impl<'de> serde::Deserialize<'de> for SecretKeyMaterial {
             Ok(Self::Destroyed)
         } else if raw.starts_with("enc:") {
             Ok(Self::Encrypted(raw))
+        } else if raw.starts_with("dkw:") {
+            Ok(Self::DeviceWrapped(raw))
         } else if raw.starts_with("ckw:") {
             Ok(Self::CitadelWrapped(raw))
         } else {
@@ -493,6 +507,14 @@ impl KeyVersion {
                         "key version {} is AES-wrapped but has a wrapping_key_id (should be None)",
                         self.version
                     ));
+                }
+            }
+            SecretKeyMaterial::DeviceWrapped(_) => {
+                if self.wrap_nonce_hex.is_some()
+                    || self.wrapping_key_id.is_some()
+                    || self.wrapping_key_version.is_some()
+                {
+                    return Err("device-wrapped key has incompatible wrapping metadata".into());
                 }
             }
             SecretKeyMaterial::CitadelWrapped(_) | SecretKeyMaterial::LiveKek(_) => {

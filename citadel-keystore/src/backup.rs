@@ -98,7 +98,17 @@ pub fn create_backup(keys: &[KeyMetadata], master_key: &[u8; 32]) -> Result<Vec<
         key_count: keys.len(),
     };
 
-    let json = serde_json::to_vec(&payload).map_err(|e| format!("serialize: {}", e))?;
+    encrypt_payload(&payload, master_key, version, now_unix)
+}
+
+fn encrypt_payload(
+    payload: &impl Serialize,
+    master_key: &[u8; 32],
+    version: u8,
+    now_unix: u64,
+) -> Result<Vec<u8>, String> {
+    let json =
+        Zeroizing::new(serde_json::to_vec(&payload).map_err(|e| format!("serialize: {}", e))?);
 
     // Derive a backup-specific wrapping key.
     let hk = Hkdf::<Sha256>::new(None, master_key);
@@ -148,6 +158,41 @@ pub fn create_backup(keys: &[KeyMetadata], master_key: &[u8; 32]) -> Result<Vec<
 pub fn verify_backup(data: &[u8], master_key: &[u8; 32]) -> Result<(usize, Timestamp), String> {
     let payload = decrypt_backup(data, master_key)?;
     Ok((payload.key_count, payload.created_at))
+}
+
+/// Re-encrypt a retained backup and every externally wrapped key inside it.
+/// The backup's creation time and deployment binding are retained. This does
+/// not restore keys or filter independent revocations, so historical inventory
+/// and lifecycle state remain available to the normal restore checks.
+pub fn rekey_backup(
+    data: &[u8],
+    old: &[u8; 32],
+    new: &[u8; 32],
+) -> Result<(Vec<u8>, usize), String> {
+    if old == new {
+        return Err("old and new master keys must differ".into());
+    }
+    // Authenticate and validate the supported schema, then retain the raw JSON
+    // so a newer caller's metadata extensions survive the migration.
+    decrypt_backup(data, old)?;
+    let mut payload = decrypt_backup_value(data, old)?;
+    let keys = payload
+        .get_mut("keys")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("missing backup keys")?;
+    let mut count = 0;
+    for key in keys {
+        let (replacement, changed) = crate::rekey::rewrap_metadata_value(key, old, new)?;
+        *key = replacement;
+        count += changed;
+    }
+    let timestamp = u64::from_be_bytes(data[8..16].try_into().map_err(|_| "invalid timestamp")?);
+    let output = encrypt_payload(&payload, new, data[7], timestamp)?;
+    decrypt_backup(&output, new)?;
+    if payload != decrypt_backup_value(&output, new)? {
+        return Err("rekeyed backup verification failed".into());
+    }
+    Ok((output, count))
 }
 
 // ---------------------------------------------------------------------------
@@ -220,6 +265,17 @@ fn root_provider_error(error: RootKeyError) -> String {
 // ---------------------------------------------------------------------------
 
 fn decrypt_backup(data: &[u8], master_key: &[u8; 32]) -> Result<BackupPayload, String> {
+    let payload: BackupPayload = serde_json::from_value(decrypt_backup_value(data, master_key)?)
+        .map_err(|e| format!("backup payload parse failed: {e}"))?;
+    if payload.schema_version != u32::from(data[7])
+        || payload.deployment.is_some() != (data[7] == BOUND_VERSION)
+        || payload.key_count != payload.keys.len()
+    {
+        return Err("inconsistent backup schema or key count".into());
+    }
+    Ok(payload)
+}
+fn decrypt_backup_value(data: &[u8], master_key: &[u8; 32]) -> Result<serde_json::Value, String> {
     if data.len() < HEADER_LEN + 16 {
         return Err("backup file too short".into());
     }
@@ -258,27 +314,20 @@ fn decrypt_backup(data: &[u8], master_key: &[u8; 32]) -> Result<BackupPayload, S
     let cipher = Aes256Gcm::new((&*wrap_key).into());
     let nonce = Nonce::from(*nonce_bytes);
     let aad = timestamp.to_be_bytes();
-    let plaintext = cipher
-        .decrypt(
-            &nonce,
-            Payload {
-                msg: ciphertext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| "AES-256-GCM decryption failed — wrong master key or corrupted backup")?;
+    let plaintext = Zeroizing::new(
+        cipher
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: ciphertext,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| "AES-256-GCM decryption failed — wrong master key or corrupted backup")?,
+    );
 
-    let payload: BackupPayload = serde_json::from_slice(&plaintext)
-        .map_err(|e| format!("backup payload parse failed: {}", e))?;
-    if payload.schema_version != u32::from(version)
-        || payload.deployment.is_some() != (version == BOUND_VERSION)
-        || payload.key_count != payload.keys.len()
-    {
-        return Err("inconsistent backup schema or key count".into());
-    }
-    Ok(payload)
+    serde_json::from_slice(&plaintext).map_err(|e| format!("backup payload parse failed: {e}"))
 }
-
 // ---------------------------------------------------------------------------
 // P194 -- Backup/restore security boundary tests
 // ---------------------------------------------------------------------------
@@ -286,6 +335,48 @@ fn decrypt_backup(data: &[u8], master_key: &[u8; 32]) -> Result<BackupPayload, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rekey_retained_backup_preserves_binding_and_inner_secrets() {
+        use crate::{InMemoryAuditSink, InMemoryBackend, KeyType, Keystore};
+        use std::sync::Arc;
+        let old = [0x42; 32];
+        let new = [0x91; 32];
+        let ks = Keystore::with_master_key(
+            Arc::new(InMemoryBackend::new()),
+            Arc::new(InMemoryAuditSink::new()),
+            old,
+        );
+        let id = ks
+            .generate("root", KeyType::Root, None, None)
+            .await
+            .unwrap();
+        let key = ks.get(&id).await.unwrap();
+        let mut value = serde_json::json!({"schema_version":2,"deployment":"original-deployment","created_at":Timestamp::now(),"key_count":1,"keys":[key],"future_header":"retain"});
+        value["keys"][0]["future_key"] = serde_json::json!("retain");
+        value["keys"][0]["versions"][0]["future_version"] = serde_json::json!(19);
+        let original = encrypt_payload(&value, &old, 2, 12345).unwrap();
+        let (updated, count) = rekey_backup(&original, &old, &new).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(&original[..16], &updated[..16]);
+        assert!(verify_backup(&updated, &old).is_err());
+        assert!(
+            restore_backup(&updated, &new).is_err(),
+            "deployment binding still enforced"
+        );
+        let mut verified = decrypt_backup_value(&updated, &new).unwrap();
+        let migrated: KeyMetadata = serde_json::from_value(verified["keys"][0].clone()).unwrap();
+        assert!(
+            crate::rekey::rewrap_metadata(&migrated, &new, &old).is_ok(),
+            "inner wraps now decrypt with new master"
+        );
+        verified["keys"][0]["versions"][0]["secret_key_hex"] =
+            value["keys"][0]["versions"][0]["secret_key_hex"].clone();
+        verified["keys"][0]["versions"][0]["wrap_nonce_hex"] =
+            value["keys"][0]["versions"][0]["wrap_nonce_hex"].clone();
+        assert_eq!(verified, value);
+        assert!(rekey_backup(&original, &new, &old).is_err());
+    }
 
     fn test_master_key() -> [u8; 32] {
         [0x42u8; 32]

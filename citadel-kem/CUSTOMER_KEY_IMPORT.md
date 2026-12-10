@@ -48,7 +48,21 @@ sudo python3 managed_import.py cancel /var/lib/citadel-recipient customer-key-00
 
 Cancellation removes its private wrapping key and any extra imported credential. If an unpublished candidate was already enrolled, cancellation disables its version first. A published or consumed import must be retired through the normal provider lifecycle. A cancelled job's operation ID stays reserved. A customer version from a cancelled, never-enrolled job can be requested under a new operation ID. Any retained enrollment, including a retired version or an ordinary generated key, prevents importing that same version under another operation ID in the same recipient. Retain the complete managed history and import receipts so that these checks survive restore.
 
-The import command covers the single-authority software-provider profile. Its directories and credentials join the same protected backup plan as managed provisioning. The guarded witness and dual-provider approval profiles retain their own enrollment interfaces.
+## Guarded and two-provider custody
+
+Use a fresh recipient directory for each provider and initialize its retained witness once with `citadel-kem init-witness "$WITNESS"`. Place the witness on a separate durable filesystem with a separately controlled recovery history. Pass `--custody guarded --witness "$WITNESS"` to the same create command. Activation enrolls the customer version in both stores. The recipient records its custody profile and witness identity. Keep the entire recipient directory, including custody.json, in its protected backup. A switch from an existing single-authority recipient requires a separate migration.
+
+For ciphertext-specific approval, use `--custody release --witness "$WITNESS" --verification "$PROBE"`. Prepare a new synthetic sender message under the customer's public key before requesting the import. The verification directory must contain owner-private, root-owned regular files named `public`, `ciphertext`, `sender-secret` and `record`. The last file contains the independent client's authenticated test message. Reserve the probe secret for this single synthetic message. The recipient retains these files privately so it can repeat the same verification after an interruption.
+
+1. Authenticate the public import descriptor fingerprint, wrap the seed on the customer's machine, and run activate. Without the probe lease, enrollment can finish and verification will refuse publication.
+2. On the retained witness, provision the approved pair of distinct ML-DSA-65 public keys in the version slot. Each custodian reviews and signs the same witness ID, provider version, SHA-256 of the probe ciphertext and validity window. Publish the two signatures using the [release lease tool](hqc/release_lease.py). Retry activate with the same operation ID and packet. Publication requires successful decapsulation, byte-for-byte agreement with the independent sender's shared secret, and an authenticated message open.
+3. For the experimental X-Wing plus HQC profile, repeat this process for the other component using its own recipient, credential, runtime identity and witness. The HQC-enabled provider accepts the 32-byte `hqc-1-v5.1` customer seed through **X-Wing HPKE**. The default provider supports the three algorithms listed above. Publish the combined application binding only after both providers have qualified. Each subsequent record needs approval for its own ciphertext at **each** provider. See the [business request and lease workflow](REQUEST_APPROVAL.md).
+
+Each component import and publication is a separate durable operation. If one fails, keep the previous application binding active and resume the incomplete component. A successful component publication does not switch the application's combined binding. The local tests use software keys and separate operating-system identities. An independently administered deployment needs its own custody, authorization and restore arrangements.
+
+If the operator cancels after the witness committed enrollment and before the local slot was created, cancellation disables the witness and retains the version reservation. A stale local backup cannot override that decision. An inaccessible local store still needs recovery and a retry.
+
+During recovery, an authenticated witness slot with its active marker removed identifies a retired version. Citadel can skip that historical key and bring the current key back online, even if the old local files were restored from an earlier backup. Recovery fails if the published key is retired, the required witness is missing, or its role marker has been altered.
 
 ## Compatibility and acceptance
 
@@ -59,6 +73,8 @@ The local VM runner uses a fresh provider and independent RustCrypto client. The
 ```sh
 bash citadel-kem/interop/import_reboot.sh "$LAB_INPUTS" "$NEW_RESULTS"
 ```
+
+Run the guarded and release reboot suite with `CITADEL_CUSTODIAN` set to the built Linux `citadel-custodian` executable and `custody_import_reboot.sh` in place of `import_reboot.sh`. It uses separate store and witness disks. The Linux interoperability workflow also runs the native stored-record API with imported X-Wing and HQC credentials, including a separate lease for each component of an invoice.
 
 The Linux CI workflow exercises the same import checkpoints in separate process namespaces. The QEMU run additionally tests a full guest reboot.
 

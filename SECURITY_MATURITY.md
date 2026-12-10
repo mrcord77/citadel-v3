@@ -1,6 +1,6 @@
 # Citadel security maturity
 
-Updated December 8, 2026.
+Updated December 9, 2026. The [upgrade record](docs/releases/2026-12-09.md) covers offline recovery, device custody, distributed credentials and the known availability and timing limits.
 
 Citadel is an unaudited key management system with a working local deployment rehearsal. The default Rust envelope supports A3 and A4 hybrid encryption. An opt-in Linux deployment adds versioned X-Wing providers and an experimental HQC provider. Selecting that deployment requires its provider services, bindings and custody configuration.
 
@@ -13,7 +13,7 @@ Citadel is an unaudited key management system with a working local deployment re
 - Removing restored release grants prevented reads. Fresh signatures from recovered custodians reopened the original invoice.
 - A disabled provider version stayed disabled through another complete service restore.
 - Separate Docker Compose, systemd and local Kubernetes deployments recovered records while retaining replay and revocation decisions.
-- Default, HQC-enabled and FIPS-feature workspace runs passed 461, 462 and 494 tests respectively. These configurations overlap. Explicit volume, permission, known-answer, compatibility, memory-safety and model checks supplement those runs.
+- The December 9 default, HQC-enabled and FIPS-feature workspace runs passed 478, 479 and 511 tests respectively. These configurations overlap. Explicit volume, permission, known-answer, compatibility, memory-safety and model checks supplement those runs.
 
 The [validation matrix](VALIDATION_MATRIX.md), [invoice acceptance criteria](citadel-kem/hqc/INVOICE_REHEARSAL.md), [deployment validation](deploy/VALIDATION.md) and [upgrade register](citadel-kem/UPGRADE_STATUS.md) define the scope and replay procedures.
 
@@ -23,7 +23,9 @@ The local test environments shared one physical computer. The WSL application/or
 
 The file keystore and audit chain require one writer per data volume. Redis coordinates replay claims across processes. Credential revocation across API instances requires a supported shared credential authority. Separate credential files can diverge. Provider witnesses and revocation checkpoints need separately retained current state across application rollback.
 
-The Linux root provider reads a 32-byte owner-controlled file and keeps its loaded key in process memory. It offers exportable software custody. The [root custody scope](citadel-keystore/ROOT_CUSTODY_SCOPE.md) describes the wrapping dependencies and recovery procedure. An atomic ExternalMaster rekey covering live keys, credentials and all retained backups remains unimplemented.
+The opt-in [Linux device-root provider](docs/DEVICE_ROOT_PROVIDER.md) delegates root wrapping and credential hashing to separate nonextractable token objects. Local qualification uses SoftHSM2. Physical device custody and disaster recovery require qualification with the selected device.
+
+The Linux root provider reads a 32-byte owner-controlled file and keeps its loaded key in process memory. It offers exportable software custody. The [root custody scope](citadel-keystore/ROOT_CUSTODY_SCOPE.md) describes the wrapping dependencies and recovery procedure. The [offline master rotation](citadel-keystore/OFFLINE_MASTER_ROTATION.md) coordinates recoverable cutover of one live store, its credential authority and declared retained backups. Deployment-wide coverage depends on retention inventory and verified recovery.
 
 ## Remaining qualification
 

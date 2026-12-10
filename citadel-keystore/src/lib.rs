@@ -30,6 +30,7 @@
 pub mod audit;
 pub mod audit_witness; // P007
 pub mod backup;
+pub mod device_root;
 pub mod doctor;
 pub mod error;
 pub mod graph;
@@ -38,6 +39,9 @@ pub mod keystore;
 pub mod migration;
 pub mod policy;
 pub mod record_inspection;
+pub mod rekey;
+#[cfg(target_os = "linux")]
+pub mod rekey_fence;
 /// V2 replay types — deprecated in 0.3.0, removed in 0.4.0.
 /// Use `MemoryReplayStore`, `FileReplayStore`, `ReplayStore::claim()/release()` instead.
 #[deprecated(
@@ -61,6 +65,7 @@ pub use backup::{
     create_backup, create_backup_with_provider, restore_backup, restore_backup_with_provider,
     verify_backup, verify_backup_with_provider,
 };
+pub use device_root::{DeviceCapabilities, DeviceRootProvider};
 pub use doctor::{run_all_checks, CheckStatus, DoctorCheck, DoctorReport};
 pub use error::{
     CascadeError, DecryptError, DestroyDecision, EncryptError, ExpirationDecision,

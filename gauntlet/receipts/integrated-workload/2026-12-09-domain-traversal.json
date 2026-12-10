@@ -1,0 +1,178 @@
+{
+  "product_revision": "ae136bdd9bf04f98656fe3450926b97d6c4d0596",
+  "baseline_revision": "41c74c523c302f4d2fb1c19c50f67beb177664ba",
+  "profile": {
+    "kernel_sha256": "13a18309e59a8083b335e15c9ce117176b2c9be14cd65a5801f2bb04f849c434",
+    "cli_sha256": "51a4054a37381c9322c9867dbba768d7a20841a35baa1c880b1f78a470a389c4",
+    "acceleration": "kvm",
+    "network": "tap",
+    "base_seed": 90701,
+    "duration_seconds": 300,
+    "concurrency_per_service": 4
+  },
+  "sessions": {
+    "baseline01": {
+      "api_sha256": "6a7697a6bbbaaed663caf05844f5d1152ae8ac821b9a0070c0483b927ba4139e",
+      "requests": 6388,
+      "verified": 6388,
+      "operation_counts": {
+        "denied-decrypt": 1056,
+        "encrypt": 1060,
+        "new-decrypt": 1060,
+        "stored-decrypt": 3212
+      },
+      "correct": true,
+      "requests_per_second": 20.974001219251413,
+      "saved_p95_ms": 598.947723,
+      "client_rpc_calls": 1214796,
+      "client_retransmissions": 0,
+      "rpc_per_verified": 190.16844082654978
+    },
+    "candidate01": {
+      "api_sha256": "51dc3f763c62facfea2031ef91a689e7ca99a2a7ba09b02f670b310cbed24a1e",
+      "requests": 10912,
+      "verified": 10912,
+      "operation_counts": {
+        "denied-decrypt": 1816,
+        "encrypt": 1816,
+        "new-decrypt": 1816,
+        "stored-decrypt": 5464
+      },
+      "correct": true,
+      "requests_per_second": 35.72841739731058,
+      "saved_p95_ms": 345.867794,
+      "client_rpc_calls": 1251796,
+      "client_retransmissions": 0,
+      "rpc_per_verified": 114.71737536656892
+    },
+    "candidate02": {
+      "api_sha256": "51dc3f763c62facfea2031ef91a689e7ca99a2a7ba09b02f670b310cbed24a1e",
+      "requests": 10885,
+      "verified": 10885,
+      "operation_counts": {
+        "denied-decrypt": 1808,
+        "encrypt": 1808,
+        "new-decrypt": 1808,
+        "stored-decrypt": 5461
+      },
+      "correct": true,
+      "requests_per_second": 35.64285774779168,
+      "saved_p95_ms": 344.849816,
+      "client_rpc_calls": 1251697,
+      "client_retransmissions": 0,
+      "rpc_per_verified": 114.99283417547083
+    },
+    "baseline02": {
+      "api_sha256": "6a7697a6bbbaaed663caf05844f5d1152ae8ac821b9a0070c0483b927ba4139e",
+      "requests": 6315,
+      "verified": 6315,
+      "operation_counts": {
+        "denied-decrypt": 1041,
+        "encrypt": 1053,
+        "new-decrypt": 1053,
+        "stored-decrypt": 3168
+      },
+      "correct": true,
+      "requests_per_second": 20.921580858529097,
+      "saved_p95_ms": 621.756383,
+      "client_rpc_calls": 1197538,
+      "client_retransmissions": 0,
+      "rpc_per_verified": 189.6338875692795
+    }
+  },
+  "order": [
+    "baseline01",
+    "candidate01",
+    "candidate02",
+    "baseline02"
+  ],
+  "pairs": [
+    {
+      "baseline": "baseline01",
+      "candidate": "candidate01",
+      "rpc_ratio": 0.6032408682952877,
+      "saved_p95_ratio": 0.5774590681597767,
+      "throughput_ratio": 1.703462158880611,
+      "passed": true
+    },
+    {
+      "baseline": "baseline02",
+      "candidate": "candidate02",
+      "rpc_ratio": 0.6063939080163622,
+      "saved_p95_ratio": 0.5546381596214348,
+      "throughput_ratio": 1.7036407520448515,
+      "passed": true
+    }
+  ],
+  "variability": {
+    "baseline": {
+      "limit": 1.25,
+      "completed_throughput_max_min_ratio": 1.0025055640430223,
+      "saved_invoice_read_p95_max_min_ratio": 1.0380812199865397,
+      "completed_throughput_mean": 20.947791038890255,
+      "completed_throughput_sample_stdev": 0.037066792538994385,
+      "saved_invoice_read_p95_mean_ms": 610.3520530000001,
+      "saved_invoice_read_p95_sample_stdev_ms": 16.128158155778383,
+      "passed": true
+    },
+    "candidate": {
+      "limit": 1.25,
+      "completed_throughput_max_min_ratio": 1.0024004710880456,
+      "saved_invoice_read_p95_max_min_ratio": 1.002951945898675,
+      "completed_throughput_mean": 35.68563757255113,
+      "completed_throughput_sample_stdev": 0.06049980837075785,
+      "saved_invoice_read_p95_mean_ms": 345.35880499999996,
+      "saved_invoice_read_p95_sample_stdev_ms": 0.7198191468987389,
+      "passed": true
+    }
+  },
+  "paired_gate_passed": true,
+  "recovery": {
+    "passed": true,
+    "cases": 62,
+    "api_sha256": "51dc3f763c62facfea2031ef91a689e7ca99a2a7ba09b02f670b310cbed24a1e"
+  },
+  "original_recovery": {
+    "decision": "FAIL",
+    "case": "outage-denies-a-credentials",
+    "expected_http": 503,
+    "observed_http": 200,
+    "exact_plaintext": true,
+    "path_state_during_request": "unknown"
+  },
+  "corrected_recovery_trials": {
+    "a5-baseline-locked01": {
+      "passed": true,
+      "cases": 62,
+      "api_sha256": "6a7697a6bbbaaed663caf05844f5d1152ae8ac821b9a0070c0483b927ba4139e"
+    },
+    "a5-candidate-locked01": {
+      "passed": true,
+      "cases": 62,
+      "api_sha256": "51dc3f763c62facfea2031ef91a689e7ca99a2a7ba09b02f670b310cbed24a1e"
+    },
+    "a5-candidate-locked02": {
+      "passed": true,
+      "cases": 62,
+      "api_sha256": "51dc3f763c62facfea2031ef91a689e7ca99a2a7ba09b02f670b310cbed24a1e"
+    }
+  },
+  "parent_revocation_checks": 108,
+  "journal_opens_by_http_window": {
+    "baseline": {
+      "authorized-1": 13,
+      "authorized-2": 13,
+      "authorized-3": 13,
+      "wrong-domain": 4,
+      "revoked": 1
+    },
+    "candidate": {
+      "authorized-1": 7,
+      "authorized-2": 7,
+      "authorized-3": 7,
+      "wrong-domain": 2,
+      "revoked": 1
+    }
+  },
+  "campaign_decision": "PERFORMANCE_PASS_ORIGINAL_A5_FAILED_CONTROLLED_A5_PASSED"
+}

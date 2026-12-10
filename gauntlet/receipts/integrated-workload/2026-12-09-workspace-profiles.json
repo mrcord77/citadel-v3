@@ -1,0 +1,171 @@
+{
+  "product_revision": "2057f3593c197dc5722e44a98af63064fe91d12e",
+  "counts_note": "Each profile count includes its doctests and repeats tests shared by profiles. Compile-time feature exclusions are separate from Rust ignored and filtered-out counters.",
+  "profiles": [
+    {
+      "profile": "workspace-default",
+      "exit_code": 0,
+      "passed": true,
+      "totals": {
+        "passed": 478,
+        "failed": 0,
+        "ignored": 8,
+        "measured": 0,
+        "filtered_out": 0
+      },
+      "test_suites": 53,
+      "ignored_tests": [
+        "test timing_bad_aad_vs_bad_ciphertext_uniform ... ignored, load-sensitive timing assertion; run in isolation on a quiet box (see note above)",
+        "test volume_10k_roundtrips ... ignored",
+        "test volume_large_plaintext_stress ... ignored",
+        "test replay_store::file_replay_tests::file_store_denied_directory_lookup_returns_err ... ignored, requires a user without DAC override privileges",
+        "test actual_device_wraps_hierarchy_and_rejects_software_inventory ... ignored, requires a prepared PKCS#11 test token and explicit DEVICE_TEST_HELPER/CONFIG",
+        "test citadel-envelope/src/lib.rs - (line 29) ... ignored",
+        "test citadel-signer/src/lib.rs - (line 20) ... ignored",
+        "test citadel-signer/src/lib.rs - (line 47) ... ignored"
+      ],
+      "started": "2026-12-09T23:14:56Z",
+      "finished": "2026-12-09T23:30:30Z",
+      "log_sha256": "a518e0ba37409a22fcfc697fe9ac883d34c751bed9b4cd0824db7daad217b9f3"
+    },
+    {
+      "profile": "workspace-hqc",
+      "exit_code": 0,
+      "passed": true,
+      "totals": {
+        "passed": 479,
+        "failed": 0,
+        "ignored": 8,
+        "measured": 0,
+        "filtered_out": 0
+      },
+      "test_suites": 53,
+      "ignored_tests": [
+        "test timing_bad_aad_vs_bad_ciphertext_uniform ... ignored, load-sensitive timing assertion; run in isolation on a quiet box (see note above)",
+        "test volume_10k_roundtrips ... ignored",
+        "test volume_large_plaintext_stress ... ignored",
+        "test replay_store::file_replay_tests::file_store_denied_directory_lookup_returns_err ... ignored, requires a user without DAC override privileges",
+        "test actual_device_wraps_hierarchy_and_rejects_software_inventory ... ignored, requires a prepared PKCS#11 test token and explicit DEVICE_TEST_HELPER/CONFIG",
+        "test citadel-envelope/src/lib.rs - (line 29) ... ignored",
+        "test citadel-signer/src/lib.rs - (line 20) ... ignored",
+        "test citadel-signer/src/lib.rs - (line 47) ... ignored"
+      ],
+      "started": "2026-12-09T23:30:30Z",
+      "finished": "2026-12-09T23:43:38Z",
+      "log_sha256": "9a8b427d500986e6d7d4d84457d4162cef818cf045a929be811e91524d2905af"
+    },
+    {
+      "profile": "workspace-fips",
+      "exit_code": 0,
+      "passed": true,
+      "totals": {
+        "passed": 511,
+        "failed": 0,
+        "ignored": 8,
+        "measured": 0,
+        "filtered_out": 0
+      },
+      "test_suites": 53,
+      "ignored_tests": [
+        "test timing_bad_aad_vs_bad_ciphertext_uniform ... ignored, load-sensitive timing assertion; run in isolation on a quiet box (see note above)",
+        "test volume_10k_roundtrips ... ignored",
+        "test volume_large_plaintext_stress ... ignored",
+        "test replay_store::file_replay_tests::file_store_denied_directory_lookup_returns_err ... ignored, requires a user without DAC override privileges",
+        "test actual_device_wraps_hierarchy_and_rejects_software_inventory ... ignored, requires a prepared PKCS#11 test token and explicit DEVICE_TEST_HELPER/CONFIG",
+        "test citadel-envelope/src/lib.rs - (line 29) ... ignored",
+        "test citadel-signer/src/lib.rs - (line 20) ... ignored",
+        "test citadel-signer/src/lib.rs - (line 47) ... ignored"
+      ],
+      "started": "2026-12-09T23:43:38Z",
+      "finished": "2026-12-09T23:58:29Z",
+      "log_sha256": "f90d5402b69a006e26b17703556afea3677a7a99b465ecf018785a3dc420ea1f"
+    },
+    {
+      "profile": "ignored-volume",
+      "exit_code": 0,
+      "passed": true,
+      "totals": {
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filtered_out": 19
+      },
+      "test_suites": 1,
+      "ignored_tests": [],
+      "started": "2026-12-09T23:58:29Z",
+      "finished": "2026-12-09T23:59:47Z",
+      "log_sha256": "0c10a6a9555f6699a605ef8a7ec5a27b531792dd90c6d5fc4cc722efdd73f5f5"
+    },
+    {
+      "profile": "ignored-permission",
+      "exit_code": 0,
+      "passed": true,
+      "totals": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filtered_out": 54
+      },
+      "test_suites": 1,
+      "ignored_tests": [],
+      "started": "2026-12-09T23:59:47Z",
+      "finished": "2026-12-09T23:59:58Z",
+      "log_sha256": "da3f2ab61668f29f6941815fcdf871f25b315c94f950141ad2b1c09ae7ec8a80"
+    },
+    {
+      "profile": "ignored-a4-generator",
+      "exit_code": 0,
+      "passed": true,
+      "totals": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filtered_out": 0
+      },
+      "test_suites": 1,
+      "ignored_tests": [],
+      "started": "2026-12-09T23:59:58Z",
+      "finished": "2026-12-10T00:00:00Z",
+      "log_sha256": "77dfa9cef80d91ff69459d2ae2920d8238092fe5752d44732d47f67788ff3fa0"
+    },
+    {
+      "profile": "ignored-signer-doc",
+      "exit_code": 0,
+      "passed": true,
+      "totals": {
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filtered_out": 0
+      },
+      "test_suites": 1,
+      "ignored_tests": [],
+      "started": "2026-12-10T00:00:01Z",
+      "finished": "2026-12-10T00:00:07Z",
+      "log_sha256": "38e9c250962abf8766e1e2c55522efc4abbc48ebc38ebb091d92e0b240a142a0"
+    },
+    {
+      "profile": "ignored-legacy-stream-doc",
+      "exit_code": 0,
+      "passed": true,
+      "totals": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "measured": 0,
+        "filtered_out": 3
+      },
+      "test_suites": 1,
+      "ignored_tests": [],
+      "started": "2026-12-10T00:00:07Z",
+      "finished": "2026-12-10T00:00:09Z",
+      "log_sha256": "b7c5ef7578d67b09db0c3b3376ceb0d92c3bcc74514a394203da668d24d21642"
+    }
+  ],
+  "timing": "timing_bad_aad_vs_bad_ciphertext_uniform remains ignored by the workspace tests and requires its own quiet calibrated run",
+  "workspace_exclusion": "citadel-mlkem-native excluded by workspace manifest and not enabled in these profiles"
+}

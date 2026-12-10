@@ -37,7 +37,9 @@ The local-pilot root file is a 32-byte wrapping key used for at-rest material an
 
 Restore metadata with the API and all other key writers stopped. Run `citadel backup restore ARCHIVE --overwrite --dry-run` against the intended destination first. Verification authenticates the archive; the deployment's retained authority determines whether a recovered key may still be used.
 
-On Linux, initialize independent retained revocation directories with `CITADEL_REVOCATION_DIR` and `CITADEL_CHECKPOINT_DIR` plus `citadel backup init-revocations`. Retain both locations with the durability and rollback properties required by the deployment. A rollback or outage of either authority must prevent serving reads. Current credential revocations belong to `CITADEL_API_KEYS_PATH`; provider disable decisions belong to current provider witnesses.
+On Linux, initialize fresh retained revocation directories with `CITADEL_REVOCATION_DIR` and `CITADEL_CHECKPOINT_DIR` plus `citadel backup init-revocations`. Preserve existing deployments' journal, checkpoint and deployment identity. With an external credential authority, the current checkpoint also records retired credential IDs. Provider disable decisions belong to their own current witnesses.
+
+When upgrading a deployment with shared credentials, stop every old replica and credential writer, then start the upgraded binary against the **trusted current** external credential file and retained history. It enrolls any already-inactive IDs before accepting requests. Confirm a retired credential is refused and a surviving credential has its expected access before starting the remaining upgraded replicas. An older snapshot used for first enrollment can omit historical denials. Keep the enrolled checkpoint current even if the credential file is restored. Older binaries can reject the extended checkpoint format. Rolling the checkpoint back to make an old binary start can discard acknowledged denials.
 
 ## Replay and credential state
 

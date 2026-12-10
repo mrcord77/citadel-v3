@@ -1,0 +1,283 @@
+{
+  "source": "889d2565a90b0f1c8da44d17771a5da7b65b6a9f",
+  "api_sha256": "f8ab656e29c6d6a1bae8e527bb9578a431ba671e3f095eab6ab62b15e2ef2f23",
+  "cli_sha256": "51a4054a37381c9322c9867dbba768d7a20841a35baa1c880b1f78a470a389c4",
+  "scope": "Single physical host, three Linux KVM guests, isolated TAP bridge, NFSv4.1 shared credential authority, file-backed release profile",
+  "archive_sha256": "d7b427b903d2f9f538105ff2cc9eba266fd4111a3c5151716d0716aded872650",
+  "runs": {
+    "pilot06": {
+      "attempts": 466,
+      "verified": 466,
+      "unexpected": 0,
+      "operation_counts": {
+        "denied-decrypt": 76,
+        "encrypt": 77,
+        "new-decrypt": 77,
+        "stored-decrypt": 236
+      },
+      "concurrency_per_service": 1,
+      "requested_duration_seconds": 90,
+      "host_elapsed_seconds": 97.258024949,
+      "completed_operations_per_second": 4.791378400336222,
+      "authorized_read_latency": {
+        "count": 236,
+        "p50_ms": 169.937298,
+        "p95_ms": 1929.704473,
+        "p99_ms": 1990.687113,
+        "max_ms": 2018.312883
+      },
+      "disk_growth_bytes": 344064,
+      "lifecycle": {
+        "required": false,
+        "passed": true,
+        "reason": "pilot"
+      }
+    },
+    "confirmation01": {
+      "attempts": 4322,
+      "verified": 4322,
+      "unexpected": 0,
+      "operation_counts": {
+        "denied-decrypt": 712,
+        "encrypt": 717,
+        "new-decrypt": 717,
+        "stored-decrypt": 2176
+      },
+      "concurrency_per_service": 4,
+      "requested_duration_seconds": 300,
+      "host_elapsed_seconds": 306.483116827,
+      "completed_operations_per_second": 14.101918711690837,
+      "authorized_read_latency": {
+        "count": 2176,
+        "p50_ms": 442.634418,
+        "p95_ms": 2240.315037,
+        "p99_ms": 2737.327473,
+        "max_ms": 4571.856364
+      },
+      "disk_growth_bytes": 2875392,
+      "lifecycle": {
+        "required": true,
+        "passed": true,
+        "controls": [
+          {
+            "event": "rotate-under-load",
+            "replica": "first",
+            "requests_completed_before": 420,
+            "requests_started_after": 1797,
+            "requests_overlapping_control": 16,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "backup-under-load",
+            "replica": "first",
+            "requests_completed_before": 432,
+            "requests_started_after": 1793,
+            "requests_overlapping_control": 8,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "rotated-roundtrip-under-load",
+            "replica": "first",
+            "requests_completed_before": 440,
+            "requests_started_after": 1780,
+            "requests_overlapping_control": 13,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "revoke-verified-under-load",
+            "replica": "first",
+            "requests_completed_before": 480,
+            "requests_started_after": 1749,
+            "requests_overlapping_control": 4,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "rotate-under-load",
+            "replica": "second",
+            "requests_completed_before": 445,
+            "requests_started_after": 1640,
+            "requests_overlapping_control": 4,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "backup-under-load",
+            "replica": "second",
+            "requests_completed_before": 445,
+            "requests_started_after": 1640,
+            "requests_overlapping_control": 4,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "rotated-roundtrip-under-load",
+            "replica": "second",
+            "requests_completed_before": 450,
+            "requests_started_after": 1628,
+            "requests_overlapping_control": 11,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "revoke-verified-under-load",
+            "replica": "second",
+            "requests_completed_before": 457,
+            "requests_started_after": 1624,
+            "requests_overlapping_control": 8,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "revoke-under-load",
+            "replica": "first",
+            "requests_completed_before": 480,
+            "requests_started_after": 1749,
+            "requests_overlapping_control": 4,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "offline-backup-restore",
+            "replica": "first",
+            "passed": true
+          },
+          {
+            "event": "offline-backup-restore",
+            "replica": "second",
+            "passed": true
+          }
+        ]
+      }
+    },
+    "confirmation02": {
+      "attempts": 4461,
+      "verified": 4461,
+      "unexpected": 0,
+      "operation_counts": {
+        "denied-decrypt": 738,
+        "encrypt": 741,
+        "new-decrypt": 741,
+        "stored-decrypt": 2241
+      },
+      "concurrency_per_service": 4,
+      "requested_duration_seconds": 300,
+      "host_elapsed_seconds": 308.932325035,
+      "completed_operations_per_second": 14.440055761385922,
+      "authorized_read_latency": {
+        "count": 2241,
+        "p50_ms": 436.637118,
+        "p95_ms": 2244.331864,
+        "p99_ms": 2459.812411,
+        "max_ms": 3310.815641
+      },
+      "disk_growth_bytes": 2973696,
+      "lifecycle": {
+        "required": true,
+        "passed": true,
+        "controls": [
+          {
+            "event": "rotate-under-load",
+            "replica": "first",
+            "requests_completed_before": 388,
+            "requests_started_after": 1873,
+            "requests_overlapping_control": 16,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "backup-under-load",
+            "replica": "first",
+            "requests_completed_before": 408,
+            "requests_started_after": 1865,
+            "requests_overlapping_control": 4,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "rotated-roundtrip-under-load",
+            "replica": "first",
+            "requests_completed_before": 410,
+            "requests_started_after": 1855,
+            "requests_overlapping_control": 12,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "revoke-verified-under-load",
+            "replica": "first",
+            "requests_completed_before": 462,
+            "requests_started_after": 1807,
+            "requests_overlapping_control": 8,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "rotate-under-load",
+            "replica": "second",
+            "requests_completed_before": 448,
+            "requests_started_after": 1720,
+            "requests_overlapping_control": 16,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "backup-under-load",
+            "replica": "second",
+            "requests_completed_before": 467,
+            "requests_started_after": 1712,
+            "requests_overlapping_control": 5,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "rotated-roundtrip-under-load",
+            "replica": "second",
+            "requests_completed_before": 472,
+            "requests_started_after": 1699,
+            "requests_overlapping_control": 13,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "revoke-verified-under-load",
+            "replica": "second",
+            "requests_completed_before": 506,
+            "requests_started_after": 1672,
+            "requests_overlapping_control": 6,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "revoke-under-load",
+            "replica": "first",
+            "requests_completed_before": 450,
+            "requests_started_after": 1819,
+            "requests_overlapping_control": 8,
+            "terminal_inside_guest_window": true,
+            "passed": true
+          },
+          {
+            "event": "offline-backup-restore",
+            "replica": "first",
+            "passed": true
+          },
+          {
+            "event": "offline-backup-restore",
+            "replica": "second",
+            "passed": true
+          }
+        ]
+      }
+    }
+  },
+  "repeatability": {
+    "limit": 1.25,
+    "completed_throughput_max_min_ratio": 1.0239780881317067,
+    "saved_invoice_read_p95_max_min_ratio": 1.0017929741726768,
+    "passed": true
+  }
+}

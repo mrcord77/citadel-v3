@@ -44,14 +44,8 @@ use crate::threat::{
 use crate::types::*;
 use std::pin::Pin;
 
-use aes_gcm::{
-    aead::{Aead, KeyInit},
-    Aes256Gcm, Nonce,
-};
 use citadel_envelope::{Aad, Citadel, Context, PublicKey, SecretKey};
-use hkdf::Hkdf;
 use jiff::Timestamp;
-use rand_core::RngCore;
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -198,6 +192,8 @@ pub struct Keystore {
     threat: Mutex<ThreatAssessor>,
     /// AES-256 master key for wrapping Root/Domain key material at rest.
     master_key: Option<Zeroizing<[u8; 32]>>,
+    device_root: Option<Arc<crate::device_root::DeviceRootProvider>>,
+    custody_inventory: std::sync::OnceLock<Result<(), String>>,
     /// Provider identifier used to obtain the process-resident root wrapping key.
     root_key_provider_name: Option<&'static str>,
     /// Pluggable nonce deduplication store (P066 — fail-closed capable).
@@ -498,6 +494,7 @@ impl Keystore {
         let master_key = Self::load_master_key_from_env();
         let ks = Self {
             live_custody: None,
+            custody_inventory: std::sync::OnceLock::new(),
             mutation_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             storage,
             audit: audit.clone(),
@@ -505,6 +502,7 @@ impl Keystore {
             envelope: Citadel::new(),
             threat: Mutex::new(ThreatAssessor::new(ThreatConfig::default()).with_audit(audit)),
             master_key,
+            device_root: None,
             root_key_provider_name: std::env::var("CITADEL_MASTER_KEY")
                 .ok()
                 .map(|_| "development-env-v1"),
@@ -526,16 +524,34 @@ impl Keystore {
     ) -> Self {
         let mut mk = Zeroizing::new([0u8; 32]);
         mk.copy_from_slice(&master_key);
+        Self::with_custody(
+            storage,
+            audit,
+            Some(mk),
+            None,
+            Some("explicit-development-v1"),
+        )
+    }
+
+    fn with_custody(
+        storage: Arc<dyn StorageBackend>,
+        audit: Arc<dyn AuditSinkSync>,
+        master_key: Option<Zeroizing<[u8; 32]>>,
+        device_root: Option<Arc<crate::device_root::DeviceRootProvider>>,
+        provider_name: Option<&'static str>,
+    ) -> Self {
         let ks = Self {
             live_custody: None,
+            custody_inventory: std::sync::OnceLock::new(),
             mutation_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             storage,
             audit: audit.clone(),
             policies: HashMap::new(),
             envelope: Citadel::new(),
             threat: Mutex::new(ThreatAssessor::new(ThreatConfig::default()).with_audit(audit)),
-            master_key: Some(mk),
-            root_key_provider_name: Some("explicit-development-v1"),
+            master_key,
+            device_root,
+            root_key_provider_name: provider_name,
             replay_cache: Mutex::new(Box::new(MemoryReplayStore::new(
                 Duration::from_secs(86400),
                 true,
@@ -562,6 +578,77 @@ impl Keystore {
         Ok(keystore)
     }
 
+    /// Construct from a provider which performs wrapping operations on its token.
+    pub fn with_device_root_provider(
+        storage: Arc<dyn StorageBackend>,
+        audit: Arc<dyn AuditSinkSync>,
+        provider: Arc<crate::device_root::DeviceRootProvider>,
+    ) -> Result<Self, String> {
+        provider.probe()?;
+        let store = Self::with_custody(storage, audit, None, Some(provider), Some("pkcs11-v1"));
+        store.check_custody_inventory().map_err(|e| e.to_string())?;
+        Ok(store)
+    }
+
+    fn check_custody_metadata(&self, metadata: &KeyMetadata) -> Result<(), KeystoreError> {
+        for version in &metadata.versions {
+            let mismatch = match &version.secret_key_material {
+                SecretKeyMaterial::DeviceWrapped(_) => {
+                    match (&self.device_root, &version.wrapping_mode) {
+                        (
+                            Some(device),
+                            Some(crate::hierarchy::WrappingMode::HsmBacked { provider, key_ref }),
+                        ) => provider != "pkcs11-v1" || key_ref != device.identity(),
+                        _ => true,
+                    }
+                }
+                SecretKeyMaterial::Encrypted(_) | SecretKeyMaterial::Plaintext(_) => {
+                    self.device_root.is_some()
+                }
+                _ => false,
+            };
+            if mismatch {
+                return Err(KeystoreError::StorageError(
+                    "root custody profile does not match stored material".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_custody_inventory(&self) -> Result<(), KeystoreError> {
+        self.custody_inventory
+            .get_or_init(|| {
+                for metadata in self.storage.list().map_err(|e| e.to_string())? {
+                    self.check_custody_metadata(&metadata)
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            })
+            .clone()
+            .map_err(KeystoreError::StorageError)
+    }
+
+    fn device_wrapping_mode(
+        &self,
+        material: &SecretKeyMaterial,
+    ) -> Option<crate::hierarchy::WrappingMode> {
+        if matches!(material, SecretKeyMaterial::DeviceWrapped(_)) {
+            self.device_root
+                .as_ref()
+                .map(|provider| crate::hierarchy::WrappingMode::HsmBacked {
+                    provider: "pkcs11-v1".into(),
+                    key_ref: provider.identity().into(),
+                })
+        } else {
+            None
+        }
+    }
+
+    fn has_root_custody(&self) -> bool {
+        self.master_key.is_some() || self.device_root.is_some()
+    }
+
     /// Provider identifier for audit and deployment diagnostics.
     pub fn root_key_provider_name(&self) -> Option<&'static str> {
         self.root_key_provider_name
@@ -576,6 +663,7 @@ impl Keystore {
         let master_key = Self::load_master_key_from_env();
         Self {
             live_custody: None,
+            custody_inventory: std::sync::OnceLock::new(),
             mutation_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
             storage,
             audit: audit.clone(),
@@ -583,6 +671,7 @@ impl Keystore {
             envelope: Citadel::new(),
             threat: Mutex::new(ThreatAssessor::new(threat_config).with_audit(audit)),
             master_key,
+            device_root: None,
             root_key_provider_name: std::env::var("CITADEL_MASTER_KEY")
                 .ok()
                 .map(|_| "development-env-v1"),
@@ -708,38 +797,18 @@ impl Keystore {
         version: u32,
         sk_bytes: &[u8],
     ) -> Result<SecretKeyMaterial, String> {
+        if let Some(device) = &self.device_root {
+            return device
+                .wrap(key_id, version, sk_bytes)
+                .map(SecretKeyMaterial::DeviceWrapped);
+        }
         let Some(ref mk) = self.master_key else {
             // Only reachable in dev mode (gate checked in generate/rotate).
             tracing::warn!(key = %key_id, version, "Dev mode: storing key as plaintext");
             return Ok(SecretKeyMaterial::Plaintext(hex::encode(sk_bytes)));
         };
 
-        // Per-key wrapping key: HKDF(master_key, info="citadel-kek-v1:{key_id}:{version}")
-        let hk = Hkdf::<Sha256>::new(None, mk.as_ref());
-        let mut info = Vec::with_capacity(32);
-        info.extend_from_slice(b"citadel-kek-v1:");
-        info.extend_from_slice(key_id.as_str().as_bytes());
-        info.push(b':');
-        info.extend_from_slice(&version.to_be_bytes());
-
-        let mut aes_key = Zeroizing::new([0u8; 32]);
-        hk.expand(&info, aes_key.as_mut())
-            .map_err(|e| format!("HKDF expand: {}", e))?;
-
-        let mut nonce_bytes = [0u8; 12];
-        rand_core::OsRng.fill_bytes(&mut nonce_bytes);
-
-        let cipher = Aes256Gcm::new((&*aes_key).into());
-        let nonce = Nonce::from(nonce_bytes);
-        let ct = cipher
-            .encrypt(&nonce, sk_bytes)
-            .map_err(|_| "AES-256-GCM encrypt failed")?;
-
-        Ok(SecretKeyMaterial::Encrypted(format!(
-            "enc:{}{}",
-            hex::encode(nonce_bytes),
-            hex::encode(ct)
-        )))
+        crate::rekey::encrypt_material(mk, key_id, version, sk_bytes)
     }
 
     fn seal_for_version(
@@ -1010,7 +1079,15 @@ impl Keystore {
                     Err("key material has been destroyed and cannot be recovered".into())
                 }
 
+                SecretKeyMaterial::DeviceWrapped(packet) => self
+                    .device_root
+                    .as_ref()
+                    .ok_or("device root custody unavailable")?
+                    .unwrap(key_id, kv.version, packet),
                 SecretKeyMaterial::Plaintext(hex_str) => {
+                    if self.device_root.is_some() {
+                        return Err("device custody refuses plaintext material".into());
+                    }
                     if self.master_key.is_some() {
                         tracing::warn!(
                             key = %key_id,
@@ -1029,39 +1106,7 @@ impl Keystore {
                         "key is AES-wrapped but CITADEL_MASTER_KEY is not set".to_string()
                     })?;
 
-                    let payload = enc
-                        .strip_prefix("enc:")
-                        .ok_or("malformed Encrypted material: missing 'enc:' prefix")?;
-                    if payload.len() < 24 {
-                        return Err("encrypted key blob too short".into());
-                    }
-
-                    let nonce_bytes =
-                        hex::decode(&payload[..24]).map_err(|e| format!("nonce hex: {}", e))?;
-                    let ciphertext =
-                        hex::decode(&payload[24..]).map_err(|e| format!("ct hex: {}", e))?;
-
-                    let hk = Hkdf::<Sha256>::new(None, mk.as_ref());
-                    let mut info = Vec::with_capacity(32);
-                    info.extend_from_slice(b"citadel-kek-v1:");
-                    info.extend_from_slice(key_id.as_str().as_bytes());
-                    info.push(b':');
-                    info.extend_from_slice(&kv.version.to_be_bytes());
-
-                    let mut aes_key = Zeroizing::new([0u8; 32]);
-                    hk.expand(&info, aes_key.as_mut())
-                        .map_err(|e| format!("HKDF expand: {}", e))?;
-
-                    let cipher = Aes256Gcm::new((&*aes_key).into());
-                    let nonce = Nonce::try_from(nonce_bytes.as_slice())
-                        .map_err(|_| "nonce must be 12 bytes".to_string())?;
-                    cipher
-                        .decrypt(&nonce, ciphertext.as_ref())
-                        .map(Zeroizing::new)
-                        .map_err(|_| {
-                            "AES-256-GCM decryption failed — wrong master key or corruption"
-                                .to_string()
-                        })
+                    crate::rekey::decrypt_material(mk, key_id, kv.version, enc)
                 }
 
                 SecretKeyMaterial::CitadelWrapped(ckw) => {
@@ -1287,6 +1332,7 @@ impl Keystore {
         parent_id: Option<KeyId>,
         record_suite: Option<RecordSuite>,
     ) -> Result<KeyId, GenerateError> {
+        self.check_custody_inventory().map_err(GenerateError)?;
         if matches!(record_suite, Some(RecordSuite::DualProvider))
             && key_type != KeyType::DataEncrypting
         {
@@ -1316,7 +1362,7 @@ impl Keystore {
         }
 
         // Fail-closed master key check (same as V1).
-        if self.master_key.is_none() {
+        if !self.has_root_custody() {
             let dev_mode = std::env::var("CITADEL_ALLOW_PLAINTEXT_KEYS").as_deref() == Ok("1")
                 && std::env::var("CITADEL_ENV").as_deref() == Ok("development");
             if !dev_mode {
@@ -1428,6 +1474,7 @@ impl Keystore {
             .map_err(|e| GenerateError(KeystoreError::StorageError(e)))?;
 
         let wrap_nonce_hex = Self::extract_wrap_nonce(&material);
+        let wrapping_mode = self.device_wrapping_mode(&material);
 
         let version = KeyVersion {
             version: 1,
@@ -1438,7 +1485,7 @@ impl Keystore {
             wrapping_key_id,
             wrapping_key_version,
             wrap_nonce_hex,
-            wrapping_mode: None,
+            wrapping_mode,
         };
 
         let meta = KeyMetadata {
@@ -1476,17 +1523,28 @@ impl Keystore {
     // -----------------------------------------------------------------------
 
     pub async fn get(&self, id: &KeyId) -> Result<KeyMetadata, KeystoreError> {
-        self.storage
+        let metadata = self
+            .storage
             .get(id)?
-            .ok_or_else(|| KeystoreError::KeyNotFound(id.clone()))
+            .ok_or_else(|| KeystoreError::KeyNotFound(id.clone()))?;
+        self.check_custody_metadata(&metadata)?;
+        Ok(metadata)
     }
 
     pub async fn list_keys(&self) -> Result<Vec<KeyMetadata>, KeystoreError> {
-        self.storage.list()
+        let metadata = self.storage.list()?;
+        for key in &metadata {
+            self.check_custody_metadata(key)?;
+        }
+        Ok(metadata)
     }
 
     pub async fn list_by_state(&self, state: KeyState) -> Result<Vec<KeyMetadata>, KeystoreError> {
-        self.storage.list_by_state(state)
+        let metadata = self.storage.list_by_state(state)?;
+        for key in &metadata {
+            self.check_custody_metadata(key)?;
+        }
+        Ok(metadata)
     }
 
     /// P220: Resolve the Domain ancestor for any key.
@@ -1502,38 +1560,8 @@ impl Keystore {
     /// avoids Box::pin indirection, and adds a depth guard (max 10 hops) to
     /// fail-closed on corrupted or cyclical parent chains.
     pub async fn resolve_domain_for_key(&self, key_id: &KeyId) -> Result<KeyId, KeystoreError> {
-        const MAX_DEPTH: usize = 10;
-        let mut current = key_id.clone();
-
-        for depth in 0..MAX_DEPTH {
-            let meta = self.get(&current).await?;
-
-            match meta.key_type {
-                KeyType::Domain => return Ok(meta.id.clone()),
-
-                KeyType::Root => {
-                    return Err(KeystoreError::HierarchyViolation(
-                        "Root key has no Domain ancestor".to_string(),
-                    ));
-                }
-
-                // KEK, DEK, HybridIdentity — walk up to parent
-                _ => {
-                    let parent_id = meta.parent_id.ok_or_else(|| {
-                        KeystoreError::HierarchyViolation(format!(
-                            "Key {} is orphaned (no parent) and not a Domain (depth {})",
-                            current, depth
-                        ))
-                    })?;
-                    current = parent_id;
-                }
-            }
-        }
-
-        Err(KeystoreError::HierarchyViolation(format!(
-            "resolve_domain_for_key exceeded max depth ({}) starting from {} — possible cycle in parent chain",
-            MAX_DEPTH, key_id
-        )))
+        self.storage
+            .resolve_domain(key_id, &|metadata| self.check_custody_metadata(metadata))
     }
 
     // -----------------------------------------------------------------------
@@ -1564,7 +1592,7 @@ impl Keystore {
         }
 
         // Fail-closed master key check.
-        if self.master_key.is_none() {
+        if !self.has_root_custody() {
             let dev_mode = std::env::var("CITADEL_ALLOW_PLAINTEXT_KEYS").as_deref() == Ok("1")
                 && std::env::var("CITADEL_ENV").as_deref() == Ok("development");
             if !dev_mode {
@@ -1577,10 +1605,12 @@ impl Keystore {
         }
 
         if self.live_provider(id).is_some()
-            || meta
-                .versions
-                .iter()
-                .any(|v| matches!(v.secret_key_material, SecretKeyMaterial::LiveKek(_)))
+            || meta.versions.iter().any(|v| {
+                matches!(
+                    v.secret_key_material,
+                    SecretKeyMaterial::LiveKek(_) | SecretKeyMaterial::DeviceWrapped(_)
+                )
+            })
         {
             let current = meta.current_key_version().ok_or_else(|| {
                 RotateError(KeystoreError::StorageError("missing KEK version".into()))
@@ -1614,6 +1644,7 @@ impl Keystore {
             .map_err(|e| RotateError(KeystoreError::StorageError(e)))?;
 
         let wrap_nonce_hex = Self::extract_wrap_nonce(&new_material);
+        let wrapping_mode = self.device_wrapping_mode(&new_material);
 
         let new_version = KeyVersion {
             version: new_version_num,
@@ -1624,7 +1655,7 @@ impl Keystore {
             wrapping_key_id,
             wrapping_key_version,
             wrap_nonce_hex,
-            wrapping_mode: None,
+            wrapping_mode,
         };
 
         // P065 — Atomic rotation: build the final Active state in memory first,
@@ -1797,10 +1828,10 @@ impl Keystore {
                     .wrap_secret_key_for(&key.id, version.version, Some(destination), &secret)
                     .await?;
                 version.wrap_nonce_hex = Self::extract_wrap_nonce(&material);
+                version.wrapping_mode = self.device_wrapping_mode(&material);
                 version.secret_key_material = material;
                 version.wrapping_key_id = parent_id;
                 version.wrapping_key_version = parent_version;
-                version.wrapping_mode = None;
                 let recovered = self.unwrap_key_version(&key.id, version, 0).await?;
                 if !bool::from(subtle::ConstantTimeEq::ct_eq(
                     recovered.as_slice(),
@@ -1873,11 +1904,11 @@ impl Keystore {
             .find(|v| v.version == current_ver)
             .ok_or_else(|| RewrapError(KeystoreError::KeyNotFound(id.clone())))?;
 
+        ver_entry.wrapping_mode = self.device_wrapping_mode(&new_material);
         ver_entry.secret_key_material = new_material;
         ver_entry.wrapping_key_id = new_wk_id_str;
         ver_entry.wrapping_key_version = new_wk_ver;
         ver_entry.wrap_nonce_hex = new_wrap_nonce_hex;
-        ver_entry.wrapping_mode = None; // Reset to force re-derivation from legacy fields.
 
         meta.updated_at = jiff::Timestamp::now();
         self.storage.put(&meta).map_err(RewrapError)?;
@@ -2993,8 +3024,9 @@ impl Keystore {
         policy_id: Option<PolicyId>,
         parent_id: KeyId,
     ) -> Result<KeyId, GenerateError> {
+        self.check_custody_inventory().map_err(GenerateError)?;
         // Fail-closed master key check (same gate as generate())
-        if self.master_key.is_none() {
+        if !self.has_root_custody() {
             let dev_mode = std::env::var("CITADEL_ALLOW_PLAINTEXT_KEYS").as_deref() == Ok("1")
                 && std::env::var("CITADEL_ENV").as_deref() == Ok("development");
             if !dev_mode {
@@ -3054,6 +3086,7 @@ impl Keystore {
             .map_err(|e| GenerateError(KeystoreError::StorageError(e)))?;
 
         let wrap_nonce_hex = Self::extract_wrap_nonce(&material);
+        let wrapping_mode = self.device_wrapping_mode(&material);
         // `seed_zeroizing` wipes the seed on every return path.
 
         let version = KeyVersion {
@@ -3065,7 +3098,7 @@ impl Keystore {
             wrapping_key_id,
             wrapping_key_version,
             wrap_nonce_hex,
-            wrapping_mode: None,
+            wrapping_mode,
         };
 
         let meta = KeyMetadata {

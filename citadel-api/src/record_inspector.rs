@@ -50,6 +50,7 @@ pub(super) async fn run(input_file: Option<&Path>) -> Result<(), Box<dyn std::er
     let data = std::env::var("CITADEL_DATA_DIR")?;
     let path = Path::new(&data);
     custody_approval::trusted_path(path, true)?;
+    super::device_enrollment::check(path, None)?;
     let keys = path.join("keys");
     custody_approval::trusted_path(&keys, true)?;
     for entry in std::fs::read_dir(&keys)? {
@@ -66,6 +67,7 @@ pub(super) async fn run(input_file: Option<&Path>) -> Result<(), Box<dyn std::er
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
         return Err("snapshot is in use by a live KEK migration".into());
     }
+    citadel_keystore::rekey_fence::check(path)?;
     let proposal = kem_records::Proposal::load(path, false)?;
     if let Some(anchor) = custody_approval::anchor(path)? {
         if input_file.is_none() && anchor.join("external.json").exists() {

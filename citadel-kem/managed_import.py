@@ -33,27 +33,45 @@ def read_state(job):
         return json.load(source)
 
 
+def staging_removals(directory, allowed):
+    """Validate the complete known staging tree before scheduling any removal."""
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        return None
+    removals = []
+    for entry in directory.iterdir():
+        if entry.name not in allowed:
+            return None
+        children = allowed.get(entry.name) if isinstance(allowed, dict) else None
+        if children is not None:
+            nested = staging_removals(entry, children)
+            if nested is None:
+                return None
+            removals.extend(nested)
+        else:
+            info = entry.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+                    or info.st_mode & 0o022 or info.st_nlink != 1):
+                return None
+            removals.append((entry, False))
+    removals.append((directory, True))
+    return removals
+
+
 def cleanup_staging(parent, prefix, allowed):
-    """Remove only known root-owned files in an unpublished staging directory."""
+    """Remove only fully validated, known, operator-private staging trees."""
     changed = False
     for directory in parent.iterdir():
         if not directory.name.startswith(prefix):
             continue
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+        removals = staging_removals(directory, allowed)
+        if removals is None:
             continue
-        entries = list(directory.iterdir())
-        safe = True
-        for entry in entries:
-            info = entry.lstat()
-            if (entry.name not in allowed or not stat.S_ISREG(info.st_mode)
-                    or info.st_uid != 0 or info.st_mode & 0o022 or info.st_nlink != 1):
-                safe = False
-        if not safe:
-            continue
-        for entry in entries:
-            entry.unlink()
-        directory.rmdir()
+        for entry, is_directory in removals:
+            if is_directory:
+                entry.rmdir()
+            else:
+                entry.unlink()
         changed = True
     if changed:
         managed.sync_directory(parent)
@@ -71,7 +89,9 @@ def recipient_lock(root):
         with managed.private_file(imports / "imports.lock", "ab") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             cleanup_staging(imports, ".preparing-",
-                            {"intent.json", "context", "job.private", "job.public"})
+                            {"intent.json": None, "context": None, "job.private": None,
+                             "job.public": None,
+                             "verification": {"public", "ciphertext", "sender-secret", "record"}})
             yield root, imports
 
 
@@ -138,9 +158,19 @@ def validate_job(root, job):
                             operation_id=state["operation_id"], algorithm=state["algorithm"],
                             customer_version=state["customer_version"], expected=state["expected"],
                             expires=state["expires"])
+    policy = managed.custody_policy(root, state.get("custody", "single"), state.get("witness"))
+    if state.get("witness_id") != policy.get("witness_id"):
+        raise ValueError("import witness differs from retained custody")
+    if state.get("custody", "single") != "single":
+        expected_context.update(policy)
+    if state.get("custody") == "release":
+        expected_context["verification_sha256"] = state["verification_sha256"]
     with managed.private_file(job / "context") as source:
         if json.load(source) != expected_context:
-            raise ValueError("import job context differs from its committed intent")
+            raise ValueError("import job custody differs from committed intent")
+    if state.get("custody") == "release":
+        if managed.verification_digest(managed.verification_files(job / "verification")) != state["verification_sha256"]:
+            raise ValueError("verification fixture differs from committed receipt")
     description(job, state)
     return state
 
@@ -157,13 +187,18 @@ def validate_import_operation(operation, state):
     for field in ("algorithm", "provider", "client", "runtime_uid", "application_uid", "expected"):
         if config.get(field) != state[field]:
             raise ValueError("existing operation belongs to different provisioning arguments")
+    for field in ("custody", "witness", "witness_id", "verification_sha256"):
+        if config.get(field, "single" if field == "custody" else None) != state.get(
+                field, "single" if field == "custody" else None):
+            raise ValueError("existing operation belongs to different custody")
     if config.get("imported_version") != state["customer_version"]:
         raise ValueError("existing operation does not belong to this import")
 
 
 
 def create(root, operation_id, algorithm, customer_version, provider, client,
-           runtime_uid, application_uid, expected, ttl=86400):
+           runtime_uid, application_uid, expected, ttl=86400, custody="single", witness=None,
+           verification=None):
     valid_id(operation_id)
     if algorithm not in sender_publication.SIZES:
         raise ValueError("unsupported algorithm")
@@ -178,6 +213,19 @@ def create(root, operation_id, algorithm, customer_version, provider, client,
                     runtime_uid=runtime_uid, application_uid=application_uid, expected=expected,
                     ttl=ttl, operation_id=operation_id)
     with recipient_lock(root) as (root, imports):
+        policy = managed.custody_policy(root, custody, witness)
+        if custody != "single":
+            proposed.update(policy)
+        fixture = None
+        if custody == "release":
+            if verification is None:
+                raise ValueError("release import requires an independent verification fixture")
+            fixture = managed.verification_files(verification)
+            if sender_publication.identity(algorithm, fixture["public"]) != customer_version:
+                raise ValueError("verification fixture differs from approved customer key")
+            proposed["verification_sha256"] = managed.verification_digest(fixture)
+        elif verification is not None:
+            raise ValueError("fixed verification fixture requires release custody")
         job = imports / operation_id
         if os.path.lexists(job):
             managed.managed_directory(job, create=False)
@@ -210,14 +258,28 @@ def create(root, operation_id, algorithm, customer_version, provider, client,
                            operation_id=operation_id, algorithm=algorithm,
                            customer_version=customer_version, expected=expected,
                            expires=state["expires"])
+            if custody != "single":
+                context.update(policy)
+            if fixture is not None:
+                context["verification_sha256"] = state["verification_sha256"]
+                directory = staged / "verification"
+                directory.mkdir(mode=0o700)
+                for name, data in fixture.items():
+                    with (directory / name).open("xb") as saved:
+                        os.chmod(saved.name, 0o400)
+                        saved.write(data)
+                        saved.flush()
+                        os.fsync(saved.fileno())
+                managed.sync_directory(directory)
             managed.write_json(staged / "intent.json", state)
             managed.write_json(staged / "context", context)
-            subprocess.run([provider, "import-job-create", algorithm, customer_version,
-                            str(staged / "context"), str(staged / "job.private"),
-                            str(staged / "job.public")], check=True)
+            subprocess.run(managed.custody_command(
+                dict(provider=provider, **policy), "import-job-create", algorithm, customer_version,
+                staged / "context", staged / "job.private", staged / "job.public"), check=True)
             state["job_public_sha256"] = hashlib.sha256((staged / "job.public").read_bytes()).hexdigest()
             managed.write_json(staged / "intent.json", state)
             managed.sync_directory(staged)
+            managed.commit_custody_policy(root, policy)
             os.rename(staged, job)
             managed.sync_directory(imports)
         checkpoint("job")
@@ -272,9 +334,9 @@ def activate(root, operation_id, envelope):
                     saved.write(wrapped)
                     saved.flush()
                     os.fsync(saved.fileno())
-                subprocess.run([state["provider"], "import-unwrap", str(job / "job.private"),
-                                str(packet), str(job / "context"), state["customer_version"],
-                                str(staged / "credential")], check=True)
+                subprocess.run(managed.custody_command(
+                    state, "import-unwrap", job / "job.private", packet, job / "context",
+                    state["customer_version"], staged / "credential"), check=True)
                 packet.unlink()
                 managed.write_json(staged / "receipt.json", dict(envelope_sha256=digest))
                 managed.sync_directory(staged)
@@ -288,7 +350,10 @@ def activate(root, operation_id, envelope):
             result = managed.run(root, operation_id, state["algorithm"], state["provider"],
                                  state["client"], state["runtime_uid"], state["application_uid"],
                                  state["expected"], imported_credential=credential,
-                                 imported_version=state["customer_version"], _namespace_locked=True)
+                                 imported_version=state["customer_version"], _namespace_locked=True,
+                                 custody=state.get("custody", "single"), witness=state.get("witness"),
+                                 verification=job / "verification" if state.get("custody") == "release" else None,
+                                 verification_sha256=state.get("verification_sha256"))
         finally:
             # The operation's fsynced credential is the sole retained plaintext copy.
             if existing.exists():
@@ -327,15 +392,27 @@ def cancel(root, operation_id):
             expected_version = state["customer_version"]
             if config.get("version") not in (None, expected_version):
                 raise ValueError("recorded enrollment differs from the imported key")
-            if enrolled:
-                if len(enrolled) != 1 or enrolled[0].name != expected_version:
+            witness_enrolled = False
+            if state.get("custody", "single") != "single":
+                slot = Path(state["witness"]) / expected_version
+                if os.path.lexists(slot):
+                    managed.managed_directory(slot, create=False)
+                    witness_enrolled = True
+            if enrolled or witness_enrolled:
+                if enrolled and (len(enrolled) != 1 or enrolled[0].name != expected_version):
                     raise ValueError("actual enrollment differs from the imported key")
-                managed.managed_directory(enrolled[0], create=False)
-                subprocess.run([state["provider"], "disable", str(authority),
-                                expected_version], check=True)
-                # Reconcile a successful enroll whose acknowledgement was lost
-                # before operation.json acquired the version.
-                config["version"] = expected_version
+                if enrolled:
+                    managed.managed_directory(enrolled[0], create=False)
+                subprocess.run(managed.custody_command(state, "disable", authority,
+                                                       expected_version), check=True)
+                # Keep the witness tombstone when enrollment stopped before a local
+                # slot existed. The retained import still reserves this version.
+                if enrolled:
+                    config["version"] = expected_version
+                else:
+                    config["cancelled_witness_only"] = True
+                    (operation / "credential").unlink(missing_ok=True)
+                    managed.sync_directory(operation)
                 config.pop("cancelled_unenrolled", None)
             elif config.get("version"):
                 raise ValueError("recorded enrollment is missing; restore it before cancellation")
@@ -368,6 +445,9 @@ def main():
     new.add_argument("--application-uid", type=int, required=True)
     new.add_argument("--expected", required=True)
     new.add_argument("--ttl", type=int, default=86400)
+    new.add_argument("--custody", choices=("single", "guarded", "release"), default="single")
+    new.add_argument("--witness", type=Path)
+    new.add_argument("--verification", type=Path)
     finish = sub.add_parser("activate")
     finish.add_argument("root", type=Path)
     finish.add_argument("operation_id")

@@ -25,6 +25,11 @@ func writeMarker(path, value string) error {
 		return err
 	}
 	defer f.Close()
+	// Markers contain public lifecycle metadata and must remain readable by
+	// the runtime identity even when the operator uses umask 077.
+	if err = f.Chmod(0444); err != nil {
+		return err
+	}
 	if _, err = f.WriteString(value); err != nil {
 		return err
 	}
@@ -163,6 +168,14 @@ func disableGuarded(root, witness, wid, id string) error {
 			return err
 		}
 		if err := clearActive(w); err != nil {
+			return err
+		}
+		// Enrollment publishes the witness before the local slot. Cancelling
+		// during that interval must retain the witness tombstone permanently.
+		// Its exclusive lock also prevents enrollment from publishing locally.
+		if _, err := os.Lstat(filepath.Join(root, id)); os.IsNotExist(err) {
+			return nil
+		} else if err != nil {
 			return err
 		}
 		// An interrupted operation already denies via the witness. A retry finishes locally.

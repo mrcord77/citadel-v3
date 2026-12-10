@@ -57,17 +57,23 @@ def run(api, cli, root):
         warmed = call("POST", "/api/auth/keys", {"name":"warmed", "scopes":["record-read"], "allowed_domains":[domain]}, codes=(201,))
         blob=call("POST",f"/api/v1/keys/{key}/records/r/encrypt",{"plaintext":"recover me","aad":"","context":""})
     record={"blob":blob,"aad":"","context":""}
+    active_credentials = authority.read_bytes()
     route="/api/v1/records/r/decrypt"
     key_op=f"/api/v1/revocations/keys/{key}"
     cred_op="/api/v1/revocations/credentials/"+credential["key_id"]
     backup(data,"create",root/"old.bak")
     with server_process(api,data,env) as (port,process):
+        later = call("POST", "/api/auth/keys",
+                     {"name":"after-snapshot","scopes":["record-read"],"allowed_domains":[domain]}, codes=(201,))
+        later_op = "/api/v1/revocations/credentials/" + later["key_id"]
+        assert call("PUT", later_op)["status"] == "completed"
         assert call("POST",route,record,credential["api_key"])["plaintext"]=="recover me"
         assert call("POST", route, record, warmed["api_key"])["plaintext"] == "recover me"
         call("PUT", "/api/v1/revocations/credentials/" + warmed["key_id"])
         call("POST", route, record, warmed["api_key"], codes=(401,))
         checkpoint.rename(root/"offline-checkpoint")
         call("PUT",key_op,codes=(503,))
+        call("PUT",cred_op,codes=(503,))
         (root/"offline-checkpoint").rename(checkpoint)
         call("GET",key_op,codes=(404,))
         journal.rename(root/"offline-journal")
@@ -107,11 +113,18 @@ def run(api, cli, root):
         else:raise AssertionError("accepted request did not finish")
     restored=root/"restored"
     backup(restored,"restore",root/"old.bak")
+    # Restore stale credential bytes while preserving the current checkpoint.
+    authority.write_bytes(active_credentials)
     with server(api,restored,env) as port:
         call("POST",route,record,codes=(400,))
         call("POST",route,record,credential["api_key"],codes=(401,))
+        call("POST",route,record,warmed["api_key"],codes=(401,))
         assert call("GET",key_op)["status"]=="completed"
         assert call("GET",cred_op)["status"]=="completed"
+        # The restored JSON predates issuance, so only the checkpoint can
+        # establish the prior acknowledgement when this client retries.
+        assert call("GET", later_op)["status"] == "completed"
+        assert call("PUT", later_op)["status"] == "completed"
     print("PASS accepted key and credential denials survive outage, caller loss, restart and stale backup")
 
 

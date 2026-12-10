@@ -10,7 +10,7 @@ from pathlib import Path
 import socket
 import tempfile
 
-SIZES = {"xwing": 1216, "ml-kem-768": 1184, "ml-kem-1024": 1568}
+SIZES = {"xwing": 1216, "ml-kem-768": 1184, "ml-kem-1024": 1568, "hqc-1-v5.1": 2241}
 
 
 def identity(algorithm, public):

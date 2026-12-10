@@ -78,7 +78,11 @@ The local kind rehearsal replaced both Citadel and Redis pods while preserving t
 
 For consistent credentials across API processes, set `CITADEL_API_KEYS_PATH` to the same provisioned authority on a filesystem with coherent reads, cross-process locks, atomic replacement and directory fsync. Keep the adjacent lock file stable. A protected request reads the current credential authority; already-authorized work may finish after a revoke response.
 
+To preserve credential denials across a restore of that file, configure the same `CITADEL_REVOCATION_DIR` and independently retained `CITADEL_CHECKPOINT_DIR` on every replica. Use one external credential authority per revocation deployment. Citadel consults the checkpoint during authentication and retains the credential ID there before acknowledging revocation. A stale credential file can omit a newly issued key, so keep a current backup to recover availability as well. Credential administrators are checked again under the credential writer lock. A storage partition can delay a request on a hard-mounted filesystem. Bound client waits and resolve ambiguous revocation responses through the idempotent revocation endpoint after reconnecting.
+
 Shared credentials and Redis replay coordinate those pieces only. Retain one writer per managed-key/audit data volume. The supplied Kubernetes manifest deliberately uses one API replica. Independent or asynchronously replicated copies of the credential file cannot establish the tested acknowledgement guarantee.
+
+The [three-VM rehearsal](docs/DISTRIBUTED_CREDENTIAL_AUTHORITY.md) exercises the actual stored-record API against a separate credential authority and checkpoint, with a network disconnect, restart and stale restore.
 
 ## Replay, revocation and retained state
 
@@ -86,7 +90,7 @@ Shared credentials and Redis replay coordinate those pieces only. Retain one wri
 | --- | --- |
 | Managed keys and audit | Retain the data volume and one coordinated writer |
 | Root custody | Back up the root file or environment-provided wrapping secret separately |
-| API credentials | Retain the current credential authority and stable lock path |
+| API credentials | Retain the current credential authority and its stable lock path; preserve its current independent checkpoint across authority restores |
 | Replay claims | Preserve live claims and their remaining TTL across backend changes |
 | Managed-key revocation | Retain independent journal and checkpoint directories |
 | Provider disable | Retain the current provider witness independently of stale primary backups |
