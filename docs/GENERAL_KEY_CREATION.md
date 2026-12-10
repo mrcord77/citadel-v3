@@ -40,3 +40,9 @@ The read preserves reservation identity and material. Deletion and cancellation 
 An unknown ID or an ID belonging to a different principal returns 404. Read-only credentials receive 403. Revocation of the creator receives 401, and withdrawal of the parent/domain or an applicable inherited denial refuses the status request. PostgreSQL uses its separately documented transactional operation endpoint; this native creation status requires the same file profile as creation.
 
 The functional campaign checks status after a real creation is interrupted by a hard process cut, after restart and after recovery of the native package on a fresh VM. A blocked audit append also blocks the service-wide audit-health gate, including status reads. Repairing that audit condition allows status inspection after restart. The original timeout and the later recovery result are retained. It confirms a reserved operation becomes completed using the same key material, proves an abandoned completed response can be inspected, and verifies permission withdrawal and unsupported cancellation preserve the ledger.
+
+To check the published response schema against the saved guest responses, run the following from the repository root in a Python environment with PyYAML, jsonschema and openapi-spec-validator. The checker requires both durable states and changes each response in five ways to verify that the schema rejects incorrect values.
+
+```sh
+python3 scripts/security/check_creation_status_contract.py NEW_RESULTS/general-creation.json
+```
