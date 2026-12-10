@@ -1,4 +1,4 @@
-//! Immutable time conditions for domain-scoped record credentials.
+//! Immutable time conditions for qualified domain-scoped record and raw GCM credentials.
 use super::{ApiKeyEntry, Scope};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -50,10 +50,15 @@ impl ApiKeyEntry {
                     .as_ref()
                     .is_some_and(|domains| !domains.is_empty())
                     && !self.scopes.is_empty()
-                    && self
-                        .scopes
-                        .iter()
-                        .all(|scope| matches!(scope, Scope::RecordRead | Scope::RecordWrite))))
+                    && self.scopes.iter().all(|scope| {
+                        matches!(
+                            scope,
+                            Scope::RecordRead
+                                | Scope::RecordWrite
+                                | Scope::DataEncrypt
+                                | Scope::DataDecrypt
+                        )
+                    })))
     }
 
     /// Bind immutable conditions to the actual credential hash and access scope.
@@ -230,7 +235,7 @@ pub(super) async fn recheck_request(
     }
     Ok(())
 }
-/// Conditional credentials currently qualify the native record boundaries.
+/// Conditional credentials qualify native record and raw GCM boundaries.
 /// Optional provider routes need their own execution-deadline contract.
 pub(super) fn supports_path(path: &str, method: &str) -> bool {
     if method != "POST" {
@@ -241,6 +246,15 @@ pub(super) fn supports_path(path: &str, method: &str) -> bool {
         segments.as_slice(),
         ["", "api", "v1", "keys", _, "records", _, "encrypt"]
             | ["", "api", "v1", "records", _, "decrypt" | "migrate"]
+            | [
+                "",
+                "api",
+                "v2",
+                "kms",
+                "keys",
+                _,
+                "raw-encrypt" | "raw-decrypt"
+            ]
     )
 }
 

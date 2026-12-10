@@ -12,6 +12,7 @@ pub enum NativePurpose {
     AsymmetricSign,
     Mac,
     ManagedSymmetricEncryption,
+    RawSymmetricEncryption,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,8 @@ pub enum NativeAlgorithm {
     HmacSha512,
     #[serde(rename = "hmac-sha224")]
     HmacSha224,
+    #[serde(rename = "aes128-gcm")]
+    Aes128Gcm,
     #[serde(rename = "aes256-gcm")]
     Aes256Gcm,
 }
@@ -62,6 +65,7 @@ impl KeyVersion {
             }
             KeyType::Mac => Mac,
             KeyType::Symmetric => ManagedSymmetricEncryption,
+            KeyType::RawAes128Gcm | KeyType::RawAes256Gcm => RawSymmetricEncryption,
             KeyType::Root | KeyType::Domain | KeyType::KeyEncrypting => HierarchyProtection,
             KeyType::DataEncrypting | KeyType::HybridIdentity => {
                 if matches!(self.record_suite, Some(RecordSuite::DualProvider)) {
@@ -79,7 +83,9 @@ impl KeyVersion {
             NativeAlgorithm::EcdsaP384
         } else if key_type == KeyType::Ed25519 {
             NativeAlgorithm::Ed25519
-        } else if key_type == KeyType::Symmetric {
+        } else if key_type == KeyType::RawAes128Gcm {
+            NativeAlgorithm::Aes128Gcm
+        } else if matches!(key_type, KeyType::Symmetric | KeyType::RawAes256Gcm) {
             NativeAlgorithm::Aes256Gcm
         } else if key_type == KeyType::Mac {
             match self.mac_algorithm.unwrap_or_default() {

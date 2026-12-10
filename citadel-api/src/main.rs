@@ -44,6 +44,7 @@ mod key_versions;
 mod mac_operations;
 mod managed_aes;
 mod metadata_retirement;
+mod raw_gcm;
 mod rotation_schedule;
 mod version_destruction;
 #[cfg(feature = "workload-tokens")]
@@ -1425,6 +1426,8 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "signing" | "sign" => Some(KeyType::Signing),
         "mac" | "hmac" => Some(KeyType::Mac),
         "symmetric" | "aes" => Some(KeyType::Symmetric),
+        "raw-aes128-gcm" | "rawaes128gcm" => Some(KeyType::RawAes128Gcm),
+        "raw-aes256-gcm" | "rawaes256gcm" => Some(KeyType::RawAes256Gcm),
         _ => None,
     }
 }
@@ -1689,7 +1692,9 @@ async fn generate_key(
             Operation::CreateSigningKey
         } // P377: audit clarity
         KeyType::Mac => Operation::CreateMacKey,
-        KeyType::Symmetric => Operation::CreateSymmetricKey,
+        KeyType::Symmetric | KeyType::RawAes128Gcm | KeyType::RawAes256Gcm => {
+            Operation::CreateSymmetricKey
+        }
     };
 
     // For KEK/DEK, authorize against parent domain
@@ -1703,7 +1708,11 @@ async fn generate_key(
     let policy = req
         .policy_id
         .map(|p| PolicyId::new(&p))
-        .or_else(|| (kt == KeyType::Symmetric).then(|| PolicyId::new("default-managed-aes")));
+        .or_else(|| (kt == KeyType::Symmetric).then(|| PolicyId::new("default-managed-aes")))
+        .or_else(|| {
+            kt.raw_gcm_algorithm()
+                .map(|_| PolicyId::new("default-raw-gcm"))
+        });
     // P166: wire parent_id from request into keystore.generate().
     // P364: KeyType::Signing must use generate_signing_key() — requires a parent (KEK).
     let parent = req.parent_id.map(|p| KeyId::new(&p));
@@ -3214,6 +3223,9 @@ fn create_keystore(data_dir: &str, device: Option<Arc<DeviceRootProvider>>) -> K
 
     ks.register_policy(KeyPolicy::default_dek());
     ks.register_policy(KeyPolicy::default_kek());
+    ks.register_policy(KeyPolicy::raw_gcm(
+        raw_gcm::configured_limit().expect("invalid raw AES-GCM configuration"),
+    ));
     ks.register_policy(KeyPolicy::managed_symmetric(
         managed_aes::configured_limit().expect("invalid managed AES configuration"),
     ));
@@ -3700,6 +3712,8 @@ async fn build_app_for_store(data_dir: String, rate_rps: f64, rate_burst: u32) -
             "/api/v2/kms/keys/:id/sign-digest",
             post(ecdsa_operations::sign),
         )
+        .route("/api/v2/kms/keys/:id/raw-encrypt", post(raw_gcm::encrypt))
+        .route("/api/v2/kms/keys/:id/raw-decrypt", post(raw_gcm::decrypt))
         .route(
             "/api/v2/kms/keys/:id/symmetric-encrypt",
             post(managed_aes::encrypt),

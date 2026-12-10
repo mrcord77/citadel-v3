@@ -1592,10 +1592,15 @@ impl Keystore {
                 Self::random_secret_bytes(mac_algorithm.unwrap_or_default().bytes())
                     .map_err(GenerateError)?,
             )
-        } else if key_type == KeyType::Symmetric {
+        } else if key_type == KeyType::Symmetric || key_type.raw_gcm_algorithm().is_some() {
             (
                 String::new(),
-                Self::random_secret_bytes(32).map_err(GenerateError)?,
+                Self::random_secret_bytes(
+                    key_type
+                        .raw_gcm_algorithm()
+                        .map_or(32, |algorithm| algorithm.key_bytes()),
+                )
+                .map_err(GenerateError)?,
             )
         } else {
             self.encryption_keypair(record_suite)
@@ -1982,29 +1987,36 @@ impl Keystore {
                 ))
             })?
             .record_suite;
-        let (public_key_hex, new_sk_bytes) =
-            if let Some(algorithm) = meta.key_type.ecdsa_algorithm() {
-                Self::ecdsa_material(algorithm).map_err(RotateError)?
-            } else if meta.key_type == KeyType::Ed25519 {
-                Self::ed25519_material().map_err(RotateError)?
-            } else if meta.key_type == KeyType::Signing {
-                let (pk, seed) = citadel_signer::dsa::generate_keypair()
-                    .map_err(|e| RotateError(KeystoreError::StorageError(e.to_string())))?;
-                (hex::encode(pk), Zeroizing::new(seed.to_vec()))
-            } else if meta.key_type == KeyType::Mac {
-                let algorithm = Self::mac_algorithm_for(&meta).map_err(RotateError)?;
-                (
-                    String::new(),
-                    Self::random_secret_bytes(algorithm.bytes()).map_err(RotateError)?,
+        let (public_key_hex, new_sk_bytes) = if let Some(algorithm) =
+            meta.key_type.ecdsa_algorithm()
+        {
+            Self::ecdsa_material(algorithm).map_err(RotateError)?
+        } else if meta.key_type == KeyType::Ed25519 {
+            Self::ed25519_material().map_err(RotateError)?
+        } else if meta.key_type == KeyType::Signing {
+            let (pk, seed) = citadel_signer::dsa::generate_keypair()
+                .map_err(|e| RotateError(KeystoreError::StorageError(e.to_string())))?;
+            (hex::encode(pk), Zeroizing::new(seed.to_vec()))
+        } else if meta.key_type == KeyType::Mac {
+            let algorithm = Self::mac_algorithm_for(&meta).map_err(RotateError)?;
+            (
+                String::new(),
+                Self::random_secret_bytes(algorithm.bytes()).map_err(RotateError)?,
+            )
+        } else if meta.key_type == KeyType::Symmetric || meta.key_type.raw_gcm_algorithm().is_some()
+        {
+            (
+                String::new(),
+                Self::random_secret_bytes(
+                    meta.key_type
+                        .raw_gcm_algorithm()
+                        .map_or(32, |algorithm| algorithm.key_bytes()),
                 )
-            } else if meta.key_type == KeyType::Symmetric {
-                (
-                    String::new(),
-                    Self::random_secret_bytes(32).map_err(RotateError)?,
-                )
-            } else {
-                self.encryption_keypair(record_suite)
-            };
+                .map_err(RotateError)?,
+            )
+        } else {
+            self.encryption_keypair(record_suite)
+        };
         let now = Timestamp::now();
 
         // V2: re-use the same parent for rotation (hierarchy is preserved).
@@ -3379,6 +3391,9 @@ mod managed_aes;
 #[path = "wrapping_migration.rs"]
 mod wrapping_migration;
 pub use managed_aes::{ManagedAesBlob, ManagedAesFormat};
+#[path = "raw_gcm.rs"]
+mod raw_gcm;
+pub use raw_gcm::{RawGcmAlgorithm, RawGcmBlob};
 #[path = "ecdsa_keys.rs"]
 mod ecdsa_keys;
 #[path = "keystore_retirement.rs"]

@@ -81,8 +81,8 @@ pub use hierarchy::{
     validate_wrapping_graph, GraphViolation, KeyRole, ViolationKind, WrapAlgorithm, WrappingMode,
 };
 pub use keystore::{
-    EncryptedBlob, Keystore, MacOutput, ManagedAesBlob, ManagedAesFormat, SignError, SignedPayload,
-    VerifyError,
+    EncryptedBlob, Keystore, MacOutput, ManagedAesBlob, ManagedAesFormat, RawGcmAlgorithm,
+    RawGcmBlob, SignError, SignedPayload, VerifyError,
 };
 pub use migration::{plan_migration, MigrationOptions, MigrationPlan};
 pub use policy::{KeyPolicy, PolicyVerdict, RotationTrigger};

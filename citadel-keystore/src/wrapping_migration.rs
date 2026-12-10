@@ -69,6 +69,8 @@ impl Keystore {
                     | KeyType::HybridIdentity
                     | KeyType::Mac
                     | KeyType::Symmetric
+                    | KeyType::RawAes128Gcm
+                    | KeyType::RawAes256Gcm
             ) || self
                 .resolve_domain_for_key(&key.id)
                 .await

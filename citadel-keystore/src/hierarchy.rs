@@ -106,7 +106,9 @@ impl From<KeyType> for KeyRole {
                 KeyRole::SigningKey
             }
             KeyType::Mac => KeyRole::MacKey,
-            KeyType::Symmetric => KeyRole::SymmetricKey,
+            KeyType::Symmetric | KeyType::RawAes128Gcm | KeyType::RawAes256Gcm => {
+                KeyRole::SymmetricKey
+            }
         }
     }
 }

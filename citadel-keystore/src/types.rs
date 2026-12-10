@@ -113,6 +113,9 @@ pub enum KeyType {
     Mac,
     /// Managed AES-256-GCM key, wrapped under a KEK. The service owns nonces.
     Symmetric,
+    /// Raw AES-GCM with exact caller AAD, wrapped under a KEK.
+    RawAes128Gcm,
+    RawAes256Gcm,
 }
 
 impl fmt::Display for KeyType {
@@ -129,6 +132,8 @@ impl fmt::Display for KeyType {
             KeyType::Ed25519 => write!(f, "ED25519"),
             KeyType::Mac => write!(f, "MAC"),
             KeyType::Symmetric => write!(f, "SYMMETRIC"),
+            KeyType::RawAes128Gcm => write!(f, "RAW-AES128-GCM"),
+            KeyType::RawAes256Gcm => write!(f, "RAW-AES256-GCM"),
         }
     }
 }

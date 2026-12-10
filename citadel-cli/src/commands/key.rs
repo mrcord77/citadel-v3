@@ -263,6 +263,8 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "signing" | "sign" => Some(KeyType::Signing),
         "mac" | "hmac" => Some(KeyType::Mac),
         "symmetric" | "aes" => Some(KeyType::Symmetric),
+        "raw-aes128-gcm" | "rawaes128gcm" => Some(KeyType::RawAes128Gcm),
+        "raw-aes256-gcm" | "rawaes256gcm" => Some(KeyType::RawAes256Gcm),
         _ => None,
     }
 }

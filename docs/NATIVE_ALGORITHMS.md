@@ -49,3 +49,5 @@ verdict. This exercises pure ML-DSA-65 with an empty context. Other purposes
 and algorithms require their own qualification.
 
 For classical P-256 and P-384 digest signing, see [ECDSA software signing](ECDSA_SIGNING.md).
+
+The raw symmetric purpose offers AES-128-GCM and AES-256-GCM with exact caller AAD, an explicit version, a service-generated IV and a separate full tag. Its profiles interoperate with standard AES-GCM clients. [Raw GCM operations](RAW_GCM.md)
