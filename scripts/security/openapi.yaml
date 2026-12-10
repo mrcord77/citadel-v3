@@ -383,6 +383,43 @@ paths:
         '422':
           $ref: '#/components/responses/UnprocessableEntity422'
 
+  /api/v2/kms/keys/{id}/versions:
+    get:
+      summary: List public native key version metadata (read scope)
+      description: Ascending version order. Opaque tokens are bound to the credential, domain scope and key, and expire on service restart. Concurrent rotations do not extend an existing listing; current reflects each read. Storage still loads the full native key history.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: page_token, in: query, schema: { type: string, minLength: 80, maxLength: 80 } }
+      responses:
+        '200':
+          description: Bounded page; null next_page_token indicates the last page
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [versions, next_page_token]
+                properties:
+                  next_page_token: { type: string, nullable: true }
+                  versions:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [key_id, version, created_at, current]
+                      properties:
+                        key_id: { type: string }
+                        version: { type: integer }
+                        created_at: { type: string }
+                        current: { type: boolean }
+        '400': { description: Invalid pagination or expired token }
+        '401': { $ref: '#/components/responses/AuthError401' }
+        '403': { description: Credential lacks read scope }
+        '404': { description: Key unavailable to this caller }
+        '503': { description: Key metadata unavailable }
+
   /api/v2/kms/keys/{id}/versions/{version}:
     get:
       summary: Read public metadata for one native Citadel key version (read scope)

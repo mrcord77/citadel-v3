@@ -4356,6 +4356,7 @@ pub async fn build_app() -> Router {
         .route("/api/metrics", get(get_metrics))
         .route("/api/keys", get(list_keys_handler).post(generate_key))
         .route("/api/keys/:id", get(get_key))
+        .route("/api/v2/kms/keys/:id/versions", get(key_versions::list))
         .route("/api/v2/kms/keys/:id/versions/:version", get(key_versions::get))
         .route("/api/keys/:id/activate", post(activate_key))
         .route("/api/keys/:id/rotate", post(rotate_key))
