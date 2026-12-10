@@ -950,6 +950,7 @@ paths:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
       - {name: version, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 4294967295}}
     get:
+        - {name: checksum, in: query, required: false, schema: {type: string, enum: [crc32c]}}
       summary: Export the public key of a retained signing or asymmetric-decryption version
       parameters:
         - {name: format, in: query, schema: {type: string, enum: [raw, spki-der, spki-pem]}}
@@ -964,6 +965,7 @@ paths:
                 additionalProperties: false
                 required: [key_id, version, purpose, algorithm, format, encoding, public_key_bytes, sha256]
                 properties:
+                  crc32c: {type: integer, minimum: 0, maximum: 4294967295, description: CRC-32C of the exact exported bytes when requested.}
                   key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
                   version: {type: integer, minimum: 1}
                   purpose: {enum: [asymmetric-sign, asymmetric-decrypt]}
