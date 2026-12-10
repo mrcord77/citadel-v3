@@ -86,8 +86,9 @@ func validateImportCustody(custody *importCustody) error {
 }
 
 type importPrivate struct {
-	Public importPublic `json:"public"`
-	Seed   []byte       `json:"seed"`
+	Public   importPublic `json:"public"`
+	Seed     []byte       `json:"seed"`
+	RSAPKCS8 []byte       `json:"rsa_pkcs8,omitempty"`
 }
 
 type importEnvelope struct {
@@ -187,7 +188,7 @@ func importValidatePublic(job importPublic) error {
 	if err != nil {
 		return err
 	}
-	if job.Format != "citadel-import-job-v1" || job.Suite != transport.suite {
+	if job.Format != "citadel-import-job-v1" || (job.Suite != transport.suite && job.Suite != importRSASuite) {
 		return errors.New("unsupported import job format or suite")
 	}
 	if _, enabled := algorithms[job.Algorithm]; !enabled {
@@ -202,6 +203,9 @@ func importValidatePublic(job importPublic) error {
 	}
 	if len(job.Context) == 0 || len(job.Context) > 4096 {
 		return errors.New("invalid import destination context")
+	}
+	if job.Suite == importRSASuite {
+		return importValidateRSA(job)
 	}
 	_, err = transport.kem.NewPublicKey(job.PublicKey)
 	return err
@@ -255,7 +259,7 @@ func importCreateWithCustody(algorithm, version, contextPath, privatePath, publi
 	if err = importValidatePublic(job); err != nil {
 		return err
 	}
-	if err = importWriteJSON(privatePath, importPrivate{job, seed}, 0400); err != nil {
+	if err = importWriteJSON(privatePath, importPrivate{Public: job, Seed: seed}, 0400); err != nil {
 		return err
 	}
 	return importWriteJSON(publicPath, job, 0644)
@@ -294,15 +298,7 @@ func importWrap(jobPath, seedPath, envelopePath, approvedDigest string) error {
 	if version != job.Version {
 		return errors.New("customer seed differs from approved imported key")
 	}
-	transport, err := importTransportFor(job.Algorithm)
-	if err != nil {
-		return err
-	}
-	public, err := transport.kem.NewPublicKey(job.PublicKey)
-	if err != nil {
-		return err
-	}
-	wrapped, err := hpke.Seal(public, hpke.HKDFSHA256(), hpke.AES256GCM(), importInfo(job), seed)
+	wrapped, err := importSeal(job, seed)
 	if err != nil {
 		return err
 	}
@@ -319,6 +315,7 @@ func importUnwrapWithCustody(privatePath, envelopePath, contextPath, version, cr
 		return err
 	}
 	defer clear(secret.Seed)
+	defer clear(secret.RSAPKCS8)
 	if err := importValidatePublic(secret.Public); err != nil {
 		return err
 	}
@@ -335,17 +332,6 @@ func importUnwrapWithCustody(privatePath, envelopePath, contextPath, version, cr
 	if !bytes.Equal(context, secret.Public.Context) || version != secret.Public.Version {
 		return errors.New("import destination or approved key differs from job")
 	}
-	transport, err := importTransportFor(secret.Public.Algorithm)
-	if err != nil {
-		return err
-	}
-	key, err := transport.kem.NewPrivateKey(secret.Seed)
-	if err != nil {
-		return errors.New("invalid import wrapping credential")
-	}
-	if !bytes.Equal(key.PublicKey().Bytes(), secret.Public.PublicKey) {
-		return errors.New("import wrapping credential differs from job")
-	}
 	var envelope importEnvelope
 	if err = importJSON(envelopePath, &envelope, false); err != nil {
 		return err
@@ -353,11 +339,7 @@ func importUnwrapWithCustody(privatePath, envelopePath, contextPath, version, cr
 	if envelope.Format != "citadel-wrapped-seed-v1" || envelope.JobID != secret.Public.JobID {
 		return errors.New("wrapped seed belongs to a different import job")
 	}
-	expectedSize := transport.encapsulationSize + 16 + algorithms[secret.Public.Algorithm].seedSize
-	if len(envelope.Wrapped) != expectedSize {
-		return errors.New("invalid wrapped seed length")
-	}
-	seed, err := hpke.Open(key, hpke.HKDFSHA256(), hpke.AES256GCM(), importInfo(secret.Public), envelope.Wrapped)
+	seed, err := importOpen(secret, envelope.Wrapped)
 	if err != nil {
 		return errors.New("wrapped seed authentication failed")
 	}
@@ -403,6 +385,8 @@ func importCommand(args []string) (bool, error) {
 		}
 	}
 	switch {
+	case args[0] == "import-job-create-rsa" && len(args) == 6:
+		return true, importCreateRSA(args[1], args[2], args[3], args[4], args[5])
 	case args[0] == "import-job-create" && len(args) == 6:
 		return true, importCreateWithCustody(args[1], args[2], args[3], args[4], args[5], custody)
 	case args[0] == "import-wrap" && len(args) == 5:

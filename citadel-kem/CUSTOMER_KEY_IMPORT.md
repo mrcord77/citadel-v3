@@ -85,3 +85,35 @@ The Linux CI workflow exercises the same import checkpoints in separate process 
 Provisioning and import administration share one recipient-directory lock. An ordinary provisioning command cannot reuse an operation ID already reserved for import, and activation/cancellation verify that any existing managed operation belongs to the exact import before touching its state. Retain the import directory and recipient identity together. A missing recipient identity, changed public descriptor, moved per-job backup, changed operation ID, or altered context requires correction or restoration before activation.
 
 An interrupted directory preparation can leave private temporary files. On the next administration command, known root-private staging directories containing only the expected regular files are removed before retry. Unknown contents are retained for operator inspection. The command removes file references and synchronizes their directories; storage policy governs the recovery of deleted blocks, snapshots and backups.
+
+## Explicit classical RSA import transport
+
+The default import method is still HPKE. The software single-custody profile can also explicitly select `--import-method rsa-oaep-3072-sha256` on `managed_import.py create`. This wraps the same approved X-Wing 32-byte or ML-KEM-768/1024 64-byte seed; it does not import native managed AES, HMAC, RSA or signing keys. Guarded/release custody and experimental HQC targets reject this method. There is no fallback to software for hardware or external custody.
+
+This is a classical transport compatibility option, not a quantum-safe transport upgrade. Retain default HPKE for that requirement. RSA uses the Go standard library at the module-pinned toolchain, RSA 3072/exponent 65537, OAEP-SHA256 and MGF1-SHA256. The public key is SPKI DER and the ciphertext is exactly 384 bytes. OAEP implementations use a context label, as described below; no application-defined padding is used.
+
+Example, with the same independent customer-version approval and UIDs required by the existing workflow:
+
+```sh
+python3 managed_import.py create ROOT OPERATION ALGORITHM APPROVED_CUSTOMER_VERSION \
+  --provider /absolute/path/citadel-kem --client /absolute/path/independent-client \
+  --runtime-uid 1101 --application-uid 1102 --expected PREDECESSOR \
+  --import-method rsa-oaep-3072-sha256
+```
+
+Use the returned `job_public_sha256` only after authenticating it through the operator's existing independent approval channel. An independent OpenSSL sender can then produce the packet:
+
+```sh
+python3 import_oaep_openssl.py JOB_PUBLIC OWNER_PRIVATE_RAW_SEED NEW_ENVELOPE APPROVED_JOB_SHA256
+python3 managed_import.py activate ROOT OPERATION NEW_ENVELOPE
+```
+
+The sender never passes the seed in a command-line argument. Activation still derives and checks the approved customer identity, runs the independent shared-secret/message verification before publication, and preserves job expiry, cancellation, recipient, predecessor and exact-packet retry rules. A retry with a different import method is refused. The RSA wrapping private credential is discarded by the same completed-job cleanup used for HPKE.
+
+The existing descriptor/envelope formats remain `citadel-import-job-v1` and `citadel-wrapped-seed-v1`; `suite` selects `RSA-OAEP-3072-SHA256-Citadel-context-v1`. Independent clients compute the OAEP label as SHA256 of the domain bytes `Citadel customer seed import v1`, then a NUL, then the exact canonical descriptor bytes excluding its single trailing LF. The descriptor is emitted without indentation, with the existing Go field order/JSON escaping. `import_oaep_openssl.py` uses the authenticated file bytes directly, so a different language need not reproduce Go escaping. This binds the recipient SPKI, job ID, imported algorithm/version and complete destination context. The label is 32 bytes; a sender must explicitly configure both OAEP and MGF1 SHA256 plus this label.
+
+The private job JSON now permits an optional `rsa_pkcs8` field only for RSA jobs; a nonempty HPKE seed in an RSA job, or RSA private bytes in an HPKE job, is rejected. Existing HPKE descriptors, credentials and private JSON serialization retain their prior format. Private serialized buffers are cleared after use; this does not claim complete erasure of every internal big-integer allocation in the standard library.
+
+This packet is **not a Google-compatible import packet**: Google has its own import-job contract and label expectations. Independent tests prove OpenSSL/Citadel OAEP bytes and exact customer-key recovery within this documented Citadel job protocol. RSA 4096, RSA+AES-KWP, SHA1 wrapping, native asymmetric PKCS8 import, hardware custody and Google's client/API compatibility remain unimplemented.
+
+Qualification replay: `go test -count=1 -v ./...` requires OpenSSL and Python3 for the independent sender tests. The published 37-case C2SP OAEP corpus is checksum-pinned and tested without edits. `CITADEL_VM_SCENARIO=import-rsa` selects the existing two-boot import lifecycle harness with the RSA method; `import` continues to select default HPKE. Neither VM result is an independent physical-host or HSM validation.

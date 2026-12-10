@@ -200,8 +200,12 @@ def validate_import_operation(operation, state):
 
 def create(root, operation_id, algorithm, customer_version, provider, client,
            runtime_uid, application_uid, expected, ttl=86400, custody="single", witness=None,
-           verification=None):
+           verification=None, import_method="hpke"):
     valid_id(operation_id)
+    if import_method not in ("hpke", "rsa-oaep-3072-sha256"):
+        raise ValueError("unsupported import method")
+    if import_method != "hpke" and (custody != "single" or algorithm == "hqc-1-v5.1"):
+        raise ValueError("RSA import supports only the three standard software seed targets")
     if algorithm not in sender_publication.SIZES:
         raise ValueError("unsupported algorithm")
     if not re.fullmatch(re.escape(algorithm) + r"-[0-9a-f]{64}", customer_version):
@@ -214,6 +218,8 @@ def create(root, operation_id, algorithm, customer_version, provider, client,
                     provider=str(Path(provider).resolve()), client=str(Path(client).resolve()),
                     runtime_uid=runtime_uid, application_uid=application_uid, expected=expected,
                     ttl=ttl, operation_id=operation_id)
+    if import_method != "hpke":
+        proposed["import_method"] = import_method
     with recipient_lock(root) as (root, imports):
         policy = managed.custody_policy(root, custody, witness)
         if custody != "single":
@@ -232,6 +238,8 @@ def create(root, operation_id, algorithm, customer_version, provider, client,
         if os.path.lexists(job):
             managed.managed_directory(job, create=False)
             state = validate_job(root, job)
+            if state.get("import_method", "hpke") != import_method:
+                raise ValueError("import operation ID already belongs to another wrapping method")
             if any(state.get(k) != v for k, v in proposed.items()):
                 raise ValueError("import operation ID already belongs to different arguments")
             if state.get("cancelled"):
@@ -276,7 +284,7 @@ def create(root, operation_id, algorithm, customer_version, provider, client,
             managed.write_json(staged / "intent.json", state)
             managed.write_json(staged / "context", context)
             subprocess.run(managed.custody_command(
-                dict(provider=provider, **policy), "import-job-create", algorithm, customer_version,
+                dict(provider=provider, **policy), "import-job-create" if import_method == "hpke" else "import-job-create-rsa", algorithm, customer_version,
                 staged / "context", staged / "job.private", staged / "job.public"), check=True)
             state["job_public_sha256"] = hashlib.sha256((staged / "job.public").read_bytes()).hexdigest()
             managed.write_json(staged / "intent.json", state)
@@ -529,6 +537,7 @@ def main():
     new.add_argument("--application-uid", type=int, required=True)
     new.add_argument("--expected", required=True)
     new.add_argument("--ttl", type=int, default=86400)
+    new.add_argument("--import-method", choices=("hpke", "rsa-oaep-3072-sha256"), default="hpke")
     new.add_argument("--custody", choices=("single", "guarded", "release"), default="single")
     new.add_argument("--witness", type=Path)
     new.add_argument("--verification", type=Path)

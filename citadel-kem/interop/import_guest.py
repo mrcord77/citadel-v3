@@ -17,6 +17,7 @@ CLIENT = os.environ.get("CITADEL_IMPORT_CLIENT", "/client")
 MANAGER = os.environ.get("CITADEL_IMPORT_MANAGER", "/managed_import.py")
 PROVISION = os.environ.get("CITADEL_IMPORT_PROVISION", "/managed_provision.py")
 check.SERVER = SERVER
+IMPORT_METHOD = os.environ.get("CITADEL_IMPORT_METHOD", "hpke")
 ALGORITHMS = ("xwing", "ml-kem-768", "ml-kem-1024")
 
 
@@ -37,7 +38,7 @@ def create(root, operation, algorithm, customer, predecessor, ttl=86400):
     return invoke([sys.executable, MANAGER, "create", root, operation, algorithm, customer,
                    "--provider", SERVER, "--client", CLIENT,
                    "--runtime-uid", check.RUNTIME, "--application-uid", check.APPLICATION,
-                   "--expected", predecessor, "--ttl", ttl])
+                   "--expected", predecessor, "--ttl", ttl, "--import-method", IMPORT_METHOD])
 
 
 def wrap(job, seed, envelope, success=True):
@@ -198,10 +199,13 @@ def prepare(root):
         "ml-kem-1024": ("ML-KEM-1024", 1568, 1568),
     }[algorithm]
     descriptor = json.loads(job.read_bytes())
-    assert descriptor["suite"] == f"HPKE-{suite}-HKDF-SHA256-AES-256-GCM"
-    assert len(base64.b64decode(descriptor["public_key"], validate=True)) == public_size
+    if IMPORT_METHOD == "hpke":
+        assert descriptor["suite"] == f"HPKE-{suite}-HKDF-SHA256-AES-256-GCM"
+        assert len(base64.b64decode(descriptor["public_key"], validate=True)) == public_size
+    else:
+        assert descriptor["suite"] == "RSA-OAEP-3072-SHA256-Citadel-context-v1"
     ciphertext = bytearray(base64.b64decode(payload["wrapped"], validate=True))
-    assert len(ciphertext) == kem_ct_size + 16 + (fixture / "raw-seed").stat().st_size
+    assert len(ciphertext) == (384 if IMPORT_METHOD != "hpke" else kem_ct_size + 16 + (fixture / "raw-seed").stat().st_size)
     print("IMPORT_TRANSPORT", algorithm, descriptor["suite"], flush=True)
     inspect_job(root, "accepted", "created", False)
     ciphertext[-1] ^= 1
