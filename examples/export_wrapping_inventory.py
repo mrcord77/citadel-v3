@@ -46,6 +46,13 @@ def export(directory):
                 raise ValueError("unsupported secret material at key " + path.stem)
             row = dict(id=path.stem, version=kv["version"], mode=mode)
             if mode == "parent":
+                if (
+                    not isinstance(parent, str)
+                    or not re.fullmatch("[0-9a-f]{32}", parent)
+                    or type(number) is not int
+                    or not 1 <= number <= 2**32 - 1
+                ):
+                    raise ValueError("invalid wrapping parent at key " + path.stem)
                 row.update(wrapping_key_id=parent, wrapping_key_version=number)
             if pins:
                 row.update(

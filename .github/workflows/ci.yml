@@ -127,6 +127,9 @@ jobs:
       - name: Verify scheduled rotation survives service restart
         run: python3 scripts/security/scheduled_rotation_recovery.py target/debug/citadel-api
 
+      - name: Verify wrapping inventory requires explicit parent version references
+        run: python3 examples/test_export_wrapping_inventory.py
+
       - name: Verify unreadable replay storage fails initialization
         run: cargo test --locked -p citadel-keystore --lib replay_store::file_replay_tests::file_store_denied_directory_lookup_returns_err -- --ignored --exact
 
