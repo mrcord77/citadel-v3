@@ -260,3 +260,16 @@ mod granular_scopes {
         }
     }
 }
+
+#[cfg(test)]
+mod creation_operation_status {
+    use crate::{has_scope, required_scope, Scope};
+    #[test]
+    fn creation_status_requires_current_management_permission() {
+        let scope = required_scope("/api/v2/kms/key-creation-operations/retry-1", "GET").unwrap();
+        assert_eq!(scope, Scope::Manage);
+        assert!(!has_scope(&[Scope::Read], &scope));
+        assert!(!has_scope(&[Scope::KeyHandle], &scope));
+        assert!(has_scope(&[Scope::Manage], &scope));
+    }
+}

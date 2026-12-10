@@ -28,3 +28,15 @@ The disposable ext4 VM test measures actual behavior: concurrent retries, confli
 These results cover the opt-in default native DEK/file profile. Other generation algorithms, distributed provisioning and a second physical computer require their own implementations and qualification.
 
 With inherited resource policy enabled, the parent KEK needs an eligible named binding. Current inherited denials also apply to retries. To exercise concurrent retries, a policy update, service restart, recovery of the original invoice and the separate crash-cut rehearsal in a disposable guest, set `CITADEL_VM_CREATE_WITH_POLICY=1` on the existing VM command.
+
+## Inspecting an operation after caller loss
+
+`GET /api/v2/kms/key-creation-operations/OPERATION_ID` reports the durable state of the caller's original `Idempotency-Key`. Use the same credential identity that created the reservation. Each read refreshes the current manage permission and checks the original active parent, domain and configured inherited policy.
+
+The response contains `operation_id`, `operation_type` set to `native-key-creation`, `status`, `cancellation_supported` set to `false`, and `result`. A `reserved` operation has `result` set to `null`. Its reservation may already have saved native material while confirmation or publication remains pending. A `completed` operation has `result` set to `{"key_id":"..."}` and records that creation publication finished. Activation is still a separate operation, and subsequent key lifecycle changes retain their normal effects. A poll observes the durable marker at one point during the request. Repeating the original POST resumes pending work. The marker describes the retained creation publication, and the original POST drives execution. A later failed retry can leave a previously completed marker intact.
+
+The read preserves reservation identity and material. Deletion and cancellation are unsupported because committed material and retained recovery packages can depend on that identity. A DELETE receives HTTP 405. The operation remains in the bounded creation ledger under its original retention rules.
+
+An unknown ID or an ID belonging to a different principal returns 404. Read-only credentials receive 403. Revocation of the creator receives 401, and withdrawal of the parent/domain or an applicable inherited denial refuses the status request. PostgreSQL uses its separately documented transactional operation endpoint; this native creation status requires the same file profile as creation.
+
+The functional campaign checks status after a real creation is interrupted by a hard process cut, after restart and after recovery of the native package on a fresh VM. A blocked audit append also blocks the service-wide audit-health gate, including status reads. Repairing that audit condition allows status inspection after restart. The original timeout and the later recovery result are retained. It confirms a reserved operation becomes completed using the same key material, proves an abandoned completed response can be inspected, and verifies permission withdrawal and unsupported cancellation preserve the ledger.
