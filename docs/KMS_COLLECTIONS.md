@@ -44,3 +44,23 @@ python3 scripts/security/resource_collections.py target/debug/citadel-api
 ```
 
 The scenario verifies a complete hierarchy, bounded pages, wrong-tenant and wrong-scope denials, competing patches, restart identity and labels, credential revocation, and refusal to overwrite an invalid catalog. It uses disposable directories and random credentials. The supplemental [OpenAPI contract](../scripts/security/kms_collections_openapi.yaml) describes these routes independently of the legacy API contract.
+
+## Tenant-scoped usage report
+
+A reader can export the current native key metadata for one ring using the
+[ring usage report](../examples/ring_usage_report.py). Point `CITADEL_API_URL`
+at the trusted HTTPS service and set `CITADEL_API_KEY` to the scoped reader's
+credential. Specify the tenant, project, location and ring followed by the
+age threshold used by your monitoring system.
+
+```sh
+python3 examples/ring_usage_report.py TENANT accounts us-central1 invoices --max-age-days 90
+```
+
+The JSON includes the primary version's age, reported key usage counter,
+algorithm, purpose, inactive or disabled state and any age threshold alert.
+An age alert reflects the operator's specified threshold. It does not schedule
+rotation. The command pages through known ring bindings and makes one authorized
+version lookup per key. An inaccessible page or changed primary aborts the report.
+Unbound keys and offline archives require separate inventory. Observations
+span multiple requests and do not form a transactional snapshot.
