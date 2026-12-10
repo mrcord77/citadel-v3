@@ -4402,11 +4402,14 @@ pub async fn build_app() -> Router {
             }
         });
     }
-    let cleanup_state = state.clone();
+    let cleanup_owner = Arc::downgrade(&state);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             interval.tick().await;
+            let Some(cleanup_state) = cleanup_owner.upgrade() else {
+                break;
+            };
             cleanup_rate_limiter(&cleanup_state.rate_limiter).await;
             // P161: enforce key expiry automatically — not just when operator calls POST /api/expire.
             // Security that depends on manual operator invocation fails when operators are busy.
@@ -5118,6 +5121,15 @@ mod integration {
         std::env::set_var("CITADEL_RATE_LIMIT_RPS", rps);
 
         build_app().await
+    }
+
+    #[tokio::test]
+    async fn dropping_router_releases_its_catalog_without_stopping_runtime() {
+        let first = test_app().await;
+        drop(first);
+        let reopened = build_app().await;
+        let response = reopened.oneshot(req_get("/health")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     /// Read response body as serde_json::Value.
