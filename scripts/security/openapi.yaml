@@ -675,7 +675,7 @@ paths:
         '403': {description: Required scope or domain denied}
         '404': {description: Key unavailable}
         '413': {description: Request body or input limit exceeded}
-        '503': {description: Custody, audit, retained authority or storage unavailable}
+        '503': {description: "Custody, audit, retained authority or storage unavailable"}
         '504': {$ref: '#/components/responses/RequestDeadline504'}
   /api/v2/kms/keys/{id}/raw-decrypt:
     parameters:
@@ -834,9 +834,9 @@ paths:
                   key_version: {type: integer, minimum: 1}
                   signature_hex: {type: string, pattern: '^[0-9a-f]{128}$'}
                   signed_at: {type: string, format: date-time}
-        '400': {description: Invalid hex, wrong purpose or unavailable signing operation}
+        '400': {description: "Invalid hex, wrong purpose or unavailable signing operation"}
         '401': {$ref: '#/components/responses/AuthError401'}
-        '403': {description: Scope, domain or state authorization denied}
+        '403': {description: "Scope, domain or state authorization denied"}
         '413': {description: Request body or decoded message exceeds bound}
         '415': {$ref: '#/components/responses/UnsupportedMedia415'}
         '422': {description: Malformed JSON or unknown fields}
