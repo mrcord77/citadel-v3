@@ -143,45 +143,79 @@ def exercise(api, cli, root, native_package=False):
         check("Same handle survives restart", call("POST", path, {}, worker)["key_id"] == kid)
         check("Restart recovers exact invoice", call("POST", path + "/decrypt", {"blob": blob, "aad_hex": aad.hex()}, worker) == {"plaintext_hex": plaintext.hex()})
 
-    # Observe real file publication, stop the process before the catalog ready commit,
-    # then kill it. Every missed interruption window remains recorded.
+    # Gate the disposable audit append after native key publication. The regular
+    # audit bytes are preserved. A writer opening a FIFO with no reader blocks,
+    # giving optimized software the same explicit fault boundary as debug builds.
     interrupted = False
     for attempt in range(1, 6):
         crash_path = path.rsplit("/", 1)[0] + f"/crash-{attempt}"
+        audit_path = data / "citadel-audit.jsonl"
+        saved_audit = root / f"audit-before-cut-{attempt}.jsonl"
         with server_process(api, data, env) as (port, process):
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                future = pool.submit(call, "POST", crash_path, {}, worker)
-                deadline = time.monotonic() + 10
-                entry = None
-                while time.monotonic() < deadline:
-                    catalog = json.loads((data / "resource-collections.json").read_bytes())
-                    entry = catalog.get("handles", {}).get(crash_path.removeprefix("/api/v2/kms/"))
+            audit_before = audit_path.read_bytes()
+            audit_hash = hashlib.sha256(audit_before).hexdigest()
+            audit_path.rename(saved_audit)
+            os.mkfifo(audit_path, 0o600)
+            event = dict(attempt=attempt, gate="audit-fifo-open", pending_observed=False,
+                         response_received=False, audit_before_sha256=audit_hash)
+            entry, before = None, None
+            try:
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    future = pool.submit(call, "POST", crash_path, {}, worker)
+                    deadline = time.monotonic() + 10
+                    blocked = []
+                    while time.monotonic() < deadline and process.poll() is None:
+                        catalog = json.loads((data / "resource-collections.json").read_bytes())
+                        entry = catalog.get("handles", {}).get(crash_path.removeprefix("/api/v2/kms/"))
+                        if entry and (data / "keys" / (entry["key_id"] + ".json")).exists():
+                            blocked = []
+                            for task in (Path("/proc") / str(process.pid) / "task").iterdir():
+                                try:
+                                    waiting = (task / "wchan").read_text().strip()
+                                except FileNotFoundError:
+                                    continue
+                                if waiting == "wait_for_partner":
+                                    blocked.append(dict(thread=task.name, wait=waiting))
+                            if blocked:
+                                break
+                        time.sleep(.001)
                     if entry and (data / "keys" / (entry["key_id"] + ".json")).exists():
-                        os.kill(process.pid, signal.SIGSTOP)
-                        break
-                    time.sleep(.0005)
-                else:
-                    raise AssertionError("native key creation was not observed")
-                catalog = json.loads((data / "resource-collections.json").read_bytes())
-                entry = catalog["handles"][crash_path.removeprefix("/api/v2/kms/")]
-                before = json.loads((data / "keys" / (entry["key_id"] + ".json")).read_bytes())["versions"]
-                pending = not entry["ready"]
-                os.kill(process.pid, signal.SIGKILL)
-                process.wait(timeout=5)
-                try:
-                    future.result()
-                    response_received = True
-                except (OSError, AssertionError):
-                    response_received = False
-                interruptions.append(dict(attempt=attempt, pending_observed=pending, response_received=response_received))
+                        metadata = json.loads((data / "keys" / (entry["key_id"] + ".json")).read_bytes())
+                        before = metadata["versions"]
+                        event.update(key_id=entry["key_id"], key_state=metadata["state"],
+                                     key_material_sha256=hashlib.sha256(json.dumps(before, sort_keys=True).encode()).hexdigest())
+                    event.update(pending_observed=bool(entry and not entry["ready"]),
+                                 blocked_threads=blocked, response_received_before_kill=future.done())
+                    cut_ready = bool(before and entry and not entry["ready"] and blocked
+                                     and event.get("key_state") == "Pending" and not future.done())
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=5)
+                    try:
+                        future.result()
+                        event["response_received"] = True
+                    except (OSError, AssertionError):
+                        pass
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+                if audit_path.is_fifo():
+                    audit_path.unlink()
+                saved_audit.rename(audit_path)
+                event["audit_restored_sha256"] = hashlib.sha256(audit_path.read_bytes()).hexdigest()
+                interruptions.append(event)
+                print("PROVISIONING_INTERRUPTION " + json.dumps(event, sort_keys=True), flush=True)
+            check("The fault gate preserves the exact prior audit bytes", event["audit_restored_sha256"] == audit_hash)
+            if not cut_ready:
+                continue
         with server(api, data, env) as port:
             resumed = call("POST", crash_path, {}, worker)
             after = json.loads((data / "keys" / (entry["key_id"] + ".json")).read_bytes())["versions"]
             check("Interrupted request resumes its reserved identity", resumed["key_id"] == entry["key_id"])
             check("Interrupted request preserves original native key material", before == after)
-        if pending:
-            interrupted = True
-            break
+        interrupted = True
+        break
     check("Process loss occurred after native creation and before ready publication", interrupted)
     with server(api, data, env) as port:
         catalog = json.loads((data / "resource-collections.json").read_bytes())
