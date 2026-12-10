@@ -171,6 +171,15 @@ fn exact_parent_versions_include_history_and_preserve_every_store_file() {
     assert!(pairs(&leaf).is_empty());
     assert_eq!(leaf["retirement_decision"], "not_assessed");
     assert_eq!(files(root), before, "read-only query modified the store");
+    let path = root.join("keys").join(format!("{first}.json"));
+    let mut disabled: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    disabled["versions"][0]["disabled"] = Value::Bool(true);
+    fs::write(path, serde_json::to_vec(&disabled).unwrap()).unwrap();
+    let before_disabled_query = files(root);
+    let report = success(query(root, &parent, "1"));
+    assert_eq!(pairs(&report), vec![(first, 1)]);
+    assert_eq!(report["dependents"][0]["disabled"], true);
+    assert_eq!(files(root), before_disabled_query);
 }
 
 #[test]
