@@ -235,13 +235,28 @@ pub fn restore_inventory(
         return Err("backup requires its independently retained revocation authority".into());
     }
     let total = payload.keys.len();
-    let keys: Vec<_> = payload
-        .keys
-        .into_iter()
-        .filter(|key| !history.as_ref().is_some_and(|h| h.blocks(key)))
-        .collect();
+    let keys = recover_standalone_keys(payload.keys, history.as_ref());
     let excluded = total - keys.len();
     Ok((keys, excluded))
+}
+
+// Whole-key revocation and retirement still exclude stale keys. A retained denial
+// for one version strips that version before filtering, preserving healthy siblings.
+pub(crate) fn recover_standalone_keys(
+    keys: Vec<KeyMetadata>,
+    history: Option<&crate::revocations::History>,
+) -> Vec<KeyMetadata> {
+    keys.into_iter()
+        .filter_map(|mut key| {
+            if let Some(history) = history {
+                history.apply_destroyed_versions(&mut key);
+                if history.blocks(&key) {
+                    return None;
+                }
+            }
+            Some(key)
+        })
+        .collect()
 }
 
 /// Create a backup using an explicit custody provider without exposing key

@@ -22,3 +22,5 @@ Destruction removes the selected native material from the current metadata and d
 Run `cargo test -p citadel-keystore --lib version_destruction` for native stage, deadline, duplicate, dependency, restart and stale-metadata checks. Run `python3 scripts/security/version_destruction_recovery.py <api> <cli> --output receipt.json` for the disposable HTTP rehearsal. The HTTP due phase explicitly rebases timestamps in a stopped fixture to simulate elapsed time. Native tests inject a clock. These tests do not claim a 24-hour wall-clock endurance run.
 
 Native RSA3072/OAEP-SHA256 leaves use the same scheduled destruction and retained version denial controls. [RSA profile](RSA_OAEP.md)
+
+Authority-bound standalone backups apply permanent version denials before selecting recoverable keys, preserving healthy sibling versions. Whole-key revocation and retirement exclusions remain in force. [System-time rehearsal and real-duration continuation](DESTRUCTION_CLOCK_REHEARSAL.md)
