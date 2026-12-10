@@ -1,5 +1,6 @@
 """Functional HMAC purpose rehearsal using disposable native HTTP keys."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -16,6 +17,7 @@ def exercise(api, root):
     master, admin = secrets.token_bytes(32), secrets.token_hex(24)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
     env.update(CITADEL_ENV="production", CITADEL_REPLAY_STORE="file", CITADEL_MASTER_KEY=master.hex(),
+               CITADEL_ENABLE_VERSION_DESTRUCTION="1",
                CITADEL_RATE_LIMIT_RPS="1000", CITADEL_RATE_LIMIT_BURST="10000",
                CITADEL_API_KEY_HASH=hmac.new(master, admin.encode(), hashlib.sha256).hexdigest())
     checks = []
@@ -98,6 +100,9 @@ def exercise(api, root):
         call("POST", base + "/rotate", data={"expected_revision": 0})
         two = sign(message)
         assert two["key_version"] == 2 and two["mac_hex"] != one["mac_hex"]
+        call("POST", base + "/versions/1/destruction", data={"action": "schedule", "operation_id": "mac-unsupported",
+             "expected_revision": 1, "destroy_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat(),
+             "retention_clearance_id": "mac-retention"}, status=409)
         verify(message, one)
         verify(message, two)
         verify(message, dict(one, key_version=2), False)

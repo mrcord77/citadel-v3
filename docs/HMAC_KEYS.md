@@ -18,6 +18,8 @@ Each completed computation, including an invalid verification, increments the pe
 
 The profile uses RustCrypto HMAC-SHA256 and the existing software secret wrapping. A FIPS envelope build does not establish a validated HMAC implementation or operating environment. No MAC secret-export or raw-import API is provided by this increment. New stores containing `Mac` keys require an executable that understands this additive key type.
 
+Delayed per-version destruction currently supports the separately qualified native encryption and ML-DSA purposes. Scheduling that operation for a MAC key is rejected. MAC-specific destruction scheduling requires its own retained-backup and stale-recovery qualification before activation.
+
 ## Functional evidence
 
 Five native tests cover the wrapped known-answer path, immutable purpose and hierarchy, bound authorization inputs, rotation, disabled versions, parent revocation and persisted usage policy. Two known-answer values come from RFC 4231 cases 1 and 2. The short published keys are zero-extended to this profile's fixed 32-byte size, preserving the padded HMAC block and the published tag. The unmodified expected tags are also checked with Python's independent HMAC implementation. [RFC 4231](https://www.rfc-editor.org/rfc/rfc4231.html)
