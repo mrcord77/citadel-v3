@@ -17,7 +17,7 @@ Set `CITADEL_RESOURCE_POLICY_PATH` to the absolute path of the retained JSON fil
 }
 ```
 
-Substitute the actual tenant and credential identifiers. A rule matches the resource itself and descendants at a path-component boundary. The principal may be a credential ID or `*`. Optional RFC 3339 timestamps `not_before` and `expires_at` bound the rule's active interval. The start is inclusive and the end is exclusive. A matching active deny takes precedence in every rule order. A child allow leaves all existing scope and tenant restrictions in force.
+Substitute the actual tenant and credential identifiers. A rule matches the resource itself and descendants at a path-component boundary. The principal may be a credential ID or `*`. Optional timestamp fields `not_before` and `expires_at` bound the rule's active interval. The start is inclusive and the end is exclusive. A matching active deny takes precedence in every rule order. A child allow leaves all existing scope and tenant restrictions in force.
 
 The running process detects a decrease in revision or different bytes under the same revision. On restart it reads the operator's current file. Preserve and independently protect that file along with the credential and revocation authorities. Restoring the keystore alone cannot restore these authorities. The audit records include the policy revision, content digest and principal used for a decision.
 
