@@ -4,6 +4,102 @@ mod granular_scopes {
     use super::*;
 
     #[tokio::test]
+    async fn conditional_rotation_http_contract_and_isolation() {
+        let app = test_app().await;
+        let (_, domain, _, dek, other_domain, _, _) = build_two_domain_hierarchy(&app).await;
+        let path = format!("/api/v2/kms/keys/{dek}/rotate");
+        assert_eq!(required_scope(&path, "POST"), Some(Scope::Manage));
+        for scope in ["read", "encrypt", "data-encrypt", "data-decrypt", "sign"] {
+            let token = credential(&app, &domain, scope).await;
+            assert_eq!(call(&app, &token, &path, serde_json::json!({"expected_revision":0})).await.status(), StatusCode::FORBIDDEN);
+        }
+        let other = credential(&app, &other_domain, "manage").await;
+        assert_eq!(call(&app, &other, &path, serde_json::json!({"expected_revision":0})).await.status(), StatusCode::NOT_FOUND);
+        let manager = credential(&app, &domain, "manage").await;
+        for body in [serde_json::json!({}), serde_json::json!({"expected_revision":-1}),
+            serde_json::json!({"expected_revision":0,"extra":true})] {
+            assert_eq!(call(&app, &manager, &path, body).await.status(), StatusCode::BAD_REQUEST);
+        }
+        let rotated = call(&app, &manager, &path, serde_json::json!({"expected_revision":0})).await;
+        assert_eq!(rotated.status(), StatusCode::OK);
+        assert_eq!(json(rotated).await, serde_json::json!({"key_id":dek,"version":2,"primary_revision":1}));
+        assert_eq!(call(&app, &manager, &path, serde_json::json!({"expected_revision":0})).await.status(), StatusCode::CONFLICT);
+        let versions = app.clone().oneshot(req_get(&format!("/api/v2/kms/keys/{dek}/versions"))).await.unwrap();
+        assert_eq!(json(versions).await["versions"].as_array().unwrap().len(), 2);
+        let revoked = app.clone().oneshot(req_post(&format!("/api/keys/{dek}/revoke"), serde_json::json!({"reason":"fixture"}))).await.unwrap();
+        assert_eq!(revoked.status(), StatusCode::OK);
+        assert_eq!(call(&app, &manager, &path, serde_json::json!({"expected_revision":1})).await.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn version_state_assertions_deny_and_recover() {
+        let app = test_app().await;
+        let (_, _, kek, _, _, _, _) = build_two_domain_hierarchy(&app).await;
+        let created = app.clone().oneshot(req_post("/api/keys", serde_json::json!({
+            "name":"version-signing", "key_type":"signing", "parent_id":kek
+        }))).await.unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let id = json(created).await["key_id"].as_str().unwrap().to_owned();
+        assert_eq!(app.clone().oneshot(req_post(&format!("/api/keys/{id}/activate"), serde_json::json!({}))).await.unwrap().status(), StatusCode::OK);
+        let issue = serde_json::json!({"signing_key_id":id,"public_claims":{"sub":"canary"},"ttl_secs":3600});
+        let issued = app.clone().oneshot(req_post("/api/assertions/issue", issue.clone())).await.unwrap();
+        assert_eq!(issued.status(), StatusCode::OK);
+        let verify = serde_json::json!({"signing_key_id":id,"assertion":json(issued).await});
+        assert_eq!(app.clone().oneshot(req_post("/api/assertions/verify", verify.clone())).await.unwrap().status(), StatusCode::OK);
+        let path = format!("/api/v2/kms/keys/{id}/versions/1/state");
+        assert_eq!(app.clone().oneshot(req_post(&path, serde_json::json!({"disabled":true,"expected_revision":0}))).await.unwrap().status(), StatusCode::OK);
+        assert!(!app.clone().oneshot(req_post("/api/assertions/issue", issue.clone())).await.unwrap().status().is_success());
+        assert_eq!(app.clone().oneshot(req_post("/api/assertions/verify", verify.clone())).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(app.clone().oneshot(req_post(&path, serde_json::json!({"disabled":false,"expected_revision":1}))).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(app.clone().oneshot(req_post("/api/assertions/verify", verify)).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(app.clone().oneshot(req_post("/api/assertions/issue", issue)).await.unwrap().status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn version_state_http_roles_recovery_and_revocation() {
+        let app = test_app().await;
+        let (_, domain, _, dek, other_domain, _, _) = build_two_domain_hierarchy(&app).await;
+        let path = format!("/api/v2/kms/keys/{dek}/versions/1/state");
+        let primary = format!("/api/v2/kms/keys/{dek}/primary");
+        let encrypt = format!("/api/keys/{dek}/encrypt");
+        let payload = serde_json::json!({"plaintext":"version exact canary","aad":"state","context":"state"});
+        let encrypted = app.clone().oneshot(req_post(&encrypt, payload.clone())).await.unwrap();
+        assert_eq!(encrypted.status(), StatusCode::OK);
+        let blob = json(encrypted).await;
+        let decrypt = serde_json::json!({"blob":blob,"aad":"state","context":"state"});
+        for scope in ["read", "encrypt", "data-encrypt", "data-decrypt", "sign"] {
+            let token = credential(&app, &domain, scope).await;
+            assert_eq!(call(&app, &token, &path, serde_json::json!({"disabled":true,"expected_revision":0})).await.status(), StatusCode::FORBIDDEN);
+        }
+        let other = credential(&app, &other_domain, "manage").await;
+        assert_eq!(call(&app, &other, &path, serde_json::json!({"disabled":true,"expected_revision":0})).await.status(), StatusCode::NOT_FOUND);
+        let manager = credential(&app, &domain, "manage").await;
+        for body in [serde_json::json!({"disabled":true}), serde_json::json!({"disabled":true,"expected_revision":0,"extra":true}), serde_json::json!({"disabled":"true","expected_revision":0})] {
+            assert_eq!(call(&app, &manager, &path, body).await.status(), StatusCode::BAD_REQUEST);
+        }
+        let response = call(&app, &manager, &path, serde_json::json!({"disabled":true,"expected_revision":0})).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json(response).await, serde_json::json!({"key_id":dek,"version":1,"disabled":true,"primary_revision":1}));
+        let version = app.clone().oneshot(req_get(&format!("/api/v2/kms/keys/{dek}/versions/1"))).await.unwrap();
+        assert_eq!(json(version).await["disabled"], true);
+        let versions = app.clone().oneshot(req_get(&format!("/api/v2/kms/keys/{dek}/versions"))).await.unwrap();
+        assert_eq!(json(versions).await["versions"][0]["disabled"], true);
+        assert!(!app.clone().oneshot(req_post(&encrypt, payload.clone())).await.unwrap().status().is_success());
+        assert!(!app.clone().oneshot(req_post("/api/decrypt", decrypt.clone())).await.unwrap().status().is_success());
+        assert_eq!(call(&app, &manager, &primary, serde_json::json!({"version":1,"expected_revision":1})).await.status(), StatusCode::CONFLICT);
+        assert_eq!(call(&app, &manager, &path, serde_json::json!({"disabled":false,"expected_revision":0})).await.status(), StatusCode::CONFLICT);
+        assert_eq!(call(&app, &manager, &path, serde_json::json!({"disabled":false,"expected_revision":1})).await.status(), StatusCode::OK);
+        let recovered = app.clone().oneshot(req_post("/api/decrypt", decrypt)).await.unwrap();
+        assert_eq!(recovered.status(), StatusCode::OK);
+        assert_eq!(json(recovered).await["plaintext"], "version exact canary");
+        assert_eq!(app.clone().oneshot(req_post(&encrypt, payload)).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(call(&app, &manager, &path, serde_json::json!({"disabled":true,"expected_revision":2})).await.status(), StatusCode::OK);
+        let revoked = app.clone().oneshot(req_post(&format!("/api/keys/{dek}/revoke"), serde_json::json!({"reason":"fixture"}))).await.unwrap();
+        assert_eq!(revoked.status(), StatusCode::OK);
+        assert_eq!(call(&app, &manager, &path, serde_json::json!({"disabled":false,"expected_revision":3})).await.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
     async fn primary_http_revision_roles_and_domain_isolation() {
         let app = test_app().await;
         let (_, domain, _, dek, other_domain, _, _) = build_two_domain_hierarchy(&app).await;

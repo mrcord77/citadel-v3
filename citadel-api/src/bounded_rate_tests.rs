@@ -1,4 +1,75 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+mod credential_capacity {
+    use super::*;
+
+    struct PendingBody(Option<Arc<Semaphore>>);
+    impl axum::body::HttpBody for PendingBody {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+        fn poll_frame(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>)
+            -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+            if let Some(entered) = self.0.take() { entered.add_permits(1); }
+            std::task::Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn credential_saturation_isolated_after_auth_and_cancel_recovers_capacity() {
+        let app = test_app().await;
+        let created = app.clone().oneshot(req_post("/api/auth/keys", serde_json::json!({
+            "name":"capacity fixture", "scopes":["admin"], "allowed_domains":null
+        }))).await.unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created = json(created).await;
+        let other = created["api_key"].as_str().unwrap();
+        let entered = Arc::new(Semaphore::new(0));
+        let mut pending = Vec::new();
+        for _ in 0..MAX_ACTIVE_PER_CREDENTIAL {
+            let mut request = req_get("/api/status");
+            *request.body_mut() = Body::new(PendingBody(Some(entered.clone())));
+            pending.push(tokio::spawn(app.clone().oneshot(request)));
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.acquire_many(MAX_ACTIVE_PER_CREDENTIAL as u32))
+            .await.unwrap().unwrap().forget();
+        let denied = app.clone().oneshot(req_post("/api/keys", serde_json::json!({"name":"must not exist", "key_type":"Root"}))).await.unwrap();
+        assert_eq!(denied.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(denied.headers()[header::RETRY_AFTER], "1");
+        let denied = json(denied).await;
+        assert_eq!(denied["error"], "active request capacity exhausted for this API key");
+        assert!(denied["request_id"].as_str().is_some_and(|s| !s.is_empty()));
+        let other_request = Request::builder().uri("/api/status").header("authorization", auth(other)).body(Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(other_request).await.unwrap().status(), StatusCode::OK);
+        let unauthenticated = Request::builder().uri("/api/status").body(Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(unauthenticated).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(app.clone().oneshot(req_get("/health")).await.unwrap().status(), StatusCode::OK);
+        for task in pending { task.abort(); assert!(task.await.unwrap_err().is_cancelled()); }
+        assert_eq!(app.clone().oneshot(req_get("/api/status")).await.unwrap().status(), StatusCode::OK);
+        // Endpoint errors must also release the credential permit.
+        for _ in 0..MAX_ACTIVE_PER_CREDENTIAL + 1 {
+            assert_eq!(app.clone().oneshot(req_post("/api/keys", serde_json::json!({}))).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let inventory = json(app.oneshot(req_get("/api/keys")).await.unwrap()).await;
+        assert!(!inventory.to_string().contains("must not exist"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn credential_permit_released_by_outer_deadline() {
+        let limiter = Arc::new(CredentialAdmission::new(1, 1));
+        let inner = limiter.clone();
+        let app = Router::new().route("/pending", get(|| async { std::future::pending::<StatusCode>().await }))
+            .layer(middleware::from_fn(move |req: Request<Body>, next: Next| {
+                let limiter = inner.clone();
+                async move {
+                    let _permit = limiter.try_acquire("fixture").unwrap();
+                    next.run(req).await
+                }
+            }))
+            .layer(middleware::from_fn_with_state(Arc::new(Semaphore::new(1)), admission_middleware));
+        assert_eq!(app.oneshot(Request::builder().uri("/pending").body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::GATEWAY_TIMEOUT);
+        assert!(limiter.try_acquire("fixture").is_some());
+    }
+}
+
 mod inflight_admission {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -171,6 +242,58 @@ mod inflight_admission {
 
 mod bounded_rate {
     use super::*;
+
+    #[tokio::test]
+    async fn refill_clock_is_sampled_after_each_bucket_lock() {
+        use std::{future::{poll_fn, Future}, task::Poll};
+        // Poll once while the relevant lock is held: the request must wait.
+        async fn pending_once(f: std::pin::Pin<&mut impl Future<Output = bool>>) {
+            let mut f = f;
+            poll_fn(|cx| {
+                assert!(f.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            }).await;
+        }
+        let limiter = RateLimiter::new(0.0, 2);
+        assert!(limiter.check_ingress(ip(1)).await);
+        assert!(limiter.check_credential("fixture").await);
+
+        let mut buckets = limiter.ip_buckets.lock().await;
+        let mut request = Box::pin(limiter.check_ingress(ip(1)));
+        pending_once(request.as_mut()).await;
+        let marker = Instant::now();
+        buckets.get_mut(&ip(1)).unwrap().last_refill = marker;
+        drop(buckets);
+        assert!(request.await);
+        let buckets = limiter.ip_buckets.lock().await;
+        assert!(buckets[&ip(1)].last_refill >= marker);
+        assert_eq!(buckets[&ip(1)].tokens, 0.0);
+        drop(buckets);
+
+        let mut bucket = limiter.global_bucket.lock().await;
+        let mut request = Box::pin(limiter.check_ingress(ip(2)));
+        pending_once(request.as_mut()).await;
+        let marker = Instant::now();
+        bucket.last_refill = marker;
+        let remaining = bucket.tokens;
+        drop(bucket);
+        assert!(request.await);
+        let bucket = limiter.global_bucket.lock().await;
+        assert!(bucket.last_refill >= marker);
+        assert_eq!(bucket.tokens, remaining - 1.0);
+        drop(bucket);
+
+        let mut buckets = limiter.key_buckets.lock().await;
+        let mut request = Box::pin(limiter.check_credential("fixture"));
+        pending_once(request.as_mut()).await;
+        let marker = Instant::now();
+        buckets.get_mut("fixture").unwrap().last_refill = marker;
+        drop(buckets);
+        assert!(request.await);
+        let buckets = limiter.key_buckets.lock().await;
+        assert!(buckets["fixture"].last_refill >= marker);
+        assert_eq!(buckets["fixture"].tokens, 8.0);
+    }
 
     #[test]
     fn rate_configuration_rejects_invalid_values_without_echoing_input() {

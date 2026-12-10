@@ -1,0 +1,116 @@
+# Stage 1 default review scope
+
+This is a source review map, not an independent security assessment or a completed
+Stage 1 disposition. It describes the local API default-feature profile at base
+`1525d152451f88cd5dd772e97a2adff6afabc207` plus the preserved G06/G07 changes and
+the request-limit extraction and credential-admission continuation. Evidence:
+`../runs/request-limits-receipt.json` and `../runs/credential-admission-receipt.json`
+(relative to the repository root). No Stage 2 component is introduced.
+
+## Extracted HTTP boundary (G49/G50, A9/A2)
+
+`citadel-api/src/request_limits.rs` owns ingress rate middleware, active-handler
+admission, cooperative deadline enforcement and body collection. Its only parent
+dependencies are `Shared`, `ApiError` and `new_request_id`. Exported functions and
+constants are visible only to the parent module. It does not own router assembly,
+authentication, credential rate charging, token-bucket storage or maintenance.
+Token-bucket storage and maintenance now live in `rate_limiter.rs`.
+
+`main.rs::build_app` still composes the router. Incoming requests pass admission
+and its deadline, audit health, CORS, ingress rate accounting, authentication,
+credential active-request admission, body collection, then the endpoint. Axum layers execute in reverse registration
+order. Responses unwind through those layers. Each guard preserves its exact
+`/health` exemption. The existing constants remain 128 handlers, 30 seconds and
+2 MiB. Error text, status codes, request IDs and Retry-After behavior are unchanged.
+
+Admission holds an owned semaphore permit across the downstream future. Completion,
+error, cancellation and timeout release it. A deadline cannot interrupt blocking
+work or undo a committed mutation. Body limits count collected bytes, not total
+process memory. The rate middleware charges IP/global budgets; authenticated
+credential charging remains in `auth_middleware`. Earlier charges are not refunded.
+
+The extraction moves the production block verbatim except for `pub(super)`
+visibility. The receipt checks that equivalence, unchanged router assembly and
+unchanged extraction-stage test fixtures. Existing `bounded_rate_tests.rs` exercises actual Router
+services for cancellation, exact budgets, health, deadline and body boundaries.
+The full API suite also exercises the retained G06/G07 endpoints. These in-process
+functional scenarios are not a fresh Linux network or optional-provider run.
+
+The subsequent G49 change samples refill time after acquiring each IP, global or
+credential bucket lock. This keeps timestamps in mutation order when requests
+queue on a lock. The additional regression test polls requests into pending lock
+acquisition, updates the held bucket's timestamp, then checks that completion does
+not regress it and charges exactly one token at zero refill. This is functional
+ordering evidence, not latency, throughput or side-channel qualification.
+
+## Default source review map
+
+| Component | Classification and review responsibility |
+|---|---|
+| `citadel-api/src/main.rs` | Default production: bootstrap/configuration, credential persistence, scopes, domain authorization, handler dispatch and router composition. Still oversized; credential authority and crypto dispatch need separate cohesive extraction proposals. |
+| `citadel-api/src/request_limits.rs` | Default production: HTTP resource limits described above. |
+| `citadel-api/src/credential_admission.rs` | Default production: bounded per-credential active counts and cancellation-safe RAII permits. Authentication owns identity and guard lifetime; see `REQUEST_LIMITS.md`. |
+| `citadel-api/src/rate_limiter.rs` | Default production: rate configuration, IP/global/credential token buckets, capacity limits and budget-preserving idle cleanup. The 160-line production block moved unchanged except parent-private visibility. No credential authentication, router assembly or storage access. |
+| `citadel-api/src/collections.rs`, `key_versions.rs` | Default production: resource hierarchy/bindings, pagination, primary/version state and revision-bound rotation. Review authorization together with store boundaries. |
+| `citadel-api/src/device_root.rs`, `device_enrollment.rs` | Compiled by default, runtime-selected custody/enrollment. Configuration validation remains in default review even when the device profile is inactive. |
+| `citadel-api/src/hash_apikey.rs` | Separate default package binary; credential preparation utility, not an HTTP route. |
+| `citadel-keystore/src/keystore.rs`, `types.rs` | Default production: key material lifecycle, version history, mutation locking, unwrap and crypto dispatch. Large orchestration surface remains. |
+| Keystore storage, replay, revocations, audit and audit witness modules | Default production: durability and deny authority boundaries. Audit is not transactional; ordinary restore does not establish rollback resistance. |
+| Keystore policy, threat, graph, hierarchy, inventory, doctor, migration, rekey and backup modules | Default compiled library surface. Review reachable API/CLI paths and public library methods separately; compiled does not mean every method is called by the API. |
+| Keystore root/device providers | Default compiled configuration and provider contracts; Linux implementations and runtime choices extend scope. Software/file custody is exportable. Physical evidence is separate. |
+| `citadel-envelope` | Default dependency: provider dispatch, hybrid envelope/record formats, KDF, AEAD and stream-v3. Optional providers below do not remove default crypto from review. |
+| `citadel-core`, `citadel-signer` | Default dependencies: policy/threat primitives and ML-DSA/assertion surface. ML-DSA is included by default; it is not excluded merely because PQ assurance is incomplete. |
+| `citadel-cli`, `citadel-ffi` | Separate workspace products, outside the API normal dependency tree. Required for CLI/SDK/release claims; not covered by this API-only execution receipt. |
+| Tests, examples, gauntlet, fuzz and scripts | Supporting verification/integration artifacts; not automatically shipped API code. Their presence alone is not evidence that a test executed or a feature is supported. |
+
+## Optional and platform classifications
+
+| Switch or surface | Actual boundary and remaining qualification |
+|---|---|
+| API `kem-records` | Optional Linux API module plus envelope `record-aead`; includes X-Wing/client dependencies. Runtime binding configuration also gates routes. Not exercised here. |
+| API `hqc-records` | Enables `kem-records` and envelope `experimental-hqc-records`; record inspector is Linux and non-FIPS gated. Experimental qualification remains separate. |
+| API/envelope `mlkem-native` | Optional native provider; native crate is excluded from workspace membership but reachable as an optional dependency. Separate provider/build qualification required. |
+| API/envelope `fips` | Optional AWS-LC FIPS forwarding/backend graph; incompatible native-provider combination is compile-gated. A feature name is not regulatory qualification of the whole product. |
+| `redis-backend` | Optional keystore Redis implementation forwarded by API/CLI. Redis configuration and distributed evidence are separate from default file/single-writer tests. |
+| Linux custody approval and rekey fencing | OS-gated, not Cargo opt-in. Included in a Linux default review even though the native Windows run does not compile those implementations. |
+| Device-root, external helpers, retained authority, file root | Runtime configuration boundaries. Default compilation includes relevant configuration/error handling; actual helper/hardware/service behavior requires its own receipt. |
+| Envelope `legacy-stream-v2`, `legacy-envelope-v1` | Explicit compatibility features, absent from this default execution. Preserve independent historical-format evidence. |
+| Envelope `kat`, `bench`, `ringer`, `aws-lc-comparison`, `timing-diagnostics` | Optional verification/comparison surfaces. Not enabled here; historical timing item stays open and no timing investigation runs in this session. |
+| Envelope `std`, `record-aead`, `experimental-hqc-records` | Explicit manifest features; review consumers and feature unification for each release profile. `record-aead` can be enabled by the API optional graph. |
+
+The accompanying machine-readable inventory (refreshed in
+`../runs/credential-admission-inventory.json`) records workspace manifests and all
+their feature definitions, source file hashes and the default API normal dependency
+tree. A source-file inventory intentionally includes tests and gated files; it is
+not a claim that every listed file is compiled. Review all profiles against their
+own Cargo feature graph and platform before making a release claim.
+
+## Domain authorization extraction and lifecycle diagnostics
+
+`citadel-api/src/domain_authorization.rs` owns `Operation`, the domain resolution
+and authorization helper, and the global-admin gate. It imports only parent-private
+context/types and response utilities. Production bodies moved unchanged apart
+from parent-private visibility. Authentication, credential control-plane rules,
+coarse scopes, list filtering, endpoint-specific checks and router assembly remain
+with callers. This helper alone does not establish complete resource IAM or G41
+conditional policy/inheritance. Existing API regressions cover actual router role,
+domain, credential and lifecycle behavior after the extraction.
+
+G48 diagnostics now report FAIL when an active key references an unavailable
+lifecycle policy, retaining counts for known expired and rotation-due keys.
+Registering the referenced policy restores evaluation. Unassigned keys remain
+allowed and are explicitly outside the PASS statement's policy coverage; inactive
+keys remain excluded. This changes diagnostic reporting only, not operation
+authorization, persistence or rotation scheduling. Policy registration is still
+process-local. See `../runs/domain-review-receipt.json` and the refreshed
+`../runs/domain-review-inventory.json` for source hashes and bounded verification.
+
+## Remaining work
+
+Continue G07 durable jobs, restart reconciliation and leases; G08 delayed
+destruction; G41 resource policy conditions; and G49 tenant/distributed quotas.
+Keep the existing G06/G07 limitations. Continue reducing API credential and
+keystore lifecycle orchestration size using narrow, behavior-preserving changes.
+External security review (G58), hardware custody, independent-host/operator
+recovery, load/soak, historical timing qualification and certification remain
+open. This map does not close them or authorize a final review-ready marker.

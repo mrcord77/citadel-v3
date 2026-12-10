@@ -408,6 +408,10 @@ pub enum RecordSuite {
 /// A specific version of a key (created on generation or rotation).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeyVersion {
+    /// Reversible use denial, independent of key revocation or destroyed material.
+    /// Legacy versions are enabled. Older writers must not modify adopted records.
+    #[serde(default)]
+    pub disabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_suite: Option<RecordSuite>,
     /// Version number (1, 2, 3, ...).
@@ -585,7 +589,7 @@ pub struct KeyMetadata {
     pub versions: Vec<KeyVersion>,
     /// Selected primary version number (not necessarily the newest).
     pub current_version: u32,
-    /// Optimistic revision for primary changes and rotation only. Legacy files start at zero.
+    /// Optimistic revision for primary, version enablement and rotation. Legacy files start at zero.
     #[serde(default)]
     pub primary_revision: u64,
     /// Number of times this key has been used for encryption.

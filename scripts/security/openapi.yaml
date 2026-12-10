@@ -12,6 +12,11 @@ info:
     Admission does not queue requests; it bounds handlers, not connections or
     streaming response bodies. Retry-After does not guarantee capacity or safe
     retry of a mutation with an unknown prior outcome.
+    After authentication and scope checks, each credential ID is limited to 16
+    active requests through body collection and endpoint response. Exhaustion
+    returns 503 with Retry-After: 1 and an ApiError body (error: active request
+    capacity exhausted for this API key). Earlier rate charges are retained.
+    Limits are per instance and credential, not per tenant or across replicas.
 
 servers:
   - url: http://localhost:8443
@@ -303,7 +308,7 @@ components:
           schema:
             $ref: '#/components/schemas/ApiError'
     AdmissionUnavailable503:
-      description: Request capacity exhausted before authentication or endpoint execution; no admission queue.
+      description: Global request capacity exhausted before authentication, or credential active-request capacity exhausted after authentication and scope checks. Neither case executes the endpoint or queues admission.
       headers:
         Retry-After:
           description: Retry hint in seconds, not a capacity guarantee or authorization to retry a mutation with unknown outcome.
@@ -351,7 +356,7 @@ paths:
         '403': {description: Forbidden}
         '404': {description: Unknown operation or target}
         '503':
-          description: Authority unavailable or request capacity exhausted.
+          description: Authority unavailable or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -373,7 +378,7 @@ paths:
         '403': {description: Forbidden}
         '404': {description: Unknown operation or target}
         '503':
-          description: Authority unavailable or request capacity exhausted.
+          description: Authority unavailable or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -403,7 +408,7 @@ paths:
         '403': {description: Forbidden}
         '404': {description: Unknown operation or target}
         '503':
-          description: Authority unavailable or request capacity exhausted.
+          description: Authority unavailable or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -425,7 +430,7 @@ paths:
         '403': {description: Forbidden}
         '404': {description: Unknown operation or target}
         '503':
-          description: Authority unavailable or request capacity exhausted.
+          description: Authority unavailable or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -579,6 +584,139 @@ paths:
         '422':
           $ref: '#/components/responses/UnprocessableEntity422'
 
+  /api/v2/kms/keys/{id}/versions/{version}/state:
+    post:
+      summary: Reversibly disable or enable a native version (manage scope)
+      description: Requires an active key and retained non-destroyed version. Shares the primary revision with selection and rotation. A matching current-revision no-op succeeds; stale requests conflict. Disabling the primary leaves its pointer intact and denies new use. Re-enable cannot undo revocation or destruction. Single-instance single-writer atomicity only; parent unwrap checks use loaded snapshots. Older writers must not modify adopted records. Ordinary rollback is not protected.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+        - { name: version, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 4294967295 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [disabled, expected_revision]
+              properties:
+                disabled: { type: boolean }
+                expected_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+      responses:
+        '200':
+          description: Committed version enablement and shared primary revision
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, version, disabled, primary_revision]
+                properties:
+                  key_id: { type: string }
+                  version: { type: integer, minimum: 1, maximum: 4294967295 }
+                  disabled: { type: boolean }
+                  primary_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Management scope or key-state authorization denied }
+        '404': { description: Key unavailable in caller domain }
+        '409': { description: Stale revision or ineligible version }
+        '413': { $ref: '#/components/responses/RequestBody413' }
+        '429': { description: Rate budget exceeded }
+        '503':
+          description: Storage, history integrity or revision exhaustion failure or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '504': { $ref: '#/components/responses/RequestDeadline504' }
+
+  /api/v2/kms/keys/{id}/rotate:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[0-9a-f]{32}$
+    post:
+      summary: Rotate a native key at an expected revision (manage scope)
+      description: Creates one enabled version and selects it atomically in the single-writer
+        backend. The expected revision is checked before secret generation under the
+        key mutation lock. Duplicate or stale attempts return 409, including after restart;
+        read primary metadata to reconcile an unknown outcome. This is not a durable
+        scheduler or an operation-result ledger. Existing unconditional rotation is
+        unchanged. Older writers and restored snapshots do not preserve this guarantee.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - expected_revision
+              properties:
+                expected_revision:
+                  type: integer
+                  minimum: 0
+                  maximum: 18446744073709551615
+      responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '200':
+          description: New version and committed revision from the atomic mutation
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - key_id
+                - version
+                - primary_revision
+                properties:
+                  key_id:
+                    type: string
+                  version:
+                    type: integer
+                    minimum: 1
+                    maximum: 4294967295
+                  primary_revision:
+                    type: integer
+                    minimum: 0
+                    maximum: 18446744073709551615
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Management scope or key-state authorization denied
+        '404':
+          description: Key unavailable in caller domain
+        '409':
+          description: Stale revision or inactive key
+        '429':
+          description: Rate budget exceeded
+        '503':
+          description: Storage, history integrity or revision exhaustion failure or
+            global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint
+                only.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+
   /api/v2/kms/keys/{id}/primary:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
@@ -606,7 +744,7 @@ paths:
         '404': { description: Key unavailable in caller domain }
         '429': { description: Rate budget exceeded }
         '503':
-          description: Storage unavailable or request capacity exhausted.
+          description: Storage unavailable or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -617,7 +755,7 @@ paths:
                 $ref: '#/components/schemas/ApiError'
     post:
       summary: Select an existing native primary (manage scope)
-      description: Active key and retained non-destroyed version with matching native purpose and algorithm required. Compare-and-set revision covers primary changes and rotation only. Matching current-revision retries are no-ops; stale revisions conflict. Atomicity is limited to one Keystore instance and a single-writer backend. Does not implement per-version enable/disable or a general metadata revision. Older writers must not modify these records because they discard the revision.
+      description: Active key and retained enabled non-destroyed version with matching native purpose and algorithm required. Compare-and-set revision covers primary changes, version enablement and rotation. Matching current-revision retries are no-ops; stale revisions conflict. Atomicity is limited to one Keystore instance and a single-writer backend. This is not a general metadata revision. Older writers must not modify adopted records.
       requestBody:
         required: true
         content:
@@ -653,7 +791,7 @@ paths:
         '409': { description: Stale revision or ineligible primary }
         '429': { description: Rate budget exceeded }
         '503':
-          description: Storage, history integrity or revision exhaustion failure or request capacity exhausted.
+          description: Storage, history integrity or revision exhaustion failure or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -692,8 +830,9 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [key_id, version, created_at, current, inventory]
+                      required: [key_id, version, created_at, current, inventory, disabled]
                       properties:
+                        disabled: { type: boolean, description: Reversible version use denial; key-wide lifecycle still applies }
                         key_id: { type: string }
                         version: { type: integer }
                         created_at: { type: string }
@@ -704,7 +843,7 @@ paths:
         '403': { description: Credential lacks read scope }
         '404': { description: Key unavailable to this caller }
         '503':
-          description: Key metadata unavailable or request capacity exhausted.
+          description: Key metadata unavailable or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -732,8 +871,9 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [key_id, version, created_at, current, inventory]
+                required: [key_id, version, created_at, current, inventory, disabled]
                 properties:
+                  disabled: { type: boolean, description: Reversible version use denial; key-wide lifecycle still applies }
                   key_id: { type: string }
                   version: { type: integer }
                   created_at: { type: string }
@@ -744,7 +884,7 @@ paths:
         '403': { description: Credential lacks read scope }
         '404': { description: Key or version unavailable to this caller }
         '503':
-          description: Key metadata unavailable or request capacity exhausted.
+          description: Key metadata unavailable or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -1087,7 +1227,7 @@ paths:
         '403': {description: Forbidden}
         '429': {description: Rate limited}
         '503':
-          description: Authority unavailable or request capacity exhausted.
+          description: Authority unavailable or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -1187,7 +1327,7 @@ paths:
         '422': {$ref: '#/components/responses/UnprocessableEntity422'}
         '429': {description: Rate limited}
         '503':
-          description: Credential authority, audit health or enrolled provider unavailable or request capacity exhausted.
+          description: Credential authority, audit health or enrolled provider unavailable or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -1233,7 +1373,7 @@ paths:
         '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '429': {description: Rate limited}
         '503':
-          description: Credential authority, audit health or enrolled provider unavailable or request capacity exhausted.
+          description: Credential authority, audit health or enrolled provider unavailable or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -1285,7 +1425,7 @@ paths:
         '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '429': {description: Rate limited}
         '503':
-          description: Credential authority, audit health or enrolled provider unavailable or request capacity exhausted.
+          description: Credential authority, audit health or enrolled provider unavailable or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -1338,7 +1478,7 @@ paths:
         '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '429': {description: Rate limited}
         '503':
-          description: Credential authority, audit health or enrolled provider unavailable or request capacity exhausted.
+          description: Credential authority, audit health or enrolled provider unavailable or global/credential request capacity exhausted.
           headers:
             Retry-After:
               description: Present with value 1 for admission exhaustion; retry hint only.
@@ -1534,6 +1674,8 @@ paths:
                     type: boolean
         '400':
           description: Verification failed
+        '403':
+          description: Domain authorization denied or selected version disabled or destroyed
         '401':
           $ref: '#/components/responses/AuthError401'
         '415':

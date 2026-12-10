@@ -1,4 +1,4 @@
-//! Read-only metadata for a native key version. Never serialize the storage version.
+//! Native version metadata and management. Never serialize the storage version.
 use super::{authorize_domain_access, AuthContext, Operation, Shared};
 use axum::{
     extract::{Extension, Path, Query, State},
@@ -17,6 +17,40 @@ use std::sync::OnceLock;
 pub(super) struct PrimaryRequest {
     version: u32,
     expected_revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RotationRequest {
+    expected_revision: u64,
+}
+
+pub(super) async fn rotate(
+    State(state): State<Shared>, Extension(auth): Extension<AuthContext>, Path(key_id): Path<String>,
+    request: Result<Json<RotationRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let id = match primary_access(&state, &auth, &key_id).await { Ok(id) => id, Err(r) => return r };
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(_) => return primary_error(StatusCode::BAD_REQUEST, "invalid rotation request"),
+    };
+    let domain = match authorize_domain_access(&state, &auth, Operation::RotateKey, Some(&id)).await {
+        Ok(domain) => domain.map(|d| d.to_string()), Err(r) => return r,
+    };
+    // Native version rotation retains the identity (unlike key replacement).
+    if state.enforcer.read().await.authorize_api_request(&key_id, domain.as_deref(),
+        "/api/v2/kms/keys/:id/rotate", "POST").is_err() {
+        return primary_error(StatusCode::FORBIDDEN, "key management denied");
+    }
+    match state.keystore.rotate_if_revision(&id, request.expected_revision).await {
+        Ok((version, revision)) => Json(serde_json::json!({"key_id":key_id, "version":version,
+            "primary_revision":revision})).into_response(),
+        Err(citadel_keystore::error::RotateError(KeystoreError::KeyNotFound(_))) =>
+            primary_error(StatusCode::NOT_FOUND, "key unavailable"),
+        Err(citadel_keystore::error::RotateError(KeystoreError::PolicyViolation(_) | KeystoreError::NotActive(_))) =>
+            primary_error(StatusCode::CONFLICT, "rotation rejected"),
+        Err(_) => primary_error(StatusCode::SERVICE_UNAVAILABLE, "rotation unavailable"),
+    }
 }
 
 fn primary_error(status: StatusCode, message: &str) -> Response {
@@ -67,6 +101,40 @@ pub(super) async fn set_primary(
         Err(KeystoreError::PolicyViolation(_)) | Err(KeystoreError::NotActive(_)) =>
             primary_error(StatusCode::CONFLICT, "primary selection rejected"),
         Err(_) => primary_error(StatusCode::SERVICE_UNAVAILABLE, "primary unavailable"),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VersionStateRequest {
+    disabled: bool,
+    expected_revision: u64,
+}
+
+pub(super) async fn set_version_state(
+    State(state): State<Shared>, Extension(auth): Extension<AuthContext>,
+    Path((key_id, version)): Path<(String, u32)>,
+    request: Result<Json<VersionStateRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let id = match primary_access(&state, &auth, &key_id).await { Ok(id) => id, Err(r) => return r };
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(_) => return primary_error(StatusCode::BAD_REQUEST, "invalid version state request"),
+    };
+    let domain = match authorize_domain_access(&state, &auth, Operation::RotateKey, Some(&id)).await {
+        Ok(domain) => domain.map(|d| d.to_string()), Err(r) => return r,
+    };
+    if state.enforcer.read().await.authorize_api_request(&key_id, domain.as_deref(),
+        "/api/v2/kms/keys/:id/versions/:version/state", "POST").is_err() {
+        return primary_error(StatusCode::FORBIDDEN, "key management denied");
+    }
+    match state.keystore.set_version_disabled(&id, version, request.disabled, request.expected_revision).await {
+        Ok(revision) => Json(serde_json::json!({"key_id":key_id, "version":version,
+            "disabled":request.disabled, "primary_revision":revision})).into_response(),
+        Err(KeystoreError::KeyNotFound(_)) => primary_error(StatusCode::NOT_FOUND, "key unavailable"),
+        Err(KeystoreError::PolicyViolation(_)) | Err(KeystoreError::NotActive(_)) =>
+            primary_error(StatusCode::CONFLICT, "version state change rejected"),
+        Err(_) => primary_error(StatusCode::SERVICE_UNAVAILABLE, "version state unavailable"),
     }
 }
 
@@ -199,6 +267,7 @@ pub(super) async fn list(
             created_at: v.created_at.to_string(),
             current: key.current_version == v.version,
             inventory: v.native_inventory(key.key_type),
+            disabled: v.disabled,
         })
         .collect();
     Json(serde_json::json!({"versions": versions, "next_page_token": next_page_token}))
@@ -207,6 +276,7 @@ pub(super) async fn list(
 
 #[derive(Serialize)]
 struct VersionMetadata {
+    disabled: bool,
     key_id: String,
     version: u32,
     created_at: String,
@@ -255,6 +325,7 @@ pub(super) async fn get(
             created_at: version.created_at.to_string(),
             current: key.current_version == number,
             inventory: version.native_inventory(key.key_type),
+            disabled: version.disabled,
         })
         .into_response(),
         None => missing(),

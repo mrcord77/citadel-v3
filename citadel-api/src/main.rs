@@ -27,7 +27,20 @@
 //!   On first run, CITADEL_API_KEY or CITADEL_API_KEY_HASH creates the initial
 //!   admin key. After that, manage keys via POST /api/auth/keys.
 
+mod domain_authorization;
+use domain_authorization::{authorize_domain_access, require_global_admin, Operation};
 mod key_versions;
+mod credential_admission;
+mod request_limits;
+mod rate_limiter;
+use rate_limiter::{RateLimiter, rate_limit_config, cleanup_rate_limiter};
+#[cfg(test)]
+use rate_limiter::valid_rate;
+use credential_admission::{CredentialAdmission, MAX_ACTIVE_PER_CREDENTIAL};
+use request_limits::{admission_middleware, rate_limit_middleware, request_body_middleware,
+    MAX_IN_FLIGHT_REQUESTS};
+#[cfg(test)]
+use request_limits::{MAX_REQUEST_BODY_BYTES, REQUEST_DEADLINE};
 
 use axum::{
     body::Bytes,
@@ -42,9 +55,11 @@ use citadel_keystore::keystore::CiphertextPurpose;
 use citadel_keystore::*;
 use citadel_signer::assertion::CitadelAssertion;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
+#[cfg(test)]
+use std::net::IpAddr;
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::Instant;
 use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, RwLock, Semaphore};
@@ -648,6 +663,7 @@ struct AppState {
     api_keys_path: String,
     usage_writer: tokio::sync::mpsc::Sender<(String, jiff::Timestamp)>,
     rate_limiter: RateLimiter,
+    credential_admission: CredentialAdmission,
     enforcer: Arc<RwLock<citadel_core::StateEnforcer>>, // P247.1: Runtime enforcement choke point
     /// Pre-computed dummy decrypt material for timing-oracle mitigation. On every
     /// decrypt code path that exits before reaching real crypto (nonexistent key,
@@ -689,169 +705,6 @@ impl TimingDummy {
 }
 
 type Shared = Arc<AppState>;
-
-// ---------------------------------------------------------------------------
-// Rate limiter
-// ---------------------------------------------------------------------------
-
-/// P003: Three-tier rate limiting to prevent distributed bypass attacks.
-///
-/// Three independent checks (ALL must pass):
-/// 1. Per-IP rate limit (prevents single-IP flooding)
-/// 2. Per-API-key rate limit (prevents key compromise abuse)
-/// 3. Global system rate limit (prevents total system overload)
-///
-/// Attacker with 1000 IPs still hits per-key and global limits.
-struct RateLimiter {
-    ip_buckets: Mutex<HashMap<IpAddr, TokenBucket>>,
-    key_buckets: Mutex<HashMap<String, TokenBucket>>, // P003: Per-key limiting
-    global_bucket: Mutex<TokenBucket>,                // P003: Global limiting
-    rps_per_ip: f64,
-    rps_per_key: f64, // P003
-    rps_global: f64,  // P003
-    burst: u32,
-    // Bound identity tracking independently of the periodic idle cleanup.
-    max_bucket_entries: usize,
-}
-
-struct TokenBucket {
-    tokens: f64,
-    last_refill: Instant,
-}
-
-fn valid_rate(rate: f64) -> bool {
-    rate.is_finite() && rate >= 0.0 && (rate * 50.0).is_finite()
-}
-
-fn rate_limit_config(
-    rate: Result<String, std::env::VarError>,
-    burst: Result<String, std::env::VarError>,
-) -> Result<(f64, u32), &'static str> {
-    let rate = match rate {
-        Err(std::env::VarError::NotPresent) => 20.0,
-        Ok(value) => value.parse::<f64>().map_err(|_| "invalid CITADEL_RATE_LIMIT_RPS")?,
-        Err(_) => return Err("invalid CITADEL_RATE_LIMIT_RPS encoding"),
-    };
-    if !valid_rate(rate) {
-        return Err("CITADEL_RATE_LIMIT_RPS must be nonnegative with finite tier rates");
-    }
-    let burst = match burst {
-        Err(std::env::VarError::NotPresent) => 50,
-        Ok(value) => value.parse::<u32>().map_err(|_| "invalid CITADEL_RATE_LIMIT_BURST")?,
-        Err(_) => return Err("invalid CITADEL_RATE_LIMIT_BURST encoding"),
-    };
-    Ok((rate, burst))
-}
-
-impl RateLimiter {
-    /// P003: Initialize three-tier rate limiter.
-    ///
-    /// rps_per_ip: requests/sec allowed per IP (default: 20)
-    /// rps_per_key: requests/sec allowed per API key (default: 100)
-    /// rps_global: requests/sec allowed system-wide (default: 1000)
-    fn new(rps_per_ip: f64, burst: u32) -> Self {
-        assert!(valid_rate(rps_per_ip), "invalid rate limiter configuration");
-        let rps_per_key = rps_per_ip * 5.0; // Authenticated keys get 5x per-IP limit
-        let rps_global = rps_per_ip * 50.0; // Global limit = 50x per-IP
-
-        Self {
-            ip_buckets: Mutex::new(HashMap::new()),
-            key_buckets: Mutex::new(HashMap::new()),
-            global_bucket: Mutex::new(TokenBucket {
-                tokens: f64::from(burst) * 10.0, // Global burst is 10x larger
-                last_refill: Instant::now(),
-            }),
-            rps_per_ip,
-            rps_per_key,
-            rps_global,
-            burst,
-            max_bucket_entries: 10_000,
-        }
-    }
-
-    /// Charge IP and global admission once, before authentication.
-    /// Denied requests retain charges already made by an earlier tier.
-    async fn check_ingress(&self, ip: IpAddr) -> bool {
-        let now = Instant::now();
-
-        // Check 1: Per-IP bucket
-        {
-            let mut buckets = self.ip_buckets.lock().await;
-            if !buckets.contains_key(&ip) && buckets.len() >= self.max_bucket_entries {
-                return false;
-            }
-            let bucket = buckets.entry(ip).or_insert(TokenBucket {
-                tokens: self.burst as f64,
-                last_refill: now,
-            });
-
-            let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
-            bucket.tokens = (bucket.tokens + elapsed * self.rps_per_ip).min(self.burst as f64);
-            bucket.last_refill = now;
-
-            if bucket.tokens < 1.0 {
-                return false; // IP limit exceeded
-            }
-            bucket.tokens -= 1.0;
-        }
-
-        // Check 3: Global system bucket
-        {
-            let mut bucket = self.global_bucket.lock().await;
-            let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
-            bucket.tokens =
-                (bucket.tokens + elapsed * self.rps_global).min(f64::from(self.burst) * 10.0);
-            bucket.last_refill = now;
-
-            if bucket.tokens < 1.0 {
-                return false; // Global limit exceeded
-            }
-            bucket.tokens -= 1.0;
-        }
-
-        true
-    }
-
-    /// Charge only the authenticated credential; ingress has already been charged.
-    async fn check_credential(&self, key: &str) -> bool {
-        let now = Instant::now();
-        {
-            let mut buckets = self.key_buckets.lock().await;
-            if !buckets.contains_key(key) && buckets.len() >= self.max_bucket_entries {
-                return false;
-            }
-            let bucket = buckets.entry(key.to_string()).or_insert(TokenBucket {
-                tokens: f64::from(self.burst) * 5.0, // Larger burst for authenticated requests
-                last_refill: now,
-            });
-
-            let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
-            bucket.tokens =
-                (bucket.tokens + elapsed * self.rps_per_key).min(f64::from(self.burst) * 5.0);
-            bucket.last_refill = now;
-
-            if bucket.tokens < 1.0 {
-                return false; // Key limit exceeded
-            }
-            bucket.tokens -= 1.0;
-        }
-
-        true
-    }
-}
-
-async fn cleanup_rate_limiter(limiter: &RateLimiter) {
-    // Evict only when recreating a full bucket cannot restore a depleted budget.
-    fn retain(bucket: &TokenBucket, rate: f64, capacity: f64) -> bool {
-        let elapsed = bucket.last_refill.elapsed().as_secs_f64();
-        elapsed < 300.0 || bucket.tokens + elapsed * rate < capacity
-    }
-    let mut ip_buckets = limiter.ip_buckets.lock().await;
-    ip_buckets.retain(|_, bucket| retain(bucket, limiter.rps_per_ip, f64::from(limiter.burst)));
-    drop(ip_buckets);
-    let mut key_buckets = limiter.key_buckets.lock().await;
-    key_buckets.retain(|_, bucket| retain(bucket, limiter.rps_per_key, f64::from(limiter.burst) * 5.0));
-}
 
 // ---------------------------------------------------------------------------
 // Crypto utilities
@@ -1054,28 +907,6 @@ fn generate_key_id() -> String {
     format!("ck_{}", hex::encode(buf))
 }
 
-/// Reject any caller that isn't a global admin. For endpoints whose effect or visibility
-/// is system-wide (threat posture, aggregate metrics, policy state, expiry sweeps) rather
-/// than domain-local -- `required_scope()` only checks coarse scope (Read/Encrypt/Manage/
-/// Admin), never `allowed_domains`, so a domain-scoped key otherwise passes straight
-/// through to global state with no further check at all.
-fn require_global_admin(auth: &AuthContext) -> Result<(), Response> {
-    let is_global_admin = auth.allowed_domains.is_none() && auth.scopes.contains(&Scope::Admin);
-    if is_global_admin {
-        Ok(())
-    } else {
-        Err((
-            StatusCode::FORBIDDEN,
-            Json(ApiError {
-                error: "this endpoint exposes/mutates global state and requires a global admin key"
-                    .into(),
-                request_id: Some(new_request_id()),
-            }),
-        )
-            .into_response())
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Auth context — injected into request extensions
 // ---------------------------------------------------------------------------
@@ -1087,155 +918,6 @@ struct AuthContext {
     scopes: Vec<Scope>,
     /// P222/P223: Domain access control - None = global, Some([domains]) = scoped
     allowed_domains: Option<Vec<String>>,
-}
-
-// ---------------------------------------------------------------------------
-// P233: Central domain authorization gate
-// ---------------------------------------------------------------------------
-
-/// Operation types for domain authorization.
-#[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
-enum Operation {
-    ReadKey,
-    ListKeys,
-    Encrypt,
-    Decrypt,
-    CreateRoot,
-    CreateDomain,
-    CreateKek,
-    CreateDek,
-    CreateSigningKey, // P377 — audit-correct operation for KeyType::Signing key creation
-    ActivateKey,
-    RotateKey,
-    RevokeKey,
-    DestroyKey,
-}
-
-/// P233: Central domain authorization helper.
-///
-/// Single enforcement point for all domain-related access control.
-/// Prevents scattered checks and ensures no bypass paths.
-///
-/// Returns:
-/// - Ok(None): global admin, no domain restriction
-/// - Ok(Some(domain_id)): operation allowed for this domain
-/// - Err(response): operation rejected (403 or 400)
-async fn authorize_domain_access(
-    state: &Shared,
-    auth: &AuthContext,
-    operation: Operation,
-    target_key_id: Option<&KeyId>,
-) -> Result<Option<KeyId>, Response> {
-    // Global admin check: allowed_domains=None + Admin scope
-    let is_global_admin = auth.allowed_domains.is_none() && auth.scopes.contains(&Scope::Admin);
-
-    if is_global_admin {
-        // Global admin can perform any operation
-        return Ok(None);
-    }
-
-    // For scoped keys, resolve the target domain
-    let target_domain = match operation {
-        // Operations that don't require a specific key
-        Operation::ListKeys => {
-            // List will be filtered by allowed_domains, no rejection here
-            return Ok(None);
-        }
-
-        // Root/Domain operations require global admin
-        Operation::CreateRoot | Operation::CreateDomain => {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(ApiError {
-                    error: "creating Root or Domain requires global admin access".into(),
-                    request_id: Some(new_request_id()),
-                }),
-            )
-                .into_response());
-        }
-
-        // Operations requiring target key
-        Operation::ReadKey
-        | Operation::Encrypt
-        | Operation::Decrypt
-        | Operation::CreateKek
-        | Operation::CreateDek
-        | Operation::CreateSigningKey // P377
-        | Operation::ActivateKey
-        | Operation::RotateKey
-        | Operation::RevokeKey
-        | Operation::DestroyKey => {
-            let key_id = target_key_id.ok_or_else(|| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(ApiError {
-                        error: "target_key_id required for this operation".into(),
-                        request_id: Some(new_request_id()),
-                    }),
-                )
-                    .into_response()
-            })?;
-
-            // Resolve domain
-            match state.keystore.resolve_domain_for_key(key_id).await {
-                Ok(domain) => domain,
-                Err(e) => {
-                    // Return opaque error for decrypt, detailed for others
-                    let error_msg = match operation {
-                        Operation::Decrypt => "operation failed".to_string(),
-                        _ => format!("cannot resolve domain: {}", e),
-                    };
-                    return Err((
-                        StatusCode::BAD_REQUEST,
-                        Json(ApiError {
-                            error: error_msg,
-                            request_id: Some(new_request_id()),
-                        }),
-                    )
-                        .into_response());
-                }
-            }
-        }
-    };
-
-    // Check if scoped key is allowed for this domain
-    if let Some(ref allowed) = auth.allowed_domains {
-        if !allowed.contains(&target_domain.to_string()) {
-            // Log detail for audit
-            tracing::warn!(
-                api_key = %auth.key_id,
-                operation = ?operation,
-                target_domain = %target_domain,
-                "domain access denied: API key not allowed for this domain"
-            );
-
-            // Return opaque error for decrypt (same status+body as crypto failure to
-            // prevent oracle), detailed for others
-            let (status, error_msg) = match operation {
-                Operation::Decrypt => (StatusCode::BAD_REQUEST, "operation failed".to_string()),
-                Operation::Encrypt => (
-                    StatusCode::FORBIDDEN,
-                    format!("access denied for domain {}", target_domain),
-                ),
-                _ => (
-                    StatusCode::FORBIDDEN,
-                    format!("API key not allowed for domain {}", target_domain),
-                ),
-            };
-
-            return Err((
-                status,
-                Json(ApiError {
-                    error: error_msg,
-                    request_id: Some(new_request_id()),
-                }),
-            )
-                .into_response());
-        }
-    }
-
-    Ok(Some(target_domain))
 }
 
 // ---------------------------------------------------------------------------
@@ -1430,114 +1112,6 @@ async fn audit_health_middleware(
     response
 }
 
-// Bounds active request handlers, not transport connections or response bodies.
-const MAX_IN_FLIGHT_REQUESTS: usize = 128;
-const REQUEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
-const MAX_REQUEST_BODY_BYTES: usize = 2 * 1024 * 1024;
-
-/// Bound actual body bytes before endpoint execution, including handlers that
-/// do not use a bounded extractor. Authentication and rate checks run first.
-async fn request_body_middleware(req: Request, next: Next) -> Response {
-    // Liveness never consumes an incoming body or waits for its completion.
-    if req.uri().path() == "/health" {
-        return next.run(req).await;
-    }
-    let (parts, body) = req.into_parts();
-    match axum::body::to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
-        Ok(bytes) => next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await,
-        Err(error) => {
-            use std::error::Error;
-            let mut cause: Option<&(dyn Error + 'static)> = Some(&error);
-            let mut oversized = false;
-            while let Some(error) = cause {
-                if error.is::<http_body_util::LengthLimitError>() {
-                    oversized = true;
-                    break;
-                }
-                cause = error.source();
-            }
-            (
-                if oversized { StatusCode::PAYLOAD_TOO_LARGE } else { StatusCode::BAD_REQUEST },
-                Json(ApiError {
-                    error: if oversized { "request body exceeds 2097152 bytes" } else { "request body could not be read" }.into(),
-                    request_id: Some(new_request_id()),
-                }),
-            ).into_response()
-        }
-    }
-}
-
-async fn admission_middleware(
-    State(slots): State<Arc<Semaphore>>,
-    req: Request,
-    next: Next,
-) -> Response {
-    // Liveness is independent of application saturation.
-    if req.uri().path() == "/health" {
-        return next.run(req).await;
-    }
-    let _permit = match slots.try_acquire_owned() {
-        Ok(permit) => permit,
-        Err(_) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                [(header::RETRY_AFTER, "1")],
-                Json(ApiError {
-                    error: "request capacity exhausted".into(),
-                    request_id: Some(new_request_id()),
-                }),
-            ).into_response();
-        }
-    };
-    // Cooperative deadline includes body extraction and downstream middleware.
-    // Dropping the future cannot undo committed mutations or preempt blocking work.
-    // RAII releases capacity on success, error, cancellation, or deadline expiry.
-    match tokio::time::timeout(REQUEST_DEADLINE, next.run(req)).await {
-        Ok(response) => response,
-        Err(_) => (
-            StatusCode::GATEWAY_TIMEOUT,
-            Json(ApiError {
-                error: "request deadline exceeded; operation outcome may be unknown".into(),
-                request_id: Some(new_request_id()),
-            }),
-        ).into_response(),
-    }
-}
-
-async fn rate_limit_middleware(
-    State(state): State<Shared>,
-    addr: Option<ConnectInfo<SocketAddr>>,
-    req: Request,
-    next: Next,
-) -> impl IntoResponse {
-    if req.uri().path() == "/health" {
-        return next.run(req).await.into_response();
-    }
-    let ip = addr
-        .map(|a| a.0.ip())
-        .unwrap_or_else(|| std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
-
-    // Charge IP and global budgets once, including unauthenticated requests.
-    if !state.rate_limiter.check_ingress(ip).await {
-        state.keystore.record_threat_event(
-            ThreatEvent::new(ThreatEventKind::RapidAccessPattern, 0.3)
-                .with_detail(format!("rate limit exceeded: {}", ip)),
-        );
-        tracing::warn!(ip = %ip, path = %req.uri().path(), "rate limit exceeded");
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [(header::RETRY_AFTER, "1")],
-            Json(ApiError {
-                error: "rate limit exceeded".into(),
-                request_id: Some(new_request_id()),
-            }),
-        )
-            .into_response();
-    }
-
-    next.run(req).await.into_response()
-}
-
 // ---------------------------------------------------------------------------
 // Authentication middleware
 // ---------------------------------------------------------------------------
@@ -1662,6 +1236,19 @@ async fn auth_middleware(
                     };
                     let key_id = entry.id.clone();
                     drop(store);
+
+                    // Hold across body collection and endpoint execution. Dropping
+                    // this future (including the outer deadline) returns capacity.
+                    let Some(_credential_permit) = state.credential_admission.try_acquire(&key_id) else {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [(header::RETRY_AFTER, "1")],
+                            Json(ApiError {
+                                error: "active request capacity exhausted for this API key".into(),
+                                request_id: Some(new_request_id()),
+                            }),
+                        ).into_response();
+                    };
 
                     let _ = state
                         .usage_writer
@@ -3382,6 +2969,9 @@ async fn verify_assertion(
         Err(e) => return err(format!("decode verifying key: {}", e)).into_response(),
     };
 
+    if kv.disabled || kv.is_destroyed() {
+        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error":"key version unavailable"}))).into_response();
+    }
     // Verify the assertion (stateless — no secret material accessed)
     match req.assertion.verify(&vk_bytes) {
         Ok(claims) => (
@@ -4380,6 +3970,7 @@ pub async fn build_app() -> Router {
         usage_writer: ApiKeyStore::usage_writer(api_keys_path.clone(), credential_authority),
         api_keys_path,
         rate_limiter: RateLimiter::new(rate_rps, rate_burst),
+        credential_admission: CredentialAdmission::new(MAX_ACTIVE_PER_CREDENTIAL, MAX_IN_FLIGHT_REQUESTS),
         enforcer, // P247.2: Add enforcer to state
         timing_dummy: TimingDummy::new(),
     });
@@ -4487,7 +4078,9 @@ pub async fn build_app() -> Router {
         .route("/api/keys/:id", get(get_key))
         .route("/api/v2/kms/keys/:id/versions", get(key_versions::list))
         .route("/api/v2/kms/keys/:id/primary", get(key_versions::get_primary).post(key_versions::set_primary))
+        .route("/api/v2/kms/keys/:id/rotate", post(key_versions::rotate))
         .route("/api/v2/kms/keys/:id/versions/:version", get(key_versions::get))
+        .route("/api/v2/kms/keys/:id/versions/:version/state", post(key_versions::set_version_state))
         .route("/api/keys/:id/activate", post(activate_key))
         .route("/api/keys/:id/rotate", post(rotate_key))
         .route("/api/keys/:id/revoke", post(revoke_key))
@@ -6250,6 +5843,10 @@ mod integration {
                         err
                     );
                 }
+                503 if body["error"] == "active request capacity exhausted for this API key" => {
+                    reject_count += 1;
+                    assert!(body["request_id"].as_str().is_some_and(|s| !s.is_empty()));
+                }
                 s if s >= 500 => {
                     server_error_count += 1;
                 }
@@ -6259,7 +5856,7 @@ mod integration {
 
         assert_eq!(
             server_error_count, 0,
-            "zero 5xx -- server must not crash under replay spam"
+            "zero unexpected 5xx -- only documented admission exhaustion is allowed"
         );
         assert_eq!(
             success_count, 1,
@@ -6267,7 +5864,7 @@ mod integration {
         );
         assert_eq!(
             reject_count, 99,
-            "99 must be rejected as replay or rate-limited"
+            "99 must be rejected as replay, rate-limited or admission-limited"
         );
 
         // Variant: wrong AAD mixed in -- all must fail
@@ -6304,14 +5901,17 @@ mod integration {
 
         let mut variant_5xx = 0;
         for task in variant_tasks {
-            let (status, _) = task.await.unwrap();
-            if status >= 500 {
+            let (status, body) = task.await.unwrap();
+            let admission_denied = status == 503
+                && body["error"] == "active request capacity exhausted for this API key"
+                && body["request_id"].as_str().is_some_and(|s| !s.is_empty());
+            if status >= 500 && !admission_denied {
                 variant_5xx += 1;
             }
         }
         assert_eq!(
             variant_5xx, 0,
-            "mixed wrong-AAD variants must not produce 5xx"
+            "mixed wrong-AAD variants must not produce unexpected 5xx"
         );
 
         std::env::remove_var("CITADEL_RATE_LIMIT_BURST");

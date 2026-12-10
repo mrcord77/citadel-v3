@@ -490,6 +490,52 @@ mod tests {
     }
 
     #[test]
+    fn doctor_missing_policy_is_failure_with_mixed_verdict_counts() {
+        use crate::doctor::{check_no_expired_keys, CheckStatus};
+        let (mut policy, mut key, _) = fixture();
+        policy.enforce_cryptoperiod = true;
+        policy.max_lifetime = Some(Duration::from_secs(60));
+        key.activated_at = Some(Timestamp::now() - jiff::SignedDuration::from_secs(120));
+        let mut missing = key.clone();
+        missing.id = KeyId::new("missing-policy-fixture");
+        missing.policy_id = Some(PolicyId::new("unregistered"));
+        let report = check_no_expired_keys(
+            &[key, missing], &[(policy.id.as_str().to_string(), policy)]);
+        assert_eq!(report.status, CheckStatus::Fail);
+        assert!(report.detail.contains("1 active key(s) reference unavailable policies"));
+        assert!(report.detail.contains("1 key(s) exceed enforced cryptoperiods"));
+        assert!(report.remediation.unwrap().contains("registrations"));
+    }
+
+    #[tokio::test]
+    async fn doctor_policy_registration_reconciles_missing_reference() {
+        use crate::{InMemoryAuditSink, InMemoryBackend, Keystore, StorageBackend};
+        use crate::doctor::{check_no_expired_keys, CheckStatus};
+        use std::sync::Arc;
+        let storage = Arc::new(InMemoryBackend::new());
+        let mut ks = Keystore::with_master_key(storage.clone(),
+            Arc::new(InMemoryAuditSink::new()), [0xA7; 32]);
+        let (mut policy, mut key, _) = fixture();
+        policy.max_usage_count = None;
+        storage.put(&key).unwrap();
+        assert!(matches!(ks.evaluate_policy(&key.id).await,
+            Err(crate::KeystoreError::PolicyNotFound(_))));
+        assert_eq!(check_no_expired_keys(&[key.clone()], &[]).status, CheckStatus::Fail);
+        ks.register_policy(policy.clone());
+        assert!(matches!(ks.evaluate_policy(&key.id).await.unwrap(), PolicyVerdict::Compliant));
+        assert_eq!(check_no_expired_keys(&[key.clone()],
+            &[(policy.id.as_str().to_string(), policy)]).status, CheckStatus::Pass);
+        // No policy is an allowed configuration; inactive references are not evaluated.
+        key.policy_id = None;
+        assert_eq!(check_no_expired_keys(&[key.clone()], &[]).status, CheckStatus::Pass);
+        key.policy_id = Some(PolicyId::new("unregistered"));
+        for state in [KeyState::Pending, KeyState::Revoked, KeyState::Destroyed] {
+            key.state = state;
+            assert_eq!(check_no_expired_keys(&[key.clone()], &[]).status, CheckStatus::Pass);
+        }
+    }
+
+    #[test]
     fn doctor_distinguishes_expired_due_and_compliant_keys() {
         use crate::doctor::{check_no_expired_keys, CheckStatus};
         let (mut policy, mut key, _) = fixture();

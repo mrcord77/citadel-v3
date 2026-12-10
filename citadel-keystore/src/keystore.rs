@@ -818,6 +818,9 @@ impl Keystore {
         aad: &Aad,
         context: &Context,
     ) -> Result<Vec<u8>, String> {
+        if version.disabled || version.is_destroyed() {
+            return Err("key version unavailable".into());
+        }
         let pk =
             hex::decode(&version.public_key_hex).map_err(|e| format!("decode public key: {e}"))?;
         match version.record_suite.unwrap_or_default() {
@@ -846,6 +849,9 @@ impl Keystore {
         aad: &Aad,
         context: &Context,
     ) -> Option<Vec<u8>> {
+        if version.disabled || version.is_destroyed() {
+            return None;
+        }
         match version.record_suite.unwrap_or_default() {
             RecordSuite::X25519 | RecordSuite::DualProvider => SecretKey::from_bytes(sk_bytes)
                 .ok()
@@ -1033,6 +1039,9 @@ impl Keystore {
         'life2: 'life0,
     {
         Box::pin(async move {
+            if kv.disabled {
+                return Err("key version unavailable".into());
+            }
             if depth > MAX_UNWRAP_DEPTH {
                 return Err(format!(
                     "key {} hierarchy too deep (>{} levels); possible circular wrapping",
@@ -1477,6 +1486,7 @@ impl Keystore {
         let wrapping_mode = self.device_wrapping_mode(&material);
 
         let version = KeyVersion {
+            disabled: false,
             version: 1,
             created_at: now,
             public_key_hex,
@@ -1587,7 +1597,7 @@ impl Keystore {
     /// Select an existing primary with optimistic concurrency. This is a trusted
     /// control-plane primitive: callers must authorize key management first.
     /// Atomicity is scoped to this Keystore instance and a single-writer backend.
-    /// The revision covers primary selection and rotation, not all metadata.
+    /// The revision covers selection, version enablement and rotation, not all metadata.
     pub async fn select_primary(
         &self,
         id: &KeyId,
@@ -1610,7 +1620,7 @@ impl Keystore {
         }
         let selected = meta.get_version(version)
             .ok_or_else(|| KeystoreError::PolicyViolation("primary version unavailable".into()))?;
-        if selected.secret_key_material.is_destroyed()
+        if selected.disabled || selected.secret_key_material.is_destroyed()
             || selected.native_inventory(meta.key_type)
                 != meta.current_key_version().unwrap().native_inventory(meta.key_type)
         {
@@ -1635,12 +1645,73 @@ impl Keystore {
         Ok(revision)
     }
 
+    /// Trusted management primitive; caller must authorize management. Shares the
+    /// primary revision and single-instance mutation lock with selection/rotation.
+    /// Disabling the primary leaves its pointer intact and denies new use.
+    pub async fn set_version_disabled(
+        &self, id: &KeyId, version: u32, disabled: bool, expected_revision: u64,
+    ) -> Result<u64, KeystoreError> {
+        let _guard = self.lock_mutation(id).await;
+        let mut meta = self.get(id).await?;
+        if meta.state != KeyState::Active {
+            return Err(KeystoreError::NotActive(id.clone()));
+        }
+        if meta.primary_revision != expected_revision {
+            return Err(KeystoreError::PolicyViolation("primary revision conflict".into()));
+        }
+        let mut ids = std::collections::HashSet::new();
+        if meta.versions.iter().any(|v| v.version == 0 || !ids.insert(v.version))
+            || !ids.contains(&meta.current_version)
+        {
+            return Err(KeystoreError::StorageError("invalid version history".into()));
+        }
+        let selected = meta.versions.iter_mut().find(|v| v.version == version)
+            .ok_or_else(|| KeystoreError::PolicyViolation("version unavailable".into()))?;
+        if selected.is_destroyed() {
+            return Err(KeystoreError::PolicyViolation("version unavailable".into()));
+        }
+        if selected.disabled == disabled {
+            return Ok(meta.primary_revision);
+        }
+        let revision = meta.primary_revision.checked_add(1)
+            .ok_or_else(|| KeystoreError::StorageError("primary revision exhausted".into()))?;
+        selected.disabled = disabled;
+        meta.primary_revision = revision;
+        meta.updated_at = Timestamp::now();
+        self.storage.put(&meta)?;
+        self.audit.record(AuditEvent::key_event(id, meta.key_type, meta.state,
+            AuditAction::VersionEnablementChanged { version, disabled, primary_revision: revision }));
+        Ok(revision)
+    }
+
     pub async fn rotate(&self, id: &KeyId) -> Result<KeyId, RotateError> {
+        self.rotate_at_revision(id, None).await?;
+        Ok(id.clone())
+    }
+
+    /// Trusted control-plane primitive for revision-bound rotation attempts.
+    /// Callers must authorize management. A retry at a consumed revision conflicts,
+    /// including after reopen; it never generates a second version. This is not a
+    /// durable scheduler or a replayable operation-result ledger.
+    pub async fn rotate_if_revision(
+        &self, id: &KeyId, expected_revision: u64,
+    ) -> Result<(u32, u64), RotateError> {
+        self.rotate_at_revision(id, Some(expected_revision)).await
+    }
+
+    async fn rotate_at_revision(
+        &self, id: &KeyId, expected_revision: Option<u64>,
+    ) -> Result<(u32, u64), RotateError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(RotateError)?;
 
         if meta.state != KeyState::Active {
             return Err(RotateError(KeystoreError::NotActive(id.clone())));
+        }
+        if expected_revision.is_some_and(|revision| revision != meta.primary_revision) {
+            return Err(RotateError(KeystoreError::PolicyViolation(
+                "primary revision conflict".into(),
+            )));
         }
 
         // Version identity is independent of the selected primary. Validate the
@@ -1723,6 +1794,7 @@ impl Keystore {
         let wrapping_mode = self.device_wrapping_mode(&new_material);
 
         let new_version = KeyVersion {
+            disabled: false,
             version: new_version_num,
             created_at: now,
             public_key_hex,
@@ -1755,7 +1827,7 @@ impl Keystore {
             },
         ));
 
-        Ok(id.clone())
+        Ok((new_version_num, primary_revision))
     }
 
     // ── P062: Rewrap ──────────────────────────────────────────────────────────
@@ -2647,6 +2719,7 @@ impl Keystore {
         purpose: CiphertextPurpose<'_>,
     ) -> Result<Vec<u8>, DecryptError> {
         let key_id = KeyId::new(&blob.key_id);
+        let _guard = self.lock_mutation(&key_id).await;
 
         // P004: All decrypt errors must be uniform to prevent information leakage
         // Log details internally, return opaque error to caller
@@ -2716,7 +2789,7 @@ impl Keystore {
             })?
             .clone(); // Clone to avoid holding a reference into `meta` across await.
 
-        if !purpose.permits(key_version.record_suite) {
+        if key_version.disabled || !purpose.permits(key_version.record_suite) {
             return Err(DecryptError("operation failed".into()));
         }
         let ciphertext = hex::decode(&blob.ciphertext_hex).map_err(|e| {
@@ -3173,6 +3246,7 @@ impl Keystore {
         // `seed_zeroizing` wipes the seed on every return path.
 
         let version = KeyVersion {
+            disabled: false,
             version: 1,
             created_at: now,
             record_suite: None,
@@ -3262,6 +3336,7 @@ impl Keystore {
         key_id: &KeyId,
         message: &[u8],
     ) -> Result<SignedPayload, SignError> {
+        let _guard = self.lock_mutation(key_id).await;
         let meta = self
             .get(key_id)
             .await
@@ -3369,6 +3444,7 @@ impl Keystore {
         message: &[u8],
         signed_payload: &SignedPayload,
     ) -> Result<bool, VerifyError> {
+        let _guard = self.lock_mutation(key_id).await;
         let meta = self
             .get(key_id)
             .await
@@ -3399,6 +3475,9 @@ impl Keystore {
                 ))
             })?;
 
+        if kv.disabled || kv.is_destroyed() {
+            return Err(VerifyError("key version unavailable".into()));
+        }
         // Decode verifying key and signature from hex
         let vk_bytes = hex::decode(&kv.public_key_hex)
             .map_err(|e| VerifyError(format!("decode verifying key hex: {}", e)))?;
