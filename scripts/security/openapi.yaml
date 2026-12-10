@@ -479,6 +479,74 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v2/kms/keys/{id}/retention:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    get:
+      summary: Read the native key's declared retention inventory
+      responses:
+        '200': {description: Key identity and current inventory or null}
+        '403': {description: Read access denied}
+        '503': {description: Inventory authority unavailable}
+    post:
+      summary: Enroll an inventory or retain or release a declared reference
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {enum: [enroll, retain, release]}
+                inventory_id: {type: string}
+                declared_complete: {type: boolean}
+                expected_revision: {type: integer, minimum: 0}
+                reference_id: {type: string}
+                kind: {enum: [record, backup, metadata]}
+                content_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                key_versions: {type: array, items: {type: integer, minimum: 1}}
+                evidence_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+              oneOf:
+                - {properties: {action: {const: enroll}}, required: [inventory_id, declared_complete]}
+                - {properties: {action: {const: retain}}, required: [reference_id, kind, content_sha256, expected_revision]}
+                - {properties: {action: {const: release}}, required: [reference_id, evidence_sha256, expected_revision]}
+      responses:
+        '200': {description: Updated inventory}
+        '400': {description: Invalid retention request}
+        '403': {description: Management access denied}
+        '404': {description: Key or feature unavailable}
+        '409': {description: Retention precondition failed}
+        '503': {description: Retention authority unavailable}
+  /api/v2/kms/keys/{id}/retirement:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    get:
+      summary: Read the key state and permanent retirement receipt
+      responses:
+        '200': {description: Key identity with state and revision and nullable retirement receipt}
+        '404': {description: Key unavailable}
+    post:
+      summary: Retire metadata for an already destroyed and unreferenced native leaf
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, expected_revision, inventory_revision]
+              properties:
+                operation_id: {type: string}
+                expected_revision: {type: integer, minimum: 0}
+                inventory_revision: {type: integer, minimum: 0}
+      responses:
+        '200': {description: Permanent retirement receipt}
+        '400': {description: Invalid retirement request}
+        '403': {description: Management access denied}
+        '404': {description: Key or feature unavailable}
+        '409': {description: Retirement precondition failed}
+        '503': {description: Retention authority unavailable}
   /api/v2/kms/keys/{id}/mac-sign:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
@@ -499,9 +567,9 @@ paths:
         '400': {description: Invalid request}
         '401': {$ref: '#/components/responses/AuthError401'}
         '403': {description: Required mac-sign scope denied}
-        '404': {description: MAC key unavailable including wrong purpose, domain or state}
+        '404': {description: "MAC key unavailable including wrong purpose, domain or state"}
         '413': {description: Request body or decoded MAC payload exceeds limit}
-        '503': {description: Custody, storage, authority or admission unavailable}
+        '503': {description: "Custody, storage, authority or admission unavailable"}
         '504': {$ref: '#/components/responses/RequestDeadline504'}
   /api/v2/kms/keys/{id}/mac-verify:
     parameters:
@@ -523,9 +591,9 @@ paths:
         '400': {description: Invalid request including truncated tags or version zero}
         '401': {$ref: '#/components/responses/AuthError401'}
         '403': {description: Required mac-verify scope denied}
-        '404': {description: MAC key unavailable including wrong purpose, domain, version or state}
+        '404': {description: "MAC key unavailable including wrong purpose, domain, version or state"}
         '413': {description: Request body or decoded MAC payload exceeds limit}
-        '503': {description: Custody, storage, authority or admission unavailable}
+        '503': {description: "Custody, storage, authority or admission unavailable"}
         '504': {$ref: '#/components/responses/RequestDeadline504'}
   /api/v2/kms/algorithms:
     get:
@@ -1044,12 +1112,12 @@ paths:
               schema: { $ref: '#/components/schemas/VersionDestructionResponse' }
         '400': { description: Invalid request JSON }
         '401': { description: Authentication required }
-        '403': { description: Current manager, original requester, approver, domain or policy denied }
+        '403': { description: "Current manager, original requester, approver, domain or policy denied" }
         '404': { description: Key or feature unavailable }
-        '409': { description: Revision, identity, retention, deadline, approval, lifecycle, provider or live dependency gate failed }
+        '409': { description: "Revision, identity, retention, deadline, approval, lifecycle, provider or live dependency gate failed" }
         '413': { $ref: '#/components/responses/RequestBody413' }
         '429': { description: Rate budget exceeded }
-        '503': { description: Storage, audit or authority unavailable }
+        '503': { description: "Storage, audit or authority unavailable" }
         '504': { $ref: '#/components/responses/RequestDeadline504' }
 
   /api/v2/kms/keys/{id}/rotation-schedule/cancel:
@@ -1078,7 +1146,7 @@ paths:
         '401': { description: Authentication required }
         '403': { description: Domain management permission required }
         '404': { description: Key unavailable or scheduler disabled }
-        '409': { description: Operation or revision mismatch, or already completed or blocked }
+        '409': { description: "Operation or revision mismatch, or already completed or blocked" }
         '503': { description: Authority or storage unavailable }
 
   /api/v2/kms/keys/{id}/rotation-schedule:
@@ -1097,7 +1165,7 @@ paths:
         '403': { description: Read permission required }
         '404': { description: Key unavailable in caller domain or scheduled rotation disabled }
         '429': { description: Rate budget exceeded }
-        '503': { description: Storage, audit, credential or revocation authority unavailable, or admission capacity exhausted }
+        '503': { description: "Storage, audit, credential or revocation authority unavailable, or admission capacity exhausted" }
         '504': { $ref: '#/components/responses/RequestDeadline504' }
     post:
       summary: Submit one explicit version rotation (manage scope, opt-in)
@@ -1131,10 +1199,10 @@ paths:
         '401': { description: Authentication required or credential inactive }
         '403': { description: Manage permission or StateEnforcer authorization denied }
         '404': { description: Key unavailable in caller domain or scheduled rotation disabled }
-        '409': { description: Conflicting operation, invalid identity, stale revision or inactive key }
+        '409': { description: "Conflicting operation, invalid identity, stale revision or inactive key" }
         '413': { $ref: '#/components/responses/RequestBody413' }
         '429': { description: Rate budget exceeded }
-        '503': { description: Storage, audit, credential or revocation authority unavailable, revision exhaustion or admission capacity exhausted }
+        '503': { description: "Storage, audit, credential or revocation authority unavailable, revision exhaustion or admission capacity exhausted" }
         '504': { $ref: '#/components/responses/RequestDeadline504' }
 
   /api/v2/kms/keys/{id}/primary:
@@ -1740,7 +1808,7 @@ paths:
               schema: {$ref: '#/components/schemas/ProviderRecord'}
         '400': {description: Operation failed}
         '401': {$ref: '#/components/responses/AuthError401'}
-        '403': {description: Scope, domain, key state or provider binding denied}
+        '403': {description: "Scope, domain, key state or provider binding denied"}
         '404': {description: Route unavailable when the build or runtime gate is disabled}
         '413': {description: "Plaintext, associated strings or request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '415': {$ref: '#/components/responses/UnsupportedMedia415'}
@@ -1786,9 +1854,9 @@ paths:
                 required: [plaintext]
                 properties:
                   plaintext: {type: string}
-        '400': {description: Operation failed, including malformed JSON, mismatched record metadata or ciphertext}
+        '400': {description: "Operation failed, including malformed JSON, mismatched record metadata or ciphertext"}
         '401': {$ref: '#/components/responses/AuthError401'}
-        '403': {description: Scope, domain, key state or provider binding denied}
+        '403': {description: "Scope, domain, key state or provider binding denied"}
         '404': {description: Route unavailable when the build or runtime gate is disabled}
         '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '429': {description: Rate limited}
@@ -1838,9 +1906,9 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ProviderRecord'}
-        '400': {description: Operation failed, including malformed JSON or a supplied non-null candidate}
+        '400': {description: "Operation failed, including malformed JSON or a supplied non-null candidate"}
         '401': {$ref: '#/components/responses/AuthError401'}
-        '403': {description: Scope, domain, key state, binding or downgrade denied}
+        '403': {description: "Scope, domain, key state, binding or downgrade denied"}
         '404': {description: Route unavailable when the build or runtime gate is disabled}
         '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '429': {description: Rate limited}
@@ -1891,9 +1959,9 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ProviderRecord'}
-        '400': {description: Operation failed, including malformed JSON, invalid candidate or unequal plaintext}
+        '400': {description: "Operation failed, including malformed JSON, invalid candidate or unequal plaintext"}
         '401': {$ref: '#/components/responses/AuthError401'}
-        '403': {description: Scope, domain, key state, binding or downgrade denied}
+        '403': {description: "Scope, domain, key state, binding or downgrade denied"}
         '404': {description: Route unavailable when the build or runtime gate is disabled}
         '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
         '429': {description: Rate limited}
