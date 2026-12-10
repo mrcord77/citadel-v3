@@ -121,6 +121,17 @@ jobs:
       - name: Verify historical key version metadata and tenant isolation
         run: python3 scripts/security/version_metadata.py target/debug/citadel-api
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: citadel-kem/go.mod
+          cache-dependency-path: citadel-kem/go.sum
+
+      - name: Verify historical public keys with Rust and independent Go signatures checks
+        run: |
+          cargo build --locked -p citadel-signer --example verify_public
+          (cd citadel-kem && go build -mod=readonly -o "$RUNNER_TEMP/verify-mldsa65" ./interop/verify-mldsa65)
+          python3 scripts/security/version_public_keys.py target/debug/citadel-api target/debug/examples/verify_public "$RUNNER_TEMP/public-keys.json" "$RUNNER_TEMP/verify-mldsa65"
+
       - name: Verify version authority across service processes
         run: python3 scripts/security/version_authority.py target/debug/citadel-api
 
@@ -163,6 +174,9 @@ jobs:
 
       - name: Verify retained backups preserve historical wrapping dependencies
         run: python3 scripts/security/retained_wrapping_dependencies.py target/debug/citadel-api target/debug/citadel --output "$RUNNER_TEMP/retained-wrapping-dependencies.json"
+
+      - name: Verify file writer fencing and managed-message recovery
+        run: python3 scripts/security/file_state_recovery.py target/debug/citadel-api --output "$RUNNER_TEMP/file-state-recovery.json"
 
   # ── Volume and stress tests ──────────────────────────────────────────
   stress-tests:

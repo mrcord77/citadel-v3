@@ -368,6 +368,72 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v2/kms/algorithms:
+    get:
+      summary: List native keystore algorithm contracts
+      description: Requires read scope. Optional external provider capabilities use their own boundaries.
+      responses:
+        '200':
+          description: Existing native algorithms and their operation semantics
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [scope, algorithms]
+                additionalProperties: false
+                properties:
+                  scope: {const: native-keystore}
+                  algorithms:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, purposes, format, operations, generation]
+                      properties:
+                        id: {type: string}
+                        purposes: {type: array, items: {type: string}}
+                        format: {type: string}
+                        operations: {type: array, items: {type: string}}
+                        generation: {type: boolean}
+        '401':
+          $ref: '#/components/responses/AuthError401'
+        '403':
+          description: Required read scope denied
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
+  /api/v2/kms/keys/{id}/versions/{version}/public-key:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+      - {name: version, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 4294967295}}
+    get:
+      summary: Export the public key of a retained signing version
+      description: Requires read scope and domain access. Enabled versions of active or rotated ML-DSA-65 signing keys only. SHA-256 covers the decoded public bytes.
+      responses:
+        '200':
+          description: Historical or current signing public key
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, version, purpose, algorithm, format, encoding, public_key_hex, public_key_bytes, sha256]
+                properties:
+                  key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+                  version: {type: integer, minimum: 1}
+                  purpose: {const: asymmetric-sign}
+                  algorithm: {const: ml-dsa-65}
+                  format: {const: FIPS-204-raw}
+                  encoding: {const: hex}
+                  public_key_hex: {type: string, pattern: '^[0-9a-f]{3904}$'}
+                  public_key_bytes: {const: 1952}
+                  sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        '401':
+          $ref: '#/components/responses/AuthError401'
+        '403':
+          description: Required read scope denied
+        '404':
+          description: Public key unavailable, including wrong purpose, domain, state or version
+        '503':
+          description: Storage, malformed public bytes, authorization authority or admission unavailable
   /api/v1/revocations/keys/{id}:
     parameters:
       - name: id
