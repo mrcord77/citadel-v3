@@ -42,6 +42,30 @@ cmp invoice.txt recovered.txt
 
 Revoking a reader blocks that identity. Revoking the bucket's key blocks even a surviving reader from opening objects encrypted under that key. The application database retains ciphertext. Protect access to the local database, its assignment records, the credential environment, and any recovered files. The example uses UTF-8 objects and a single SQLite database. This is a self-hosted integration. The [functional rehearsal](scripts/security/managed_objects_recovery.py) also checks key rotation, cross-domain denial, object substitution and restart.
 
+### Client-side envelope encryption with Tink
+
+The [Tink adapter](examples/tink_envelope.py) lets an application encrypt binary
+data locally using upstream Tink's AES-256-GCM envelope primitive. For each
+encryption Tink generates a fresh data key. Citadel protects that key with the
+assigned native record key. Only the serialized data key crosses the record API.
+Keep the resource ID, associated data, wrapping key ID and the returned Tink
+ciphertext for recovery. The key-wrapping context is specific to this adapter.
+
+Install `tink==1.16.1` in the application environment. Configure its HTTPS origin
+and scoped credential as in the SQLite example. Use the writer for encryption
+and the reader for decryption. The example CLI buffers one file in memory.
+
+```sh
+python3 examples/tink_envelope.py encrypt "$CITADEL_DATA_KEY_ID" billing/receipt --aad generation-2 < receipt.pdf > receipt.tink
+python3 examples/tink_envelope.py decrypt "$CITADEL_DATA_KEY_ID" billing/receipt --aad generation-2 < receipt.tink > recovered.pdf
+cmp receipt.pdf recovered.pdf
+```
+
+Citadel checks access on each unwrap. The application is responsible for protecting
+its plaintext and in-process data keys. The recovery test exercises a 3 MiB object,
+key rotation, restart, reader revocation, wrapping-key revocation, incorrect
+associated data, wrong resource and modified ciphertext. [Tink client-side KMS documentation](https://developers.google.com/tink/client-side-encryption).
+
 ## Provider-backed records and wrapping keys
 
 Build the Linux API with `--features hqc-records` when using the experimental X-Wing/HQC path. Enroll providers and give the API the operator-controlled binding manifests. A default Cargo or Docker build does not enable this feature.

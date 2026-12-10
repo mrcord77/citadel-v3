@@ -129,6 +129,12 @@ jobs:
       - name: Exercise the SQLite customer-key application across restart and revocation
         run: python3 scripts/security/managed_objects_recovery.py target/debug/citadel-api
 
+      - name: Verify client-side encryption with upstream Tink and native Citadel
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tink-env"
+          "$RUNNER_TEMP/tink-env/bin/pip" install --only-binary=:all: tink==1.16.1
+          "$RUNNER_TEMP/tink-env/bin/python" scripts/security/tink_envelope_recovery.py target/debug/citadel-api
+
       - name: Verify tenant-shared request admission across restarts
         run: python3 scripts/security/tenant_admission.py target/debug/citadel-api
 
