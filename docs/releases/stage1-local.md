@@ -2,6 +2,19 @@
 
 Applications can use scoped credentials to protect stored records and can continue reading authorized historical records across a key rotation. The following results describe local development builds. The human review is scheduled after Stage 1 engineering.
 
+## Recent functional checks
+
+The following revisions have local evidence on one physical host. Use the revision in each row when interpreting a result.
+
+| User-visible change | What the test showed |
+|---|---|
+| Expiry during an operation | At `45eeea7` an operation that waited past its authorization period withheld the result. All 12 tests failed on the previous implementation and passed on the repair, including a fresh retry on the same single-use ciphertext. [Execution authorization](../EXECUTION_AUTHORIZATION.md) |
+| Audit history at recovery | At `3322bc3` an operator could require the API to match a prefix retained outside the service. On Linux and in a guest, ten invalid restart conditions were refused and restoring the correct files recovered the exact invoice. Publication and storage of the observation are operator responsibilities. [Recovery procedure](../FILE_STATE_RECOVERY.md) |
+| Review of lifecycle code | At `3d1b03c` the wrapping-migration and lifecycle methods moved into dedicated modules. The method bodies matched the previous revision. The workspace passed 606 tests with ten default skips. Two guest boots recovered both archives and denied revoked access with the source disk detached. [Review scope](../STAGE1_REVIEW_SCOPE.md) |
+| Protected and legacy database namespaces | At `5d5c773` the database profile passed 104 protected replay checks, 54 legacy checks, 234 joint catalog and replay checks, and 19 mixed-namespace checks. [Replay recovery](../POSTGRES_REPLAY.md) |
+
+## Earlier qualification by revision
+
 | What was exercised | Observed result | Revision and scope |
 |---|---|---|
 | Interrupted master-key change | A fresh Linux guest resumed the change. A third guest recovered both archives with the source disk detached. The expected records matched, and revoked credentials, revoked keys and repeated single-use claims were denied. | Candidate `9ddf817`, three KVM guests on one host. [Recovery procedure](../CLEAN_VM_RECOVERY.md) |
