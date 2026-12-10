@@ -1,4 +1,4 @@
-//! Explicit one-shot rotation. Persisted schedule state belongs to the keystore.
+//! Explicit one-shot and periodic software rotation. Persisted schedule state belongs to the keystore.
 use super::*;
 use citadel_keystore::{ScheduledRotation, ScheduledRotationStatus};
 use std::collections::BTreeMap;
@@ -59,7 +59,7 @@ impl Scheduler {
                     Queued {
                         operation_id: schedule.operation_id.clone(),
                         scheduled_revision: schedule.scheduled_revision,
-                        rotate_at: schedule.rotate_at,
+                        rotate_at: schedule.due_at(),
                     },
                 );
             }
@@ -120,6 +120,8 @@ pub(super) struct ScheduleRequest {
     operation_id: String,
     expected_revision: u64,
     rotate_at: jiff::Timestamp,
+    #[serde(default)]
+    period_seconds: Option<u64>,
 }
 
 fn failure(status: StatusCode, message: &str) -> Response {
@@ -247,12 +249,13 @@ pub(super) async fn create(
     };
     match state
         .keystore
-        .schedule_rotation(
+        .schedule_rotation_with_period(
             &id,
             &request.operation_id,
             request.expected_revision,
             request.rotate_at,
             &current.key_id,
+            request.period_seconds,
         )
         .await
     {
@@ -349,7 +352,7 @@ async fn process_due(state: &Shared) {
         if schedule.operation_id != queued_operation
             || schedule.scheduled_revision != queued_revision
             || !matches!(schedule.status, ScheduledRotationStatus::Pending)
-            || schedule.rotate_at > jiff::Timestamp::now()
+            || schedule.due_at() > jiff::Timestamp::now()
         {
             state.rotation_scheduler.track(&key_id, &schedule);
             continue;
@@ -447,6 +450,7 @@ mod tests {
             result_version: None,
             result_revision: None,
             failure: None,
+            recurrence: None,
         }
     }
 
@@ -510,6 +514,30 @@ mod tests {
         );
         assert!(scheduler
             .due(jiff::Timestamp::from_second(101).unwrap())
+            .is_empty());
+    }
+    #[test]
+    fn recurring_queue_uses_the_persisted_next_deadline() {
+        let scheduler = scheduler(true);
+        let mut job = schedule("recurring", 1, ScheduledRotationStatus::Pending);
+        job.recurrence = Some(citadel_keystore::RotationRecurrence {
+            period_seconds: 10,
+            next_rotate_at: jiff::Timestamp::from_second(110).unwrap(),
+            expected_revision: 2,
+            completed_rotations: 1,
+        });
+        scheduler.track("key", &job);
+        assert!(scheduler
+            .due(jiff::Timestamp::from_second(109).unwrap())
+            .is_empty());
+        assert_eq!(
+            scheduler.due(jiff::Timestamp::from_second(110).unwrap()),
+            vec![("key".into(), "recurring".into(), 1)]
+        );
+        job.status = ScheduledRotationStatus::Cancelled;
+        scheduler.track("key", &job);
+        assert!(scheduler
+            .due(jiff::Timestamp::from_second(120).unwrap())
             .is_empty());
     }
 }

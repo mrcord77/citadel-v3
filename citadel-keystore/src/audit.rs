@@ -47,6 +47,8 @@ pub enum AuditAction {
         issuer_key_id: String,
         scheduled_revision: u64,
         rotate_at: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        period_seconds: Option<u64>,
     },
     RotationScheduleCancelled {
         operation_id: String,

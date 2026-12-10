@@ -1,4 +1,4 @@
-//! Durable one-shot rotation scheduling for a single-writer keystore.
+//! Durable one-shot and periodic rotation for a software single-writer keystore.
 use super::*;
 
 impl Keystore {
@@ -13,6 +13,31 @@ impl Keystore {
         rotate_at: Timestamp,
         issuer_key_id: &str,
     ) -> Result<ScheduledRotation, KeystoreError> {
+        self.schedule_rotation_with_period(
+            id,
+            operation_id,
+            expected_revision,
+            rotate_at,
+            issuer_key_id,
+            None,
+        )
+        .await
+    }
+
+    /// Accept one rotation or an explicit fixed cadence. An omitted period keeps
+    /// the original one-shot contract. The first eligible timestamp is immutable.
+    pub async fn schedule_rotation_with_period(
+        &self,
+        id: &KeyId,
+        operation_id: &str,
+        expected_revision: u64,
+        rotate_at: Timestamp,
+        issuer_key_id: &str,
+        period_seconds: Option<u64>,
+    ) -> Result<ScheduledRotation, KeystoreError> {
+        if let Some(period) = period_seconds {
+            next_rotation_after(rotate_at, period, rotate_at)?;
+        }
         for value in [operation_id, issuer_key_id] {
             if value.is_empty()
                 || value.len() > 128
@@ -32,6 +57,7 @@ impl Keystore {
                 if prior.expected_revision == expected_revision
                     && prior.rotate_at == rotate_at
                     && prior.issuer_key_id == issuer_key_id
+                    && prior.recurrence.as_ref().map(|r| r.period_seconds) == period_seconds
                 {
                     return Ok(prior.clone());
                 }
@@ -44,6 +70,9 @@ impl Keystore {
                     "a rotation is already pending".into(),
                 ));
             }
+        }
+        if period_seconds.is_some() {
+            self.recurring_software_custody(&meta).await?;
         }
         if meta.state != KeyState::Active {
             return Err(KeystoreError::NotActive(id.clone()));
@@ -67,6 +96,12 @@ impl Keystore {
             result_version: None,
             result_revision: None,
             failure: None,
+            recurrence: period_seconds.map(|period_seconds| RotationRecurrence {
+                period_seconds,
+                next_rotate_at: rotate_at,
+                expected_revision: scheduled_revision,
+                completed_rotations: 0,
+            }),
         };
         meta.primary_revision = scheduled_revision;
         meta.rotation_schedule = Some(schedule.clone());
@@ -81,6 +116,7 @@ impl Keystore {
                 issuer_key_id: schedule.issuer_key_id.clone(),
                 scheduled_revision,
                 rotate_at,
+                period_seconds,
             },
         ));
         Ok(schedule)
@@ -212,10 +248,10 @@ impl Keystore {
         let mut schedule =
             Self::matching_schedule(&meta, operation_id, expected_scheduled_revision)
                 .map_err(RotateError)?;
-        if schedule.status != ScheduledRotationStatus::Pending || now < schedule.rotate_at {
+        if schedule.status != ScheduledRotationStatus::Pending || now < schedule.due_at() {
             return Ok(schedule);
         }
-        if meta.primary_revision != schedule.scheduled_revision {
+        if meta.primary_revision != schedule.required_primary_revision() {
             return self
                 .store_blocked_rotation(meta, schedule, "primary revision changed")
                 .map_err(RotateError);
@@ -225,19 +261,117 @@ impl Keystore {
                 .store_blocked_rotation(meta, schedule, "key activation changed")
                 .map_err(RotateError);
         }
-        let (version, revision) = self
-            .rotate_metadata(
-                id,
-                meta,
-                Some(schedule.scheduled_revision),
-                Some(schedule.clone()),
-            )
+        if let Some(recurrence) = &schedule.recurrence {
+            match self.recurring_software_custody(&meta).await {
+                Ok(()) => {}
+                Err(error @ KeystoreError::StorageError(_)) => return Err(RotateError(error)),
+                Err(_) => {
+                    return self
+                        .store_blocked_rotation(
+                            meta,
+                            schedule,
+                            "recurring software custody unavailable",
+                        )
+                        .map_err(RotateError)
+                }
+            }
+            match recurrence.advance(schedule.rotate_at, schedule.scheduled_revision, now) {
+                Ok(next) => schedule.recurrence = Some(next),
+                Err(_) => {
+                    return self
+                        .store_blocked_rotation(
+                            meta,
+                            schedule,
+                            "recurring rotation state or timestamp invalid",
+                        )
+                        .map_err(RotateError)
+                }
+            }
+        }
+        let required_revision = schedule.required_primary_revision();
+        self.rotate_metadata(id, meta, Some(required_revision), Some(&mut schedule))
             .await?;
-        schedule.status = ScheduledRotationStatus::Completed;
-        schedule.result_version = Some(version);
-        schedule.result_revision = Some(revision);
         Ok(schedule)
     }
+
+    async fn recurring_software_custody(
+        &self,
+        metadata: &KeyMetadata,
+    ) -> Result<(), KeystoreError> {
+        if self.device_root.is_some() {
+            return Err(KeystoreError::PolicyViolation(
+                "recurring rotation requires software custody".into(),
+            ));
+        }
+        let mut current = metadata.clone();
+        for _ in 0..10 {
+            if current.state != KeyState::Active {
+                return Err(KeystoreError::PolicyViolation(
+                    "recurring rotation requires an active software hierarchy".into(),
+                ));
+            }
+            if self.live_provider(&current.id).is_some()
+                || current.versions.iter().any(|v| {
+                    matches!(
+                        v.secret_key_material,
+                        SecretKeyMaterial::LiveKek(_) | SecretKeyMaterial::DeviceWrapped(_)
+                    )
+                })
+            {
+                return Err(KeystoreError::PolicyViolation(
+                    "recurring rotation requires software custody".into(),
+                ));
+            }
+            match &current.parent_id {
+                Some(parent) => current = self.get(parent).await?,
+                None => return Ok(()),
+            }
+        }
+        Err(KeystoreError::PolicyViolation(
+            "recurring rotation hierarchy is too deep".into(),
+        ))
+    }
+}
+
+impl RotationRecurrence {
+    fn advance(
+        &self,
+        anchor: Timestamp,
+        scheduled_revision: u64,
+        now: Timestamp,
+    ) -> Result<Self, KeystoreError> {
+        if scheduled_revision.checked_add(self.completed_rotations) != Some(self.expected_revision)
+            || self.next_rotate_at < anchor
+            || (self.completed_rotations == 0 && self.next_rotate_at != anchor)
+        {
+            return Err(KeystoreError::PolicyViolation(
+                "invalid recurring rotation state".into(),
+            ));
+        }
+        let mut next = self.clone();
+        next.next_rotate_at = next_rotation_after(anchor, self.period_seconds, now)?;
+        next.completed_rotations = self.completed_rotations.checked_add(1).ok_or_else(|| {
+            KeystoreError::PolicyViolation("recurring rotation count exhausted".into())
+        })?;
+        Ok(next)
+    }
+}
+
+fn next_rotation_after(
+    anchor: Timestamp,
+    period_seconds: u64,
+    now: Timestamp,
+) -> Result<Timestamp, KeystoreError> {
+    if period_seconds == 0 || now < anchor {
+        return Err(KeystoreError::PolicyViolation(
+            "invalid recurring rotation period or clock".into(),
+        ));
+    }
+    let period = i128::from(period_seconds) * 1_000_000_000;
+    let periods = (now.as_nanosecond() - anchor.as_nanosecond()) / period + 1;
+    Timestamp::from_nanosecond(anchor.as_nanosecond() + periods * period).map_err(|_| {
+        KeystoreError::PolicyViolation("next recurring rotation exceeds timestamp range".into())
+    })
 }
 
 #[cfg(test)]

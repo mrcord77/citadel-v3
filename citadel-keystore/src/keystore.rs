@@ -1909,7 +1909,7 @@ impl Keystore {
         id: &KeyId,
         mut meta: KeyMetadata,
         expected_revision: Option<u64>,
-        schedule: Option<ScheduledRotation>,
+        schedule: Option<&mut ScheduledRotation>,
     ) -> Result<(u32, u64), RotateError> {
         if meta.state != KeyState::Active {
             return Err(RotateError(KeystoreError::NotActive(id.clone())));
@@ -2052,11 +2052,17 @@ impl Keystore {
         meta.activated_at = Some(now);
         meta.rotated_at = Some(now); // records when the rotation occurred
         meta.updated_at = now;
-        if let Some(mut completed) = schedule {
-            completed.status = ScheduledRotationStatus::Completed;
+        if let Some(completed) = schedule {
+            if let Some(recurrence) = &mut completed.recurrence {
+                completed.status = ScheduledRotationStatus::Pending;
+                completed.expected_activation = meta.activated_at;
+                recurrence.expected_revision = primary_revision;
+            } else {
+                completed.status = ScheduledRotationStatus::Completed;
+            }
             completed.result_version = Some(new_version_num);
             completed.result_revision = Some(primary_revision);
-            meta.rotation_schedule = Some(completed);
+            meta.rotation_schedule = Some(completed.clone());
         }
         self.storage.put(&meta).map_err(RotateError)?; // ← single atomic write
 

@@ -5,6 +5,7 @@ the selected executables. The package includes synthetic credentials and key
 material, so retain it privately and publish only hashes and serial output.
 """
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
@@ -13,6 +14,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import time
 
 from replica_revocation import request, server
 
@@ -27,6 +29,8 @@ def environment(root, credentials, journal, checkpoint, token=None):
         env["CITADEL_API_KEYS_PATH"] = str(credentials)
     if token:
         env["CITADEL_API_KEY_HASH"] = hmac.new(root.read_bytes(), token.encode(), hashlib.sha256).hexdigest()
+    if Path("/recurring-rotation-test").exists():
+        env["CITADEL_ENABLE_SCHEDULED_ROTATION"] = "1"
     return env
 
 
@@ -130,6 +134,18 @@ def prepare(api, cli, source):
             assert status == 200, ciphertext
         native_handle = dict(path=handle_path, token=identity["api_key"], key_id=handle["key_id"],
                              plaintext_hex=invoice.hex(), blob=ciphertext)
+    rotation_policy = None
+    if Path("/recurring-rotation-test").exists():
+        with server(api, data, env) as port:
+            status, primary = request(port, "GET", f"/api/v2/kms/keys/{control}/primary", survivor)
+            assert status == 200, primary
+            policy = dict(operation_id="fresh-vm-recurring-" + secrets.token_hex(8),
+                          expected_revision=primary["primary_revision"],
+                          rotate_at=datetime.fromtimestamp(int(time.time()) + 3600, timezone.utc).isoformat(),
+                          period_seconds=86400)
+            status, result = request(port, "POST", f"/api/v2/kms/keys/{control}/rotation-schedule", survivor, policy)
+            assert status == 200 and result["schedule"]["recurrence"]["completed_rotations"] == 0, result
+            rotation_policy = result["schedule"]
     backups = [source / f"retained-{index}.ctdlbak" for index in range(2)]
     for path in backups:
         backup_command(cli, data, env, "create-native" if native_package else "create", path)
@@ -140,7 +156,8 @@ def prepare(api, cli, source):
         assert request(port, "GET", "/api/auth/keys", bootstrap)[0] == 401
     fixture = dict(survivor=survivor, survivor_id=survivor_id, revoked=bootstrap,
                    control=control, terminal=terminal, records=records,
-                   credential_probes=credential_probes, probes=probes, native_handle=native_handle)
+                   credential_probes=credential_probes, probes=probes, native_handle=native_handle,
+                   rotation_policy=rotation_policy)
     (source / "fixture.json").write_text(json.dumps(fixture))
     (source / "tokens.json").write_text(json.dumps({survivor_id: survivor}))
     manifest = dict(data_dir=str(data), master=str(root), next_master=str(source / "next.key"),
@@ -206,6 +223,10 @@ def restore(api, cli, package):
         backup_command(cli, data, env, restore_action, package / f"retained-{index}.ctdlbak")
         shutil.copy2(package / "replay.json", data / "replay.json")
         with server(api, data, env) as port:
+            if fixture.get("rotation_policy"):
+                status, result = request(port, "GET", f"/api/v2/kms/keys/{fixture['control']}/rotation-schedule", fixture["survivor"])
+                assert status == 200 and result["schedule"] == fixture["rotation_policy"], result
+                print(f"RECURRING_CLEAN_RESTORE_PASS archive={index} same_policy=true source_disk_absent=true", flush=True)
             if native_handle:
                 status, handle = request(port, "POST", native_handle["path"], native_handle["token"], {})
                 assert status == 200 and handle["key_id"] == native_handle["key_id"], (status, handle)

@@ -378,3 +378,6 @@ async fn cancellation_and_worker_publish_one_terminal_outcome() {
         assert_eq!(Some(state.primary_revision), finished.result_revision);
     }
 }
+
+#[path = "recurring_rotation_tests.rs"]
+mod recurring;

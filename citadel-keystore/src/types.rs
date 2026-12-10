@@ -614,7 +614,17 @@ impl KeyVersion {
 // Key metadata
 // ---------------------------------------------------------------------------
 
-/// Durable result of the latest one-shot rotation request for a key.
+/// Persisted cadence for a software single-writer rotation policy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RotationRecurrence {
+    pub period_seconds: u64,
+    pub next_rotate_at: Timestamp,
+    pub expected_revision: u64,
+    pub completed_rotations: u64,
+}
+
+/// Durable latest rotation request and any continuing cadence for a key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledRotation {
     pub operation_id: String,
@@ -627,6 +637,22 @@ pub struct ScheduledRotation {
     pub result_version: Option<u32>,
     pub result_revision: Option<u64>,
     pub failure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recurrence: Option<RotationRecurrence>,
+}
+
+impl ScheduledRotation {
+    pub fn due_at(&self) -> Timestamp {
+        self.recurrence
+            .as_ref()
+            .map_or(self.rotate_at, |r| r.next_rotate_at)
+    }
+
+    pub fn required_primary_revision(&self) -> u64 {
+        self.recurrence
+            .as_ref()
+            .map_or(self.scheduled_revision, |r| r.expected_revision)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
