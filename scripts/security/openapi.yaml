@@ -510,6 +510,74 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v2/kms/keys/{id}/retention:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    get:
+      summary: Read the native key's declared retention inventory
+      responses:
+        '200': {description: Key identity and current inventory or null}
+        '403': {description: Read access denied}
+        '503': {description: Inventory authority unavailable}
+    post:
+      summary: Enroll an inventory or retain or release a declared reference
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {enum: [enroll, retain, release]}
+                inventory_id: {type: string}
+                declared_complete: {type: boolean}
+                expected_revision: {type: integer, minimum: 0}
+                reference_id: {type: string}
+                kind: {enum: [record, backup, metadata]}
+                content_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                key_versions: {type: array, items: {type: integer, minimum: 1}}
+                evidence_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+              oneOf:
+                - {properties: {action: {const: enroll}}, required: [inventory_id, declared_complete]}
+                - {properties: {action: {const: retain}}, required: [reference_id, kind, content_sha256, expected_revision]}
+                - {properties: {action: {const: release}}, required: [reference_id, evidence_sha256, expected_revision]}
+      responses:
+        '200': {description: Updated inventory}
+        '400': {description: Invalid retention request}
+        '403': {description: Management access denied}
+        '404': {description: Key or feature unavailable}
+        '409': {description: Retention precondition failed}
+        '503': {description: Retention authority unavailable}
+  /api/v2/kms/keys/{id}/retirement:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    get:
+      summary: Read the key state and permanent retirement receipt
+      responses:
+        '200': {description: Key identity with state and revision and nullable retirement receipt}
+        '404': {description: Key unavailable}
+    post:
+      summary: Retire metadata for an already destroyed and unreferenced native leaf
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, expected_revision, inventory_revision]
+              properties:
+                operation_id: {type: string}
+                expected_revision: {type: integer, minimum: 0}
+                inventory_revision: {type: integer, minimum: 0}
+      responses:
+        '200': {description: Permanent retirement receipt}
+        '400': {description: Invalid retirement request}
+        '403': {description: Management access denied}
+        '404': {description: Key or feature unavailable}
+        '409': {description: Retirement precondition failed}
+        '503': {description: Retention authority unavailable}
   /api/v2/kms/tenants:
     $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants'
   /api/v2/kms/tenants/{tenant}:

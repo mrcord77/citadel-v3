@@ -654,6 +654,8 @@ pub enum VersionDestructionStatus {
 /// Complete metadata for a managed key.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeyMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retirement: Option<crate::retirement::KeyRetirement>,
     /// Unique identifier.
     pub id: KeyId,
     /// Human-readable name.

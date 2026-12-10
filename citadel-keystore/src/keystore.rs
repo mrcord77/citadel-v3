@@ -1562,6 +1562,7 @@ impl Keystore {
             primary_revision: 0,
             rotation_schedule: None,
             destruction_schedules: Default::default(),
+            retirement: None,
             usage_count: 0,
             tags: HashMap::new(),
         };
@@ -2399,6 +2400,13 @@ impl Keystore {
             }));
         }
 
+        for version in &meta.versions {
+            if !version.is_destroyed() {
+                self.storage
+                    .check_version_retention(id, version.version)
+                    .map_err(LifecycleError)?;
+            }
+        }
         for version in &mut meta.versions {
             version.secret_key_material.zeroize_and_destroy();
             version.public_key_hex.zeroize();
@@ -2409,9 +2417,8 @@ impl Keystore {
         meta.destroyed_at = Some(Timestamp::now());
         meta.updated_at = Timestamp::now();
         self.storage
-            .overwrite_key_file(id)
+            .destroy_key_metadata(&meta)
             .map_err(LifecycleError)?;
-        self.storage.put(&meta).map_err(LifecycleError)?;
         self.audit.record(AuditEvent::key_event(
             id,
             meta.key_type,
@@ -3436,6 +3443,7 @@ impl Keystore {
             primary_revision: 0,
             rotation_schedule: None,
             destruction_schedules: Default::default(),
+            retirement: None,
             usage_count: 0,
             tags: HashMap::new(),
         };
@@ -3746,3 +3754,5 @@ mod version_destruction;
 #[path = "managed_aes.rs"]
 mod managed_aes;
 pub use managed_aes::{ManagedAesBlob, ManagedAesFormat};
+#[path = "keystore_retirement.rs"]
+mod retirement;

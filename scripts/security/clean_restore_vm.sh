@@ -32,6 +32,9 @@ cp "$here/clean_restore_guest.py" "$here/replica_revocation.py" "$g/"
 if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
     cp "$here/file_state_recovery.py" "$g/"
 fi
+if [[ ${CITADEL_VM_NATIVE_RETIREMENT:-0} == 1 ]]; then
+    cp "$here/metadata_retirement_live.py" "$g/"
+fi
 cp "$inputs/inputs/virtio_blk.ko" "$g/"
 cp /usr/bin/openssl "$g/bin/"
 ldd "$api" "$cli" /usr/bin/openssl | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
@@ -129,6 +132,11 @@ if phase == 'prepare':
         receipt = json.loads(Path('/tmp/file-lifecycle.json').read_text())
         assert receipt['result'] == 'PASS'
         print('FILE_LIFECYCLE_RESULT ' + json.dumps(receipt, separators=(',', ':')), flush=True)
+    if Path('/metadata_retirement_live.py').exists():
+        run('python3', '/metadata_retirement_live.py', '/bin/citadel-api', '/bin/citadel', '/tmp/retirement.json')
+        receipt = json.loads(Path('/tmp/retirement.json').read_text())
+        assert receipt['result'] == 'PASS' and receipt['restore_checks'] == ['stale', 'missing']
+        print('NATIVE_RETIREMENT_RESULT ' + json.dumps(receipt, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
         import secrets
@@ -269,6 +277,9 @@ for phase in "${phases[@]}"; do
         grep -q "^RELEASE_GUEST_VERIFIED phase=$phase source=$RELEASE_COMMIT signature=true executed_bytes_match=true" "$results/$phase.serial.log"
     fi
 done
+if [[ ${CITADEL_VM_NATIVE_RETIREMENT:-0} == 1 ]]; then
+    grep '^NATIVE_RETIREMENT_RESULT ' "$results/prepare.serial.log" | sed 's/^NATIVE_RETIREMENT_RESULT //' > "$results/native-retirement.json"
+fi
 if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
     grep '^FILE_LIFECYCLE_RESULT ' "$results/prepare.serial.log" | sed 's/^FILE_LIFECYCLE_RESULT //' > "$results/file-lifecycle.json"
 fi
@@ -279,5 +290,5 @@ boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -
 if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
     grep -q '^RELEASE_CLEAN_VM_PASS ' "$results/restore.serial.log"
 fi
-(cd "$results"; find overlay -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum *.serial.log *.host-exit *.raw environment.txt; if [[ -f file-lifecycle.json ]]; then sha256sum file-lifecycle.json; fi) >"$results/SHA256SUMS"
+(cd "$results"; find overlay -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum *.serial.log *.host-exit *.raw environment.txt; if [[ -f file-lifecycle.json ]]; then sha256sum file-lifecycle.json; fi; if [[ -f native-retirement.json ]]; then sha256sum native-retirement.json; fi) >"$results/SHA256SUMS"
 echo "CLEAN_RESTORE_VM_PASS distinct_boots=$boots source_disk_detached=true"

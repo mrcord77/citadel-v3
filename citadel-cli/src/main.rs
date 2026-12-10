@@ -147,6 +147,35 @@ async fn main() {
         std::process::exit(commands::dependents::run(&ctx, id, *version));
     }
 
+    if let Commands::Key { action } = &cli.command {
+        let result = match action {
+            key::KeyAction::Retire {
+                id,
+                operation_id,
+                expected_revision,
+                inventory_revision,
+                confirm,
+            } => Some(
+                commands::retirement::retire(
+                    &ctx,
+                    id,
+                    operation_id,
+                    *expected_revision,
+                    *inventory_revision,
+                    *confirm,
+                )
+                .await,
+            ),
+            key::KeyAction::Retention { id, action } => {
+                Some(commands::retirement::retention(&ctx, id, action).await)
+            }
+            _ => None,
+        };
+        if let Some(result) = result {
+            std::process::exit(result);
+        }
+    }
+
     let writes_store = match &cli.command {
         Commands::Key { action } => !matches!(
             action,

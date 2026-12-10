@@ -40,6 +40,7 @@ mod credential_conditions;
 mod key_versions;
 mod mac_operations;
 mod managed_aes;
+mod metadata_retirement;
 mod rotation_schedule;
 mod version_destruction;
 #[cfg(feature = "workload-tokens")]
@@ -3664,6 +3665,14 @@ async fn build_app_for_store(data_dir: String, rate_rps: f64, rate_burst: u32) -
     };
     let app = app
         .merge(collections::routes())
+        .route(
+            "/api/v2/kms/keys/:id/retention",
+            get(metadata_retirement::get_inventory).post(metadata_retirement::change_inventory),
+        )
+        .route(
+            "/api/v2/kms/keys/:id/retirement",
+            get(metadata_retirement::get_retirement).post(metadata_retirement::retire),
+        )
         .route(
             "/api/v2/kms/algorithms",
             get(algorithm_contracts::algorithms),

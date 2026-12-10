@@ -266,6 +266,14 @@ pub fn validate_wrapping_graph(keys: &[KeyMetadata]) -> Vec<GraphViolation> {
     let by_id: HashMap<&str, &KeyMetadata> = keys.iter().map(|k| (k.id.as_str(), k)).collect();
 
     for key in keys {
+        // Compacted public tombstones retain identity and the original Domain,
+        // with no remaining wrapping material to classify as a live hierarchy.
+        if key.retirement.is_some()
+            && key.state == KeyState::Destroyed
+            && key.versions.iter().all(|version| version.is_destroyed())
+        {
+            continue;
+        }
         let role = KeyRole::from(key.key_type);
 
         // Get the current version's parent reference.

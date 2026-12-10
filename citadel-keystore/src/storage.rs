@@ -52,6 +52,47 @@ pub trait StorageBackend: Send + Sync {
             "retained AES usage authority required".into(),
         ))
     }
+    fn check_version_retention(&self, _id: &KeyId, _version: u32) -> Result<(), KeystoreError> {
+        Ok(())
+    }
+    /// Publish a terminal record and perform the backend's erasure procedure.
+    /// The file backend overrides this to avoid corrupting current metadata if
+    /// its independent authority refuses or a publication fails.
+    fn destroy_key_metadata(&self, metadata: &KeyMetadata) -> Result<(), KeystoreError> {
+        self.overwrite_key_file(&metadata.id)?;
+        self.put(metadata)
+    }
+
+    fn retention_inventory(
+        &self,
+        _id: &KeyId,
+    ) -> Result<Option<crate::retirement::RetentionInventory>, KeystoreError> {
+        Err(KeystoreError::PolicyViolation(
+            "retained metadata authority unsupported".into(),
+        ))
+    }
+    fn change_retention_inventory(
+        &self,
+        _id: &KeyId,
+        _change: &crate::retirement::RetentionChange,
+        _actor: &str,
+        _now: jiff::Timestamp,
+    ) -> Result<crate::retirement::RetentionInventory, KeystoreError> {
+        Err(KeystoreError::PolicyViolation(
+            "retained metadata authority unsupported".into(),
+        ))
+    }
+    fn retire_metadata(
+        &self,
+        _expected: &KeyMetadata,
+        _request: &crate::retirement::RetirementRequest,
+        _now: jiff::Timestamp,
+    ) -> Result<KeyMetadata, KeystoreError> {
+        Err(KeystoreError::PolicyViolation(
+            "retained metadata authority unsupported".into(),
+        ))
+    }
+
     /// Whether this backend retains permanent version denials independently of
     /// recoverable key metadata. Custom backends must explicitly implement this.
     fn retains_version_denials(&self) -> bool {
@@ -97,6 +138,9 @@ fn resolve_domain(
     for depth in 0..MAX_DEPTH {
         let meta = read(&current)?.ok_or_else(|| KeystoreError::KeyNotFound(current.clone()))?;
         validate(&meta)?;
+        if let Some(receipt) = &meta.retirement {
+            return Ok(receipt.domain_id.clone());
+        }
         match meta.key_type {
             KeyType::Domain => return Ok(meta.id),
             KeyType::Root => {
@@ -271,6 +315,49 @@ impl FileBackend {
         Self::open(dir.to_path_buf(), Some(authority)).unwrap()
     }
 
+    /// Read current public metadata with the configured independently retained
+    /// denials and retirement tombstones. Never creates a store, marker or audit.
+    pub fn inspect_effective_keys(dir: &Path) -> Result<Vec<KeyMetadata>, KeystoreError> {
+        let mut keys = Self::inspect_keys(dir)?;
+        match Revocations::configured().map_err(journal_error)? {
+            Some(authority) => {
+                authority.check_location(dir).map_err(journal_error)?;
+                let history = authority.snapshot().map_err(journal_error)?;
+                let deployment = std::fs::read_to_string(dir.join(".revocation-authority"))
+                    .map_err(journal_error)?;
+                if deployment != history.deployment() {
+                    return Err(journal_error(
+                        "key directory belongs to a different authority",
+                    ));
+                }
+                for key in &mut keys {
+                    history.apply_requests(key);
+                }
+                for tombstone in history.retired_keys() {
+                    if !keys.iter().any(|key| key.id == tombstone.id) {
+                        keys.push(tombstone.clone());
+                    }
+                }
+                if keys.iter().any(|key| history.blocks(key)) {
+                    return Err(journal_error("metadata conflicts with current authority"));
+                }
+            }
+            None => {
+                if dir
+                    .join(".revocation-authority")
+                    .try_exists()
+                    .map_err(journal_error)?
+                    || keys.iter().any(|key| key.retirement.is_some())
+                {
+                    return Err(journal_error(
+                        "current metadata inspection requires its authority",
+                    ));
+                }
+            }
+        }
+        Ok(keys)
+    }
+
     fn history(&self) -> Result<Option<History>, KeystoreError> {
         self.revocations
             .as_ref()
@@ -284,7 +371,19 @@ impl FileBackend {
         id: &KeyId,
         history: Option<&History>,
     ) -> Result<Option<KeyMetadata>, KeystoreError> {
+        if let Some(tombstone) = history.and_then(|history| history.retired_key(id)) {
+            return Ok(Some(tombstone.clone()));
+        }
         let mut key = Self::inspect_key(&self.dir, id)?;
+        if history.is_none()
+            && key
+                .as_ref()
+                .is_some_and(|metadata| metadata.retirement.is_some())
+        {
+            return Err(journal_error(
+                "retirement requires its independent authority",
+            ));
+        }
         if let (Some(history), Some(key)) = (history, &mut key) {
             history.apply_requests(key);
             if history.blocks(key) {
@@ -432,6 +531,37 @@ impl StorageBackend for FileBackend {
             .reserve_managed_aes_usage(id.as_str(), observed, limit)
             .map_err(journal_error)
     }
+    fn check_version_retention(&self, id: &KeyId, version: u32) -> Result<(), KeystoreError> {
+        self.check_retained_version(id, version)
+    }
+    fn destroy_key_metadata(&self, metadata: &KeyMetadata) -> Result<(), KeystoreError> {
+        self.put(metadata)
+    }
+
+    fn retention_inventory(
+        &self,
+        id: &KeyId,
+    ) -> Result<Option<crate::retirement::RetentionInventory>, KeystoreError> {
+        self.read_retention_inventory(id)
+    }
+    fn change_retention_inventory(
+        &self,
+        id: &KeyId,
+        change: &crate::retirement::RetentionChange,
+        actor: &str,
+        now: jiff::Timestamp,
+    ) -> Result<crate::retirement::RetentionInventory, KeystoreError> {
+        self.edit_retention_inventory(id, change, actor, now)
+    }
+    fn retire_metadata(
+        &self,
+        expected: &KeyMetadata,
+        request: &crate::retirement::RetirementRequest,
+        now: jiff::Timestamp,
+    ) -> Result<KeyMetadata, KeystoreError> {
+        self.compact_retired_metadata(expected, request, now)
+    }
+
     fn retains_version_denials(&self) -> bool {
         self.revocations.is_some()
     }
@@ -460,10 +590,59 @@ impl StorageBackend for FileBackend {
             .mutation_lock
             .lock()
             .map_err(|_| KeystoreError::StorageError("mutation lock poisoned".into()))?;
-        if let Some(authority) = &self.revocations {
-            authority.before_put(meta).map_err(journal_error)?;
-        }
         let path = self.key_path(&meta.id);
+        let predecessor = if meta.state == KeyState::Destroyed {
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if !metadata.is_file() => {
+                    return Err(KeystoreError::StorageError(
+                        "terminal predecessor must be a regular file".into(),
+                    ))
+                }
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(KeystoreError::StorageError(error.to_string()))
+                }
+                _ => {}
+            }
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+            }
+            match options.open(&path) {
+                Ok(file) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        if file
+                            .metadata()
+                            .map_err(|error| KeystoreError::StorageError(error.to_string()))?
+                            .nlink()
+                            != 1
+                        {
+                            return Err(KeystoreError::StorageError(
+                                "terminal predecessor cannot have external hard links".into(),
+                            ));
+                        }
+                    }
+                    Some(file)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    return Err(KeystoreError::StorageError(format!(
+                        "open terminal predecessor: {error}"
+                    )))
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(authority) = &self.revocations {
+            authority
+                .before_put(meta)
+                .map_err(retirement::authority_error)?;
+        }
         let json = serde_json::to_string_pretty(meta)
             .map_err(|e| KeystoreError::StorageError(format!("serialize: {}", e)))?;
         // Atomic write: write to temp file with restricted permissions (0600), then rename.
@@ -487,6 +666,11 @@ impl StorageBackend for FileBackend {
             }
         }
 
+        if let Some(predecessor) = predecessor {
+            retirement::scrub_predecessor(predecessor).map_err(|error| {
+                KeystoreError::StorageError(format!("terminal predecessor scrub: {error}"))
+            })?;
+        }
         Ok(())
     }
 
@@ -511,11 +695,21 @@ impl StorageBackend for FileBackend {
             for k in &mut keys {
                 history.apply_requests(k);
             }
+            for tombstone in history.retired_keys() {
+                if !keys.iter().any(|key| key.id == tombstone.id) {
+                    keys.push(tombstone.clone());
+                }
+            }
             if keys.iter().any(|key| history.blocks(key)) {
                 return Err(journal_error(
                     "local inventory conflicts with revocation history",
                 ));
             }
+        }
+        if self.revocations.is_none() && keys.iter().any(|key| key.retirement.is_some()) {
+            return Err(journal_error(
+                "retirement requires its independent authority",
+            ));
         }
         Ok(keys)
     }
@@ -598,6 +792,7 @@ mod file_backend_concurrency_tests {
             primary_revision: 0,
             rotation_schedule: None,
             destruction_schedules: Default::default(),
+            retirement: None,
             usage_count,
             tags: HashMap::new(),
         }
@@ -782,3 +977,6 @@ mod file_backend_concurrency_tests {
         assert!(!temp.path().join("concurrent-put.tmp").exists());
     }
 }
+
+#[path = "storage_retirement.rs"]
+mod retirement;
