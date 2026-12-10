@@ -96,7 +96,7 @@ components:
 
     EncryptedBlob:
       type: object
-      required: [key_id, key_version, ciphertext_hex]
+      required: [key_id, key_version, ciphertext_hex, encrypted_at]
       properties:
         key_id:
           type: string
@@ -106,9 +106,81 @@ components:
         ciphertext_hex:
           type: string
           pattern: '^[0-9a-fA-F]+$'
-        nonce_hex:
+        encrypted_at:
           type: string
-          pattern: '^[0-9a-fA-F]+$'
+          format: date-time
+          description: Timestamp serialized by the keystore when the blob was created.
+
+    ProviderRecord:
+      type: object
+      additionalProperties: false
+      required: [format, provider_version, protected_key, payload_hex]
+      description: |
+        Provider-backed stored record. The format and enrolled provider versions
+        must match the configured binding. Internal release hashes are returned
+        as response headers and are absent from this object.
+      allOf:
+        - if:
+            properties:
+              format: {const: citadel-record-xwing-hqc1-v51-exp01}
+          then:
+            required: [hqc_version]
+            properties:
+              hqc_version: {type: string}
+          else:
+            properties:
+              hqc_version: {type: 'null'}
+      properties:
+        format:
+          type: string
+          enum: [citadel-record-xwing-v2, citadel-record-xwing-hqc1-v51-exp01]
+        provider_version:
+          type: string
+          pattern: '^xwing-[0-9a-f]{64}$'
+        hqc_version:
+          type: [string, 'null']
+          pattern: '^hqc-1-v5\.1-[0-9a-f]{64}$'
+          description: Required by a configured dual-provider binding and omitted for X-Wing alone.
+        protected_key:
+          $ref: '#/components/schemas/EncryptedBlob'
+        payload_hex:
+          type: string
+          maxLength: 1048632
+          pattern: '^[0-9a-fA-F]*$'
+
+    ProviderRecordRead:
+      type: object
+      additionalProperties: false
+      required: [blob, aad, context]
+      properties:
+        blob:
+          $ref: '#/components/schemas/ProviderRecord'
+        aad: {type: string}
+        context: {type: string}
+
+    ProviderRecordMigration:
+      type: object
+      additionalProperties: false
+      required: [blob, aad, context, destination_key_id]
+      properties:
+        blob:
+          oneOf:
+            - $ref: '#/components/schemas/ProviderRecord'
+            - allOf:
+                - $ref: '#/components/schemas/EncryptedBlob'
+              not:
+                required: [format]
+          description: A provider-backed record or a v1 stored-record envelope. Legacy single-use messages are rejected.
+        candidate:
+          anyOf:
+            - $ref: '#/components/schemas/ProviderRecord'
+            - {type: 'null'}
+          description: Optional prepared replacement for migrate. Prepare rejects a non-null candidate.
+        aad: {type: string}
+        context: {type: string}
+        destination_key_id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
 
     SignReq:
       type: object
@@ -768,6 +840,166 @@ paths:
           $ref: '#/components/responses/UnsupportedMedia415'
         '422':
           $ref: '#/components/responses/UnprocessableEntity422'
+
+  /api/v2/keys/{id}/records/{record_id}/encrypt:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+      - {name: record_id, in: path, required: true, schema: {type: string, minLength: 1}}
+    post:
+      summary: Encrypt a record using its enrolled X-Wing or experimental dual-provider binding
+      description: |
+        Available only on Linux with the kem-records feature and nonempty
+        CITADEL_KEM_BINDINGS. HQC additionally requires hqc-records. The
+        caller needs record-write scope and access to the bound key's domain.
+        Plaintext is limited to 524288 UTF-8 bytes; combined AAD and context
+        are limited to 65536 UTF-8 bytes. Store the returned record for reads.
+      x-citadel-feature: kem-records
+      x-citadel-runtime-gate: nonempty CITADEL_KEM_BINDINGS
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EncryptReq'}
+      responses:
+        '200':
+          description: Encrypted provider-backed record
+          headers:
+            citadel-xwing-ciphertext-sha256:
+              description: SHA-256 of the X-Wing ciphertext for release authorization.
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+            citadel-hqc-ciphertext-sha256:
+              description: SHA-256 of the HQC ciphertext, present for a dual-provider binding.
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProviderRecord'}
+        '400': {description: Operation failed}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Scope, domain, key state or provider binding denied}
+        '404': {description: Route unavailable when the build or runtime gate is disabled}
+        '413': {description: Plaintext, associated strings or request body exceeds its limit}
+        '415': {$ref: '#/components/responses/UnsupportedMedia415'}
+        '422': {$ref: '#/components/responses/UnprocessableEntity422'}
+        '429': {description: Rate limited}
+        '503': {description: Credential authority, audit health or enrolled provider unavailable}
+
+  /api/v2/records/{record_id}/decrypt:
+    parameters:
+      - {name: record_id, in: path, required: true, schema: {type: string, minLength: 1}}
+    post:
+      summary: Read a provider-backed record
+      description: |
+        Available only on Linux with kem-records and nonempty CITADEL_KEM_BINDINGS.
+        Requires record-read scope and the bound domain. The record ID, AAD,
+        context, record format and provider versions must match the original
+        write. Dual-provider records require both providers to participate.
+      x-citadel-feature: kem-records
+      x-citadel-runtime-gate: nonempty CITADEL_KEM_BINDINGS
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProviderRecordRead'}
+      responses:
+        '200':
+          description: Authenticated UTF-8 plaintext
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plaintext]
+                properties:
+                  plaintext: {type: string}
+        '400': {description: Operation failed, including malformed JSON, mismatched record metadata or ciphertext}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Scope, domain, key state or provider binding denied}
+        '404': {description: Route unavailable when the build or runtime gate is disabled}
+        '413': {description: Request body exceeds its limit}
+        '429': {description: Rate limited}
+        '503': {description: Credential authority, audit health or enrolled provider unavailable}
+
+  /api/v2/records/{record_id}/migrate/prepare:
+    parameters:
+      - {name: record_id, in: path, required: true, schema: {type: string, minLength: 1}}
+    post:
+      summary: Prepare a replacement provider-backed record for migration
+      description: |
+        Linux, kem-records and nonempty CITADEL_KEM_BINDINGS are required.
+        The caller needs both record-read and record-write scope. Source and
+        destination must be authorized in the same domain. A non-null candidate
+        is rejected. The server authenticates the source and seals a replacement
+        under the destination binding. It returns the replacement and release
+        ciphertext hashes for a later migrate call. The application retains the
+        source until migration verifies the candidate. A dual-provider source
+        cannot move to an X-Wing-only binding.
+      x-citadel-feature: kem-records
+      x-citadel-runtime-gate: nonempty CITADEL_KEM_BINDINGS
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProviderRecordMigration'}
+      responses:
+        '202':
+          description: Prepared replacement; destination read verification is pending
+          headers:
+            citadel-xwing-ciphertext-sha256:
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+            citadel-hqc-ciphertext-sha256:
+              description: Present for a dual-provider destination binding.
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProviderRecord'}
+        '400': {description: Operation failed, including malformed JSON or a supplied non-null candidate}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Scope, domain, key state, binding or downgrade denied}
+        '404': {description: Route unavailable when the build or runtime gate is disabled}
+        '413': {description: Request body exceeds its limit}
+        '429': {description: Rate limited}
+        '503': {description: Credential authority, audit health or enrolled provider unavailable}
+
+  /api/v2/records/{record_id}/migrate:
+    parameters:
+      - {name: record_id, in: path, required: true, schema: {type: string, minLength: 1}}
+    post:
+      summary: Authenticate and verify a replacement provider-backed record
+      description: |
+        Linux, kem-records and nonempty CITADEL_KEM_BINDINGS are required.
+        Both record-read and record-write scope are required for the source and
+        destination in the same domain. Supply candidate to verify a prepared
+        replacement, or omit it to seal and verify a new replacement. The server
+        decrypts both source and replacement and compares their plaintext.
+        The caller must conditionally replace its stored source with the returned
+        record to preserve concurrent application edits. A dual-provider source
+        cannot move to an X-Wing-only binding.
+      x-citadel-feature: kem-records
+      x-citadel-runtime-gate: nonempty CITADEL_KEM_BINDINGS
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProviderRecordMigration'}
+      responses:
+        '200':
+          description: Replacement record verified against the source plaintext
+          headers:
+            citadel-xwing-ciphertext-sha256:
+              description: Present when a new replacement is sealed in this call.
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+            citadel-hqc-ciphertext-sha256:
+              description: Present when a new dual-provider replacement is sealed in this call.
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProviderRecord'}
+        '400': {description: Operation failed, including malformed JSON, invalid candidate or unequal plaintext}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Scope, domain, key state, binding or downgrade denied}
+        '404': {description: Route unavailable when the build or runtime gate is disabled}
+        '413': {description: Request body exceeds its limit}
+        '429': {description: Rate limited}
+        '503': {description: Credential authority, audit health or enrolled provider unavailable}
 
   /api/keys/{id}/sign:
     parameters:
