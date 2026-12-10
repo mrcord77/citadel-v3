@@ -17,7 +17,50 @@ def ring_path(tenant, project, location, ring):
     return f"/api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys"
 
 
-def report(get, path, max_age_days, *, page_size=50, now=None, include_rotation_schedules=False):
+def version_lifecycle(get, kid, primary, page_size, now):
+    path = f"/api/v2/kms/keys/{kid}/versions"
+    versions = []
+    tokens = set()
+    query = {"page_size": page_size}
+    while True:
+        page = get(path + "?" + urlencode(query))
+        for item in page["versions"]:
+            number = item["version"]
+            if (item["key_id"] != kid or type(number) is not int or number < 1
+                    or (versions and number <= versions[-1]["version"])
+                    or item["current"] is not (number == primary)):
+                raise ValueError("inconsistent version history; repeat the report")
+            response = get(f"{path}/{number}/destruction")
+            if response["key_id"] != kid or response["version"] != number:
+                raise ValueError("destruction status belongs to a different version")
+            record = {"version": number, "current": item["current"], "disabled": item["disabled"],
+                      "purpose": item["inventory"]["purpose"], "algorithm": item["inventory"]["algorithm"],
+                      "destruction": None, "alerts": []}
+            job = response["destruction"]
+            if job is not None:
+                status = job["status"]
+                if status not in {"awaiting_approval", "approved", "restored", "destroyed"}:
+                    raise ValueError("unknown destruction status")
+                deadline = dt.datetime.fromisoformat(job["destroy_at"].replace("Z", "+00:00"))
+                record["destruction"] = {"status": status, "destroy_at": deadline.isoformat()}
+                if status == "awaiting_approval":
+                    record["alerts"].append("destruction-awaiting-approval")
+                elif status == "approved" and deadline <= now:
+                    record["alerts"].append("destruction-due")
+            versions.append(record)
+        token = page["next_page_token"]
+        if token is None:
+            if not any(row["current"] for row in versions):
+                raise ValueError("primary absent from version history; repeat the report")
+            return versions
+        if not isinstance(token, str) or not token or token in tokens:
+            raise ValueError("invalid or repeated version continuation")
+        tokens.add(token)
+        query["page_token"] = token
+
+
+def report(get, path, max_age_days, *, page_size=50, now=None, include_rotation_schedules=False,
+           include_version_lifecycle=False):
     if max_age_days < 0 or not 1 <= page_size <= 100:
         raise ValueError("invalid age or page size")
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -53,6 +96,8 @@ def report(get, path, max_age_days, *, page_size=50, now=None, include_rotation_
             rows.append(dict(key_id=kid, primary_version=version, state=key["state"], usage_count=key["usage_count"],
                              age_days=age, purpose=current["inventory"]["purpose"],
                              algorithm=current["inventory"]["algorithm"], alerts=flags))
+            if include_version_lifecycle:
+                rows[-1]["versions"] = version_lifecycle(get, kid, version, page_size, now)
             if include_rotation_schedules:
                 record = get(f"/api/v2/kms/keys/{kid}/rotation-schedule")
                 if record["key_id"] != kid:
@@ -85,6 +130,8 @@ if __name__ == "__main__":
     parser.add_argument("--max-age-days", required=True, type=int)
     parser.add_argument("--include-rotation-schedules", action="store_true",
                         help="read the scheduled-rotation endpoint for each key and flag due or blocked jobs")
+    parser.add_argument("--include-version-lifecycle", action="store_true",
+                        help="read each listed version's algorithm, disabled state and destruction status")
     args = parser.parse_args()
     origin = os.environ["CITADEL_API_URL"].rstrip("/")
     url = urlsplit(origin)
@@ -96,4 +143,5 @@ if __name__ == "__main__":
         with client.open(req,timeout=30) as response:
             return json.load(response)
     print(json.dumps(report(read, ring_path(args.tenant,args.project,args.location,args.ring), args.max_age_days,
-                            include_rotation_schedules=args.include_rotation_schedules),indent=2))
+                            include_rotation_schedules=args.include_rotation_schedules,
+                            include_version_lifecycle=args.include_version_lifecycle),indent=2))

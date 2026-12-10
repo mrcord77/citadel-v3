@@ -21,7 +21,7 @@ Key bindings use the same tenant authorization, bounded pages and optimistic lab
 
 Catalog format 1 is accepted on upgrade. The first ring binding publishes catalog format 2 atomically, preserving existing collection records. Startup validates every parent path, native key ID and unique ring binding. Earlier executables refuse catalog format 2. Restore an explicitly qualified earlier snapshot before an executable rollback. Catalog publication and the native keystore remain separate local metadata stores. The catalog also holds a process-lifetime file lease. Backups and restores must retain the catalog alongside native keys. Restoring an older catalog can lose later bindings; cross-store restore and rollback authority are A4 integration work.
 
-Run the Linux scenario `python3 scripts/security/ring_key_metadata.py target/debug/citadel-api` to verify native ownership, immutable binding, competing creates and patches, exact historical message recovery across rotation and restart, current metadata, denial of revoked or mismatched callers, and the process-lifetime catalog lease.
+Run the Linux scenario `python3 scripts/security/ring_key_metadata.py target/debug/citadel-api` with the matching `citadel` CLI beside the API binary to initialize disposable retained denials and verify native ownership, immutable binding, competing creates and patches, exact historical message recovery across rotation and restart, current metadata, denial of revoked or mismatched callers, and the process-lifetime catalog lease.
 
 POST accepts `{"id":"accounts","labels":{"team":"finance"}}`. IDs are immutable, contain 1–63 lowercase ASCII letters, digits, underscores or hyphens, and start with a letter or digit. The returned `name` includes the complete hierarchy without the `/api/v2/kms/` prefix. IDs can recur under different parents because full resource names identify their scope. A repeated create returns HTTP 409.
 
@@ -63,6 +63,8 @@ An age alert reflects the operator's specified threshold. It does not schedule
 rotation. The command pages through known ring bindings and makes one authorized
 version lookup per key. An inaccessible page or changed primary aborts the report.
 Add `--include-rotation-schedules` on a deployment with scheduled rotation enabled to include each current schedule status and due date. A pending job at or beyond its due time raises `rotation-due`. A blocked job raises `rotation-blocked`. Completed and cancelled jobs retain their statuses. A failed schedule lookup aborts the report, so missing access cannot appear as a healthy key.
+
+Add `--include-version-lifecycle` when the API has native version destruction enabled. The reader lists the retained versions of each ring key, follows version pagination, and reads the destruction record for each version. Each row includes the version's algorithm, purpose, disabled state and current destruction status. Pending approval raises `destruction-awaiting-approval`. An approved request whose deadline has arrived raises `destruction-due`. This flag describes the scheduled deadline. Execution requires its own authorization and dependency checks. Restored versions retain their disabled state until explicitly re-enabled. A failed lookup aborts the report.
 
 Unbound keys and offline archives require separate inventory. Observations
 span multiple requests and do not form a transactional snapshot.

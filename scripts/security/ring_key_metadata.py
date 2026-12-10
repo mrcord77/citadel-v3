@@ -24,10 +24,17 @@ from ring_usage_report import report
 def exercise(binary, root):
     master, admin = secrets.token_bytes(32), secrets.token_hex(24)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
-    env.update(CITADEL_ENV="production", CITADEL_ENABLE_SCHEDULED_ROTATION="1", CITADEL_REPLAY_STORE="file", CITADEL_MASTER_KEY=master.hex(),
+    env.update(CITADEL_ENV="production", CITADEL_ENABLE_SCHEDULED_ROTATION="1", CITADEL_ENABLE_VERSION_DESTRUCTION="1", CITADEL_REPLAY_STORE="file", CITADEL_MASTER_KEY=master.hex(),
                CITADEL_API_KEY_HASH=hmac.new(master, admin.encode(), hashlib.sha256).hexdigest(),
                CITADEL_RATE_LIMIT_BURST="10000")
     checks = 0
+    root.mkdir()
+    for name, setting in (("withdrawals", "CITADEL_REVOCATION_DIR"), ("checkpoint", "CITADEL_CHECKPOINT_DIR")):
+        directory = root.parent / name
+        directory.mkdir()
+        env[setting] = str(directory)
+    subprocess.run([binary.with_name("citadel"), "backup", "init-revocations"],
+                   env=dict(env, CITADEL_DATA_DIR=str(root)), check=True, stdout=subprocess.DEVNULL)
 
     def call(port, method, path, credential, payload=None, expected=200):
         nonlocal checks
@@ -231,6 +238,37 @@ def exercise(binary, root):
         assert current["primary_version"] == new_blob["key_version"]
         print("PASS withdrawn scheduler credential triggers a real blocked-rotation alert; original primary preserved", flush=True)
         assert "rotation_schedule" not in entries[native[0]]
+        assert "versions" not in entries[native[0]]
+        def history(at):
+            summary = report(inventory_read, first, 90, page_size=1, now=at, include_version_lifecycle=True)
+            return next(row["versions"] for row in summary["keys"] if row["key_id"] == native[0])
+        original = history(observation)
+        assert [(v["version"],v["current"],v["destruction"]) for v in original] == [(1,False,None),(2,True,None)]
+        endpoint = kms + "/versions/1/destruction"
+        destroy_at = observation + dt.timedelta(days=2)
+        revision = call(port, "GET", kms + "/primary", credential)["primary_revision"]
+        job = call(port, "POST", endpoint, credential, {
+            "action":"schedule", "operation_id":"monitor-history", "expected_revision":revision,
+            "destroy_at":destroy_at.isoformat(), "retention_clearance_id":"monitor-clearance",
+        })["destruction"]
+        assert history(observation)[0]["alerts"] == ["destruction-awaiting-approval"]
+        command = {"operation_id":"monitor-history", "scheduled_revision":job["scheduled_revision"]}
+        call(port, "POST", endpoint, admin, dict(command, action="approve", retention_clearance_id="monitor-clearance",
+                                                 retained_dependencies_cleared=True))
+        early, primary = history(observation)
+        assert early["disabled"] and early["destruction"]["status"] == "approved" and not early["alerts"]
+        assert primary == original[1]
+        assert history(destroy_at)[0]["alerts"] == ["destruction-due"]
+        denied_status, body = request(port, "POST", record_path, reader["api_key"], dict(associated, blob=old_blob))
+        assert 400 <= denied_status < 500 and "plaintext" not in body
+        assert call(port, "POST", record_path, reader["api_key"], dict(associated, blob=new_blob))["plaintext"] == message+" revised"
+        call(port, "POST", endpoint, credential, dict(command,action="restore"))
+        restored_version = history(destroy_at)[0]
+        assert restored_version["disabled"] and restored_version["destruction"]["status"]=="restored" and not restored_version["alerts"]
+        revision = call(port,"GET",kms+"/primary",credential)["primary_revision"]
+        call(port,"POST",state_url,credential,{"disabled":False,"expected_revision":revision})
+        assert call(port, "POST", record_path, reader["api_key"], dict(associated, blob=old_blob))["plaintext"] == message
+        print("PASS paginated version monitoring: distinct approval, historical denial, unaffected sibling, due observation, restore and exact invoice", flush=True)
         print("PASS optional rotation reporting: real pending and cancelled jobs, injected observation at deadline", flush=True)
         print("PASS stale rotation denied; disabled version stayed unavailable across restart; re-enabled invoice recovered exactly", flush=True)
         call(port, "POST", second, credential, {"id": native[0]}, 409)
@@ -269,4 +307,4 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        exercise(args.binary.resolve(), Path(directory))
+        exercise(args.binary.resolve(), Path(directory) / "data")
