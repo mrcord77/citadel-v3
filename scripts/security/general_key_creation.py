@@ -96,6 +96,9 @@ def run(api,cli,root,package=None):
   value=call('POST','/api/v1/records/retry/decrypt',{'blob':blob,'aad':'retry','context':'g13'},manager);assert value['plaintext']==public_test
  # A hard cut after actual material persistence but before the generation audit completes.
  with server_process(api,data,env) as (port,process):
+  # Prove this restarted instance can authenticate the creator before interrupting audit I/O.
+  value=call('POST','/api/v1/records/retry/decrypt',{'blob':blob,'aad':'retry','context':'g13'},manager)
+  assert value['plaintext']==public_test
   audit=data/'citadel-audit.jsonl';saved=root/'pre-cut-audit.jsonl';audit.rename(saved);os.mkfifo(audit,0o600)
   connection=None;cut=None
   try:
@@ -111,7 +114,17 @@ def run(api,cli,root,package=None):
       except FileNotFoundError:pass
      if waits:cut={'key_id':entry['key_id'],'ready':entry['ready'],'material_sha256':material_hash(entry['key_id']),'blocked_threads':waits,'response_read':False};break
     time.sleep(.01)
-   assert cut and not cut['ready'],'did not observe required material-before-audit cut'
+   if not cut or cut['ready']:
+    import select
+    entry=reserved('crash-before-ready')
+    status=None
+    if select.select([connection],[],[],0)[0]:
+     status=connection.recv(128,socket.MSG_PEEK).split(b'\r\n',1)[0].decode('ascii',errors='replace')
+    waits=[]
+    for task in (Path('/proc')/str(process.pid)/'task').glob('*'):
+     try:waits.append((task/'wchan').read_text().strip())
+     except FileNotFoundError:pass
+    raise AssertionError(dict(case='missed material-before-audit cut',reserved=bool(entry),ready=entry and entry['ready'],process_exit=process.poll(),wait_channels=sorted(set(waits)),http_status=status))
    connection.close();connection=None;process.kill();process.wait(timeout=10)
   finally:
    if connection:connection.close()
