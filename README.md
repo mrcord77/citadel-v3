@@ -9,9 +9,10 @@ Start the disposable development service from this repository:
 ```sh
 docker compose up -d
 curl --fail http://localhost:8443/health
+python3 scripts/security/record_quickstart.py
 ```
 
-The development dashboard uses the demo credential in the root Compose file. For persistent deployments, follow the instructions for service credentials, replay storage, TLS and backups. [Quick start](QUICKSTART.md), [Deployment](DEPLOYMENT.md)
+The Python 3 example creates a fresh key hierarchy and scoped credentials in the local demo volume. It encrypts an invoice, checks that a reader gets the exact text back, revokes that reader, and checks that a second authorized reader can still read the same invoice. Each run leaves its demo resources in that volume. For persistent deployments, follow the instructions for service credentials, replay storage, TLS and backups. [Default read path](docs/DEFAULT_RECORD_READ.md), [Quick start](QUICKSTART.md), [Deployment](DEPLOYMENT.md)
 
 ## What it does
 
