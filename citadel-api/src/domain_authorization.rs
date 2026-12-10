@@ -3,8 +3,12 @@
 //! Domain authorization and global-administrator gates.
 //! Authentication, scope checks, list filtering and router assembly remain with callers.
 
-use super::{ApiError, AuthContext, KeyId, Scope, Shared, new_request_id};
-use axum::{Json, http::StatusCode, response::{IntoResponse, Response}};
+use super::{new_request_id, ApiError, AuthContext, KeyId, Scope, Shared};
+use axum::{
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
 use citadel_keystore::KeystoreError;
 
 /// Reject any caller that isn't a global admin. For endpoints whose effect or visibility
@@ -73,14 +77,28 @@ pub(super) async fn authorize_domain_access(
             Operation::Decrypt => (StatusCode::BAD_REQUEST, "operation failed"),
             _ => (StatusCode::FORBIDDEN, "credential validity window closed"),
         };
-        return Err((status, Json(ApiError { error: error.into(), request_id: Some(new_request_id()) })).into_response());
+        return Err((
+            status,
+            Json(ApiError {
+                error: error.into(),
+                request_id: Some(new_request_id()),
+            }),
+        )
+            .into_response());
     }
     if let Err(status) = super::credential_conditions::recheck_request(state, auth).await {
         let (status, error) = match operation {
             Operation::Decrypt => (StatusCode::BAD_REQUEST, "operation failed"),
             _ => (status, "credential authority denied record operation"),
         };
-        return Err((status, Json(ApiError { error: error.into(), request_id: Some(new_request_id()) })).into_response());
+        return Err((
+            status,
+            Json(ApiError {
+                error: error.into(),
+                request_id: Some(new_request_id()),
+            }),
+        )
+            .into_response());
     }
     // Global admin check: allowed_domains=None + Admin scope
     let is_global_admin = auth.allowed_domains.is_none() && auth.scopes.contains(&Scope::Admin);
@@ -181,8 +199,8 @@ pub(super) async fn authorize_domain_access(
 }
 
 fn resolution_failure(operation: Operation, error: KeystoreError) -> Response {
-    let unavailable = matches!(error, KeystoreError::StorageError(_))
-        && !matches!(operation, Operation::Decrypt);
+    let unavailable =
+        matches!(error, KeystoreError::StorageError(_)) && !matches!(operation, Operation::Decrypt);
     let status = if unavailable {
         StatusCode::SERVICE_UNAVAILABLE
     } else {

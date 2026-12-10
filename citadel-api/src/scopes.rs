@@ -1,0 +1,139 @@
+//! Credential scope names, compatibility grants, and HTTP route requirements.
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Scope {
+    Read,
+    Encrypt,
+    #[serde(rename = "data-encrypt")]
+    DataEncrypt,
+    #[serde(rename = "data-decrypt")]
+    DataDecrypt,
+    Sign,
+    #[serde(rename = "mac-sign")]
+    MacSign,
+    #[serde(rename = "mac-verify")]
+    MacVerify,
+    #[serde(rename = "record-read")]
+    RecordRead,
+    #[serde(rename = "record-write")]
+    RecordWrite,
+    Manage,
+    Admin,
+}
+
+impl Scope {
+    pub(super) fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "read" => Some(Scope::Read),
+            "record-read" => Some(Scope::RecordRead),
+            "record-write" => Some(Scope::RecordWrite),
+            "encrypt" => Some(Scope::Encrypt),
+            "data-encrypt" => Some(Scope::DataEncrypt),
+            "data-decrypt" => Some(Scope::DataDecrypt),
+            "sign" => Some(Scope::Sign),
+            "mac-sign" => Some(Scope::MacSign),
+            "mac-verify" => Some(Scope::MacVerify),
+            "manage" => Some(Scope::Manage),
+            "admin" => Some(Scope::Admin),
+            _ => None,
+        }
+    }
+
+    pub(super) fn as_str(&self) -> &'static str {
+        match self {
+            Scope::Read => "read",
+            Scope::RecordRead => "record-read",
+            Scope::RecordWrite => "record-write",
+            Scope::Encrypt => "encrypt",
+            Scope::DataEncrypt => "data-encrypt",
+            Scope::DataDecrypt => "data-decrypt",
+            Scope::Sign => "sign",
+            Scope::MacSign => "mac-sign",
+            Scope::MacVerify => "mac-verify",
+            Scope::Manage => "manage",
+            Scope::Admin => "admin",
+        }
+    }
+}
+
+pub(super) fn has_scope(granted: &[Scope], required: &Scope) -> bool {
+    if granted.contains(&Scope::Admin) {
+        return true;
+    }
+    // Preserve legacy credentials without giving narrow roles the legacy bundle.
+    granted.contains(required)
+        || (granted.contains(&Scope::Encrypt)
+            && matches!(
+                required,
+                Scope::DataEncrypt | Scope::DataDecrypt | Scope::Sign
+            ))
+}
+
+pub(super) fn required_scope(path: &str, method: &str) -> Option<Scope> {
+    if method == "POST" {
+        if let Some((key_id, operation)) = path
+            .strip_prefix("/api/v2/kms/keys/")
+            .and_then(|suffix| suffix.split_once('/'))
+        {
+            if !key_id.is_empty() {
+                match operation {
+                    "mac-sign" => return Some(Scope::MacSign),
+                    "mac-verify" => return Some(Scope::MacVerify),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if path == "/" || path == "/health" {
+        return None;
+    }
+    if path == "/api/auth/whoami" {
+        return Some(Scope::Read);
+    }
+    if path.starts_with("/api/v2/kms/tenants") {
+        return Some(if method == "POST" || method == "PATCH" {
+            Scope::Manage
+        } else {
+            Scope::Read
+        });
+    }
+    if path.starts_with("/api/v1/revocations/") {
+        return Some(Scope::Admin);
+    }
+    if path.starts_with("/api/auth/") {
+        return Some(Scope::Admin);
+    }
+    if (path.starts_with("/api/v1/keys/") || path.starts_with("/api/v2/keys/"))
+        && path.ends_with("/encrypt")
+    {
+        return Some(Scope::RecordWrite);
+    }
+    if (path.starts_with("/api/v1/records/") || path.starts_with("/api/v2/records/"))
+        && (path.ends_with("/decrypt")
+            || path.ends_with("/migrate")
+            || path.ends_with("/migrate/prepare"))
+    {
+        return Some(Scope::RecordRead);
+    }
+    if path.ends_with("/encrypt") {
+        return Some(Scope::DataEncrypt);
+    }
+    if path == "/api/decrypt" {
+        return Some(Scope::DataDecrypt);
+    }
+    // Signing has a distinct permission; legacy Encrypt remains a compatibility bundle.
+    // verify and verifying-key require only Read scope (public key operations)
+    if path.ends_with("/sign") || path == "/api/assertions/issue" {
+        return Some(Scope::Sign);
+    }
+    if path == "/api/verify" || path.ends_with("/verifying-key") || path == "/api/assertions/verify"
+    {
+        return Some(Scope::Read);
+    }
+    if method == "POST" || method == "DELETE" {
+        return Some(Scope::Manage);
+    }
+    Some(Scope::Read)
+}

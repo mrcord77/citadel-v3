@@ -140,7 +140,10 @@ async fn main() {
 
     // This read-only query acquires its own exclusive existing fences. It must
     // precede bootstrap/custody dispatch and the ordinary shared directory lease.
-    if let Commands::Key { action: key::KeyAction::Dependents { id, version } } = &cli.command {
+    if let Commands::Key {
+        action: key::KeyAction::Dependents { id, version },
+    } = &cli.command
+    {
         std::process::exit(commands::dependents::run(&ctx, id, *version));
     }
 

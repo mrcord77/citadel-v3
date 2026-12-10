@@ -35,7 +35,10 @@ pub(super) async fn algorithms() -> Json<serde_json::Value> {
 }
 
 fn unavailable() -> Response {
-    (StatusCode::NOT_FOUND, Json(serde_json::json!({"error":"public key unavailable"})))
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({"error":"public key unavailable"})),
+    )
         .into_response()
 }
 
@@ -44,17 +47,23 @@ pub(super) async fn public_key(
     Extension(auth): Extension<AuthContext>,
     Path((key_id, version)): Path<(String, u32)>,
 ) -> Response {
-    if version == 0 || key_id.len() != 32
-        || !key_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if version == 0
+        || key_id.len() != 32
+        || !key_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return unavailable();
     }
     let id = KeyId::new(&key_id);
     let domain = match authorize_domain_access(&state, &auth, Operation::ReadKey, Some(&id)).await {
         Ok(domain) => domain.map(|d| d.to_string()),
-        Err(response) => return match response.status() {
-            StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN => unavailable(),
-            _ => response,
-        },
+        Err(response) => {
+            return match response.status() {
+                StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN => unavailable(),
+                _ => response,
+            }
+        }
     };
     let meta = match state.keystore.get(&id).await {
         Ok(meta) => meta,
@@ -62,15 +71,30 @@ pub(super) async fn public_key(
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     if meta.key_type != citadel_keystore::KeyType::Signing
-        || !matches!(meta.state, KeyState::Active | KeyState::Rotated) {
+        || !matches!(meta.state, KeyState::Active | KeyState::Rotated)
+    {
         return unavailable();
     }
-    if state.enforcer.read().await.authorize_api_request(&key_id, domain.as_deref(),
-        "/api/v2/kms/keys/:id/versions/:version/public-key", "GET").is_err() {
+    if state
+        .enforcer
+        .read()
+        .await
+        .authorize_api_request(
+            &key_id,
+            domain.as_deref(),
+            "/api/v2/kms/keys/:id/versions/:version/public-key",
+            "GET",
+        )
+        .is_err()
+    {
         return unavailable();
     }
-    let Some(key) = meta.get_version(version) else { return unavailable(); };
-    if key.disabled || key.is_destroyed() { return unavailable(); }
+    let Some(key) = meta.get_version(version) else {
+        return unavailable();
+    };
+    if key.disabled || key.is_destroyed() {
+        return unavailable();
+    }
     let bytes = match hex::decode(&key.public_key_hex) {
         Ok(bytes) if bytes.len() == 1952 => bytes,
         _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -80,5 +104,6 @@ pub(super) async fn public_key(
         "algorithm":"ml-dsa-65", "format":"FIPS-204-raw", "encoding":"hex",
         "public_key_hex":hex::encode(&bytes), "public_key_bytes":bytes.len(),
         "sha256":hex::encode(Sha256::digest(&bytes))
-    })).into_response()
+    }))
+    .into_response()
 }

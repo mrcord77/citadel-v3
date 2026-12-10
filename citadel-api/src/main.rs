@@ -30,25 +30,26 @@
 
 mod domain_authorization;
 use domain_authorization::{authorize_domain_access, require_global_admin, Operation};
-mod key_versions;
 mod algorithm_contracts;
+mod credential_admission;
+mod credential_conditions;
+mod key_versions;
 mod mac_operations;
 mod rotation_schedule;
 mod version_destruction;
 #[cfg(feature = "workload-tokens")]
 mod workload_tokens;
-mod credential_admission;
-mod credential_conditions;
 use credential_conditions::ValidityWindow;
-mod tenant_admission;
-mod request_limits;
 mod rate_limiter;
-use rate_limiter::{RateLimiter, rate_limit_config, cleanup_rate_limiter};
+mod request_limits;
+mod tenant_admission;
+use credential_admission::{CredentialAdmission, MAX_ACTIVE_PER_CREDENTIAL};
 #[cfg(test)]
 use rate_limiter::valid_rate;
-use credential_admission::{CredentialAdmission, MAX_ACTIVE_PER_CREDENTIAL};
-use request_limits::{admission_middleware, rate_limit_middleware, request_body_middleware,
-    MAX_IN_FLIGHT_REQUESTS};
+use rate_limiter::{cleanup_rate_limiter, rate_limit_config, RateLimiter};
+use request_limits::{
+    admission_middleware, rate_limit_middleware, request_body_middleware, MAX_IN_FLIGHT_REQUESTS,
+};
 #[cfg(test)]
 use request_limits::{MAX_REQUEST_BODY_BYTES, REQUEST_DEADLINE};
 
@@ -65,9 +66,9 @@ use citadel_keystore::keystore::CiphertextPurpose;
 use citadel_keystore::*;
 use citadel_signer::assertion::CitadelAssertion;
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
 #[cfg(test)]
 use std::net::IpAddr;
+use std::net::SocketAddr;
 use std::sync::Arc;
 #[cfg(test)]
 use std::time::Instant;
@@ -76,139 +77,8 @@ use tokio::sync::{Mutex, RwLock, Semaphore};
 use tower_http::cors::CorsLayer;
 use zeroize::Zeroize;
 
-// ---------------------------------------------------------------------------
-// Scopes
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Scope {
-    Read,
-    Encrypt,
-    #[serde(rename = "data-encrypt")]
-    DataEncrypt,
-    #[serde(rename = "data-decrypt")]
-    DataDecrypt,
-    Sign,
-    #[serde(rename = "mac-sign")]
-    MacSign,
-    #[serde(rename = "mac-verify")]
-    MacVerify,
-    #[serde(rename = "record-read")]
-    RecordRead,
-    #[serde(rename = "record-write")]
-    RecordWrite,
-    Manage,
-    Admin,
-}
-
-impl Scope {
-    fn from_str(s: &str) -> Option<Self> {
-        match s {
-            "read" => Some(Scope::Read),
-            "record-read" => Some(Scope::RecordRead),
-            "record-write" => Some(Scope::RecordWrite),
-            "encrypt" => Some(Scope::Encrypt),
-            "data-encrypt" => Some(Scope::DataEncrypt),
-            "data-decrypt" => Some(Scope::DataDecrypt),
-            "sign" => Some(Scope::Sign),
-            "mac-sign" => Some(Scope::MacSign),
-            "mac-verify" => Some(Scope::MacVerify),
-            "manage" => Some(Scope::Manage),
-            "admin" => Some(Scope::Admin),
-            _ => None,
-        }
-    }
-
-    fn as_str(&self) -> &'static str {
-        match self {
-            Scope::Read => "read",
-            Scope::RecordRead => "record-read",
-            Scope::RecordWrite => "record-write",
-            Scope::Encrypt => "encrypt",
-            Scope::DataEncrypt => "data-encrypt",
-            Scope::DataDecrypt => "data-decrypt",
-            Scope::Sign => "sign",
-            Scope::MacSign => "mac-sign",
-            Scope::MacVerify => "mac-verify",
-            Scope::Manage => "manage",
-            Scope::Admin => "admin",
-        }
-    }
-}
-
-fn has_scope(granted: &[Scope], required: &Scope) -> bool {
-    if granted.contains(&Scope::Admin) {
-        return true;
-    }
-    // Preserve legacy credentials without giving narrow roles the legacy bundle.
-    granted.contains(required)
-        || (granted.contains(&Scope::Encrypt)
-            && matches!(required, Scope::DataEncrypt | Scope::DataDecrypt | Scope::Sign))
-}
-
-fn required_scope(path: &str, method: &str) -> Option<Scope> {
-    if method == "POST" {
-        if let Some((key_id, operation)) = path
-            .strip_prefix("/api/v2/kms/keys/")
-            .and_then(|suffix| suffix.split_once('/'))
-        {
-            if !key_id.is_empty() {
-                match operation {
-                    "mac-sign" => return Some(Scope::MacSign),
-                    "mac-verify" => return Some(Scope::MacVerify),
-                    _ => {}
-                }
-            }
-        }
-    }
-    if path == "/" || path == "/health" {
-        return None;
-    }
-    if path == "/api/auth/whoami" {
-        return Some(Scope::Read);
-    }
-    if path.starts_with("/api/v2/kms/tenants") {
-        return Some(if method == "POST" || method == "PATCH" { Scope::Manage } else { Scope::Read });
-    }
-    if path.starts_with("/api/v1/revocations/") {
-        return Some(Scope::Admin);
-    }
-    if path.starts_with("/api/auth/") {
-        return Some(Scope::Admin);
-    }
-    if (path.starts_with("/api/v1/keys/") || path.starts_with("/api/v2/keys/"))
-        && path.ends_with("/encrypt")
-    {
-        return Some(Scope::RecordWrite);
-    }
-    if (path.starts_with("/api/v1/records/") || path.starts_with("/api/v2/records/"))
-        && (path.ends_with("/decrypt")
-            || path.ends_with("/migrate")
-            || path.ends_with("/migrate/prepare"))
-    {
-        return Some(Scope::RecordRead);
-    }
-    if path.ends_with("/encrypt") {
-        return Some(Scope::DataEncrypt);
-    }
-    if path == "/api/decrypt" {
-        return Some(Scope::DataDecrypt);
-    }
-    // Signing has a distinct permission; legacy Encrypt remains a compatibility bundle.
-    // verify and verifying-key require only Read scope (public key operations)
-    if path.ends_with("/sign") || path == "/api/assertions/issue" {
-        return Some(Scope::Sign);
-    }
-    if path == "/api/verify" || path.ends_with("/verifying-key") || path == "/api/assertions/verify"
-    {
-        return Some(Scope::Read);
-    }
-    if method == "POST" || method == "DELETE" {
-        return Some(Scope::Manage);
-    }
-    Some(Scope::Read)
-}
+mod scopes;
+use scopes::{has_scope, required_scope, Scope};
 
 // ---------------------------------------------------------------------------
 // API Key Store
@@ -350,11 +220,10 @@ impl ApiKeyStore {
         // Serde's reader parses byte by byte. Buffer this one freshly opened
         // snapshot so NFS does not perform a file read for each JSON byte.
         let store: Self = serde_json::from_reader(std::io::BufReader::new(file))?;
-        if store
-            .keys
-            .iter()
-            .any(|key| (key.allowed_domains.is_none() && !key.scopes.contains(&Scope::Admin)) || !key.conditions_supported())
-        {
+        if store.keys.iter().any(|key| {
+            (key.allowed_domains.is_none() && !key.scopes.contains(&Scope::Admin))
+                || !key.conditions_supported()
+        }) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "invalid credential scope or time condition",
@@ -387,7 +256,9 @@ impl ApiKeyStore {
             }
         } else {
             for entry in &mut store.keys {
-                if !entry.validity.is_unbounded() { entry.active = false; }
+                if !entry.validity.is_unbounded() {
+                    entry.active = false;
+                }
             }
         }
         Ok(store)
@@ -696,9 +567,9 @@ mod kem_records;
 #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
 mod record_inspector;
 
+mod collections;
 mod device_enrollment;
 mod device_root;
-mod collections;
 
 struct AppState {
     rotation_scheduler: rotation_schedule::Scheduler,
@@ -1247,13 +1118,20 @@ async fn auth_middleware(
             let credential = store.authenticate(&provided_hash);
             #[cfg(feature = "workload-tokens")]
             let workload = if credential.is_none() {
-                state.workload_verifier.as_ref().and_then(|v| v.authenticate(provided, &store, &path, &method))
-            } else { None };
+                state
+                    .workload_verifier
+                    .as_ref()
+                    .and_then(|v| v.authenticate(provided, &store, &path, &method))
+            } else {
+                None
+            };
             #[cfg(feature = "workload-tokens")]
             let credential = credential.or(workload.as_ref());
             match credential {
                 Some(entry) => {
-                    if !entry.validity.is_unbounded() && !credential_conditions::supports_path(&path, &method) {
+                    if !entry.validity.is_unbounded()
+                        && !credential_conditions::supports_path(&path, &method)
+                    {
                         return (
                             StatusCode::FORBIDDEN,
                             Json(ApiError { error: "conditional credential requires a supported native record operation".into(), request_id: Some(new_request_id()) }),
@@ -1310,19 +1188,30 @@ async fn auth_middleware(
                     // this future (including the outer deadline) returns capacity.
                     let _tenant_permit = match state.tenant_admission.acquire(&key_id) {
                         Ok(permit) => permit,
-                        Err(tenant_admission::Denied::Unassigned) => return (
-                            StatusCode::FORBIDDEN,
-                            Json(ApiError { error: "credential has no tenant admission assignment".into(),
-                                            request_id: Some(new_request_id()) }),
-                        ).into_response(),
-                        Err(tenant_admission::Denied::Busy) => return (
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            [(header::RETRY_AFTER, "1")],
-                            Json(ApiError { error: "tenant active request capacity exhausted".into(),
-                                            request_id: Some(new_request_id()) }),
-                        ).into_response(),
+                        Err(tenant_admission::Denied::Unassigned) => {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                Json(ApiError {
+                                    error: "credential has no tenant admission assignment".into(),
+                                    request_id: Some(new_request_id()),
+                                }),
+                            )
+                                .into_response()
+                        }
+                        Err(tenant_admission::Denied::Busy) => {
+                            return (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                [(header::RETRY_AFTER, "1")],
+                                Json(ApiError {
+                                    error: "tenant active request capacity exhausted".into(),
+                                    request_id: Some(new_request_id()),
+                                }),
+                            )
+                                .into_response()
+                        }
                     };
-                    let Some(_credential_permit) = state.credential_admission.try_acquire(&key_id) else {
+                    let Some(_credential_permit) = state.credential_admission.try_acquire(&key_id)
+                    else {
                         return (
                             StatusCode::SERVICE_UNAVAILABLE,
                             [(header::RETRY_AFTER, "1")],
@@ -1330,7 +1219,8 @@ async fn auth_middleware(
                                 error: "active request capacity exhausted for this API key".into(),
                                 request_id: Some(new_request_id()),
                             }),
-                        ).into_response();
+                        )
+                            .into_response();
                     };
 
                     let _ = state
@@ -1976,7 +1866,8 @@ async fn generate_key(
     } else if kt == KeyType::Mac {
         match parent.clone() {
             None => Err("MAC keys require a parent KEK".into()),
-            Some(parent) => state.keystore
+            Some(parent) => state
+                .keystore
                 .generate_mac(&req.name, policy, parent, req.algorithm.unwrap_or_default())
                 .await
                 .map_err(|e| e.to_string()),
@@ -3070,7 +2961,11 @@ async fn verify_assertion(
     };
 
     if kv.disabled || kv.is_destroyed() {
-        return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error":"key version unavailable"}))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error":"key version unavailable"})),
+        )
+            .into_response();
     }
     // Verify the assertion (stateless — no secret material accessed)
     match req.assertion.verify(&vk_bytes) {
@@ -3342,11 +3237,15 @@ async fn create_api_key(
     }
 
     if !req.validity.is_well_formed()
-        || (!req.validity.is_unbounded() && (
-            scopes.iter().any(|scope| !matches!(scope, Scope::RecordRead | Scope::RecordWrite))
-            || credential_revocations(&state).is_none()
-            || req.validity.expires_at.is_some_and(|end| end <= jiff::Timestamp::now())
-        ))
+        || (!req.validity.is_unbounded()
+            && (scopes
+                .iter()
+                .any(|scope| !matches!(scope, Scope::RecordRead | Scope::RecordWrite))
+                || credential_revocations(&state).is_none()
+                || req
+                    .validity
+                    .expires_at
+                    .is_some_and(|end| end <= jiff::Timestamp::now())))
     {
         return err("time conditions require a future valid window, record-only domain scope and independent authority").into_response();
     }
@@ -3385,10 +3284,15 @@ async fn create_api_key(
                 },
             )
             .map_err(Box::new)?;
-            if let Some(digest) = entry.conditional_policy_digest().map_err(|_| Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response()))? {
-                let (authority, deployment) = condition_authority.as_ref()
+            if let Some(digest) = entry
+                .conditional_policy_digest()
+                .map_err(|_| Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response()))?
+            {
+                let (authority, deployment) = condition_authority
+                    .as_ref()
                     .ok_or_else(|| Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response()))?;
-                authority.retain_credential_policy_digest(deployment, &entry.id, &digest)
+                authority
+                    .retain_credential_policy_digest(deployment, &entry.id, &digest)
                     .map_err(|_| Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response()))?;
             }
             store.add(entry);
@@ -3989,14 +3893,19 @@ pub async fn build_app() -> Router {
     let (rate_rps, rate_burst) = rate_limit_config(
         std::env::var("CITADEL_RATE_LIMIT_RPS"),
         std::env::var("CITADEL_RATE_LIMIT_BURST"),
-    ).expect("invalid rate limiter configuration");
+    )
+    .expect("invalid rate limiter configuration");
 
-    let tenant_admission = tenant_admission::TenantAdmission::configured().expect("invalid tenant admission policy");
+    let tenant_admission =
+        tenant_admission::TenantAdmission::configured().expect("invalid tenant admission policy");
     #[cfg(feature = "workload-tokens")]
-    let workload_verifier = workload_tokens::Verifier::configured().expect("invalid workload trust");
+    let workload_verifier =
+        workload_tokens::Verifier::configured().expect("invalid workload trust");
     #[cfg(not(feature = "workload-tokens"))]
-    assert!(std::env::var_os("CITADEL_WORKLOAD_TRUST_JSON").is_none(),
-            "workload trust requires the workload-tokens build feature");
+    assert!(
+        std::env::var_os("CITADEL_WORKLOAD_TRUST_JSON").is_none(),
+        "workload trust requires the workload-tokens build feature"
+    );
     let device_root = device_root::configured().expect("invalid device custody configuration");
     #[cfg(target_os = "linux")]
     let store_directory_lease =
@@ -4120,7 +4029,8 @@ pub async fn build_app() -> Router {
     if std::env::var_os("CITADEL_KEM_BINDINGS").is_some() {
         panic!("provider records require Linux kem-records without fips");
     }
-    let rotation_scheduler = rotation_schedule::Scheduler::configured(&ks).await
+    let rotation_scheduler = rotation_schedule::Scheduler::configured(&ks)
+        .await
         .expect("invalid scheduled rotation configuration or persisted schedules");
     let state: Shared = Arc::new(AppState {
         rotation_scheduler,
@@ -4139,7 +4049,10 @@ pub async fn build_app() -> Router {
         tenant_admission,
         #[cfg(feature = "workload-tokens")]
         workload_verifier,
-        credential_admission: CredentialAdmission::new(MAX_ACTIVE_PER_CREDENTIAL, MAX_IN_FLIGHT_REQUESTS),
+        credential_admission: CredentialAdmission::new(
+            MAX_ACTIVE_PER_CREDENTIAL,
+            MAX_IN_FLIGHT_REQUESTS,
+        ),
         enforcer, // P247.2: Add enforcer to state
         timing_dummy: TimingDummy::new(),
     });
@@ -4240,10 +4153,19 @@ pub async fn build_app() -> Router {
     };
     let app = app
         .merge(collections::routes())
-        .route("/api/v2/kms/algorithms", get(algorithm_contracts::algorithms))
+        .route(
+            "/api/v2/kms/algorithms",
+            get(algorithm_contracts::algorithms),
+        )
         .route("/api/v2/kms/keys/:id/mac-sign", post(mac_operations::sign))
-        .route("/api/v2/kms/keys/:id/mac-verify", post(mac_operations::verify))
-        .route("/api/v2/kms/keys/:id/versions/:version/public-key", get(algorithm_contracts::public_key))
+        .route(
+            "/api/v2/kms/keys/:id/mac-verify",
+            post(mac_operations::verify),
+        )
+        .route(
+            "/api/v2/kms/keys/:id/versions/:version/public-key",
+            get(algorithm_contracts::public_key),
+        )
         .route("/", get(dashboard))
         .route("/health", get(health))
         .route("/api/status", get(get_status))
@@ -4251,13 +4173,31 @@ pub async fn build_app() -> Router {
         .route("/api/keys", get(list_keys_handler).post(generate_key))
         .route("/api/keys/:id", get(get_key))
         .route("/api/v2/kms/keys/:id/versions", get(key_versions::list))
-        .route("/api/v2/kms/keys/:id/primary", get(key_versions::get_primary).post(key_versions::set_primary))
+        .route(
+            "/api/v2/kms/keys/:id/primary",
+            get(key_versions::get_primary).post(key_versions::set_primary),
+        )
         .route("/api/v2/kms/keys/:id/rotate", post(key_versions::rotate))
-        .route("/api/v2/kms/keys/:id/rotation-schedule/cancel", post(rotation_schedule::cancel))
-        .route("/api/v2/kms/keys/:id/rotation-schedule", get(rotation_schedule::get).post(rotation_schedule::create))
-        .route("/api/v2/kms/keys/:id/versions/:version", get(key_versions::get))
-        .route("/api/v2/kms/keys/:id/versions/:version/state", post(key_versions::set_version_state))
-        .route("/api/v2/kms/keys/:id/versions/:version/destruction", get(version_destruction::get).post(version_destruction::change))
+        .route(
+            "/api/v2/kms/keys/:id/rotation-schedule/cancel",
+            post(rotation_schedule::cancel),
+        )
+        .route(
+            "/api/v2/kms/keys/:id/rotation-schedule",
+            get(rotation_schedule::get).post(rotation_schedule::create),
+        )
+        .route(
+            "/api/v2/kms/keys/:id/versions/:version",
+            get(key_versions::get),
+        )
+        .route(
+            "/api/v2/kms/keys/:id/versions/:version/state",
+            post(key_versions::set_version_state),
+        )
+        .route(
+            "/api/v2/kms/keys/:id/versions/:version/destruction",
+            get(version_destruction::get).post(version_destruction::change),
+        )
         .route("/api/keys/:id/activate", post(activate_key))
         .route("/api/keys/:id/rotate", post(rotate_key))
         .route("/api/keys/:id/revoke", post(revoke_key))
@@ -4344,8 +4284,11 @@ async fn main() {
                 .and_then(|connection| {
                     let namespace = std::env::var("CITADEL_POSTGRES_REPLAY_NAMESPACE")
                         .map_err(|_| "CITADEL_POSTGRES_REPLAY_NAMESPACE is required".to_string())?;
-                    citadel_keystore::postgres_replay::PostgresReplayStore::initialize(&connection, &namespace)
-                        .map_err(|error| error.to_string())
+                    citadel_keystore::postgres_replay::PostgresReplayStore::initialize(
+                        &connection,
+                        &namespace,
+                    )
+                    .map_err(|error| error.to_string())
                 });
             match result {
                 Ok(()) => return,

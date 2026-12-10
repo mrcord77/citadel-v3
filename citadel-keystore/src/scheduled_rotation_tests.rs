@@ -349,7 +349,10 @@ async fn cancellation_and_worker_publish_one_terminal_outcome() {
         let id = active_key(&ks).await;
         let now = Timestamp::now();
         let initial = ks.get(&id).await.unwrap();
-        let job = ks.schedule_rotation(&id, "race", initial.primary_revision, now, "issuer").await.unwrap();
+        let job = ks
+            .schedule_rotation(&id, "race", initial.primary_revision, now, "issuer")
+            .await
+            .unwrap();
         let cancel = ks.cancel_scheduled_rotation(&id, "race", job.scheduled_revision, "manager");
         let execute = ks.run_scheduled_rotation(&id, "race", job.scheduled_revision, now);
         let (cancelled, ran) = if round % 2 == 0 {

@@ -24,7 +24,9 @@ use std::sync::{Mutex, RwLock};
 pub trait StorageBackend: Send + Sync {
     /// Whether this backend retains permanent version denials independently of
     /// recoverable key metadata. Custom backends must explicitly implement this.
-    fn retains_version_denials(&self) -> bool { false }
+    fn retains_version_denials(&self) -> bool {
+        false
+    }
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError>;
     /// Resolve one bounded parent chain, validating custody on every loaded key.
     /// Backends may hold a consistent authority snapshot until this call returns.
@@ -113,7 +115,9 @@ impl Default for InMemoryBackend {
 
 impl StorageBackend for InMemoryBackend {
     // Memory-only tests have no retained snapshots. This does not survive restart.
-    fn retains_version_denials(&self) -> bool { true }
+    fn retains_version_denials(&self) -> bool {
+        true
+    }
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
         let keys = self.keys.read().unwrap();
         Ok(keys.get(id.as_str()).cloned())
@@ -246,7 +250,10 @@ impl FileBackend {
     }
 
     pub fn new(dir: impl Into<PathBuf>) -> Result<Self, KeystoreError> {
-        Self::open(dir.into(), Revocations::configured().map_err(journal_error)?)
+        Self::open(
+            dir.into(),
+            Revocations::configured().map_err(journal_error)?,
+        )
     }
 
     fn open(dir: PathBuf, revocations: Option<Revocations>) -> Result<Self, KeystoreError> {
@@ -364,7 +371,9 @@ impl FileBackend {
 }
 
 impl StorageBackend for FileBackend {
-    fn retains_version_denials(&self) -> bool { self.revocations.is_some() }
+    fn retains_version_denials(&self) -> bool {
+        self.revocations.is_some()
+    }
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
         let history = self.history()?;
         self.get_with_history(id, history.as_ref())

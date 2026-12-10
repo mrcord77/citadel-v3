@@ -140,10 +140,9 @@ impl Verifier {
         if binding.client_id != claims.client_id {
             return None;
         }
-        let entry = store
-            .keys
-            .iter()
-            .find(|entry| entry.id == binding.credential_id && entry.usable_at(jiff::Timestamp::now()))?;
+        let entry = store.keys.iter().find(|entry| {
+            entry.id == binding.credential_id && entry.usable_at(jiff::Timestamp::now())
+        })?;
         if entry.allowed_domains.as_ref()?.is_empty()
             || !entry.scopes.contains(&scope)
             || entry
@@ -155,7 +154,9 @@ impl Verifier {
         }
         let mut identity = entry.clone();
         identity.scopes = vec![scope];
-        identity.validity.cap_expiry(jiff::Timestamp::from_second(claims.exp.try_into().ok()?).ok()?);
+        identity
+            .validity
+            .cap_expiry(jiff::Timestamp::from_second(claims.exp.try_into().ok()?).ok()?);
         Some(identity)
     }
 }

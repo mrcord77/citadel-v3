@@ -43,6 +43,8 @@ acquisition, updates the held bucket's timestamp, then checks that completion do
 not regress it and charges exactly one token at zero refill. This is functional
 ordering evidence, not latency, throughput or side-channel qualification.
 
+The API scope names, legacy grants and HTTP route permissions are in `citadel-api/src/scopes.rs`. The router applies those permissions before the handler checks the credential's authorized domain. Per-operation checks can further restrict the caller.
+
 ## Default source review map
 
 | Component | Classification and review responsibility |

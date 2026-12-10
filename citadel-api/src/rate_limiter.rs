@@ -41,7 +41,9 @@ pub(super) fn rate_limit_config(
 ) -> Result<(f64, u32), &'static str> {
     let rate = match rate {
         Err(std::env::VarError::NotPresent) => 20.0,
-        Ok(value) => value.parse::<f64>().map_err(|_| "invalid CITADEL_RATE_LIMIT_RPS")?,
+        Ok(value) => value
+            .parse::<f64>()
+            .map_err(|_| "invalid CITADEL_RATE_LIMIT_RPS")?,
         Err(_) => return Err("invalid CITADEL_RATE_LIMIT_RPS encoding"),
     };
     if !valid_rate(rate) {
@@ -49,7 +51,9 @@ pub(super) fn rate_limit_config(
     }
     let burst = match burst {
         Err(std::env::VarError::NotPresent) => 50,
-        Ok(value) => value.parse::<u32>().map_err(|_| "invalid CITADEL_RATE_LIMIT_BURST")?,
+        Ok(value) => value
+            .parse::<u32>()
+            .map_err(|_| "invalid CITADEL_RATE_LIMIT_BURST")?,
         Err(_) => return Err("invalid CITADEL_RATE_LIMIT_BURST encoding"),
     };
     Ok((rate, burst))
@@ -163,6 +167,6 @@ pub(super) async fn cleanup_rate_limiter(limiter: &RateLimiter) {
     ip_buckets.retain(|_, bucket| retain(bucket, limiter.rps_per_ip, f64::from(limiter.burst)));
     drop(ip_buckets);
     let mut key_buckets = limiter.key_buckets.lock().await;
-    key_buckets.retain(|_, bucket| retain(bucket, limiter.rps_per_key, f64::from(limiter.burst) * 5.0));
+    key_buckets
+        .retain(|_, bucket| retain(bucket, limiter.rps_per_key, f64::from(limiter.burst) * 5.0));
 }
-

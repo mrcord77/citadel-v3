@@ -14,7 +14,7 @@ flowchart TD
 
 | Review boundary | Where to follow it |
 |---|---|
-| Route and caller | In `citadel-api/src/main.rs`, follow `required_scope`, `auth_middleware` and `decrypt_record`. Credential rejection can return HTTP 401 before the decrypt handler runs. External credential storage also brings its authoritative snapshot and revocations into scope. |
+| Route and caller | Follow `required_scope` in `citadel-api/src/scopes.rs`, then `auth_middleware` and `decrypt_record` in `citadel-api/src/main.rs`. Credential rejection can return HTTP 401 before the decrypt handler runs. External credential storage also brings its authoritative snapshot and revocations into scope. |
 | Domain and operation | `decrypt_record` passes the route's record ID through `StoredRecordV1`. In `decrypt_data_inner`, domain access and the state enforcer issue the authorization context. |
 | Key custody and envelope | In `citadel-keystore/src/keystore.rs`, follow `decrypt_authorized_for`, `decrypt_for`, `unwrap_key_version` and `open_for_version`. The protected file profile includes the master-key configuration and the wrapping hierarchy. The API returns plaintext after envelope authentication succeeds. |
 | Response behavior | `decrypt_for` in the API applies dummy work and a response deadline. Work that exceeds the deadline can take longer. Review authentication and middleware errors separately from cryptographic failures. |

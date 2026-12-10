@@ -163,7 +163,10 @@ impl AuthorizedContext {
         }
         match self.operation_params {
             OperationParams::Mac { request_hash }
-                if request_hash == mac_request_hash(message, verification) => Ok(()),
+                if request_hash == mac_request_hash(message, verification) =>
+            {
+                Ok(())
+            }
             _ => Err("MAC authorization does not match request".into()),
         }
     }
@@ -1688,31 +1691,45 @@ mod external_time_window_tests {
     fn context() -> (StateEnforcer, AuthorizedContext) {
         let mut enforcer = StateEnforcer::new();
         enforcer.register_key("window-key".into(), None);
-        let context = enforcer.authorize_encrypt("window-key", None, None).unwrap();
+        let context = enforcer
+            .authorize_encrypt("window-key", None, None)
+            .unwrap();
         (enforcer, context)
     }
 
     fn now() -> u64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
     }
 
     #[test]
     fn external_window_denies_future_and_expired_capabilities() {
         let (enforcer, context) = context();
-        assert!(context.restrict_time_window(Some(now() + 60_000), None).validate(&enforcer).is_err());
+        assert!(context
+            .restrict_time_window(Some(now() + 60_000), None)
+            .validate(&enforcer)
+            .is_err());
         let (enforcer, context) = self::context();
-        assert!(context.restrict_time_window(None, Some(now())).validate(&enforcer).is_err());
+        assert!(context
+            .restrict_time_window(None, Some(now()))
+            .validate(&enforcer)
+            .is_err());
     }
 
     #[test]
     fn external_window_cannot_be_widened_by_later_callers() {
         let (enforcer, context) = context();
         let moment = now();
-        let context = context.restrict_time_window(Some(moment + 60_000), Some(moment + 120_000))
+        let context = context
+            .restrict_time_window(Some(moment + 60_000), Some(moment + 120_000))
             .restrict_time_window(Some(0), Some(u64::MAX));
         assert!(context.validate(&enforcer).is_err());
         let (enforcer, context) = self::context();
-        assert!(context.restrict_time_window(Some(moment.saturating_sub(1_000)), Some(moment + 60_000))
-            .validate(&enforcer).is_ok());
+        assert!(context
+            .restrict_time_window(Some(moment.saturating_sub(1_000)), Some(moment + 60_000))
+            .validate(&enforcer)
+            .is_ok());
     }
 }
