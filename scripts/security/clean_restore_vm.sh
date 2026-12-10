@@ -47,6 +47,17 @@ fi
 if [[ ${CITADEL_VM_KEY_HANDLES:-0} == 1 ]]; then
     cp "$here/key_handle_provisioning.py" "$g/"
 fi
+if [[ ${CITADEL_VM_RAW_GCM:-0} == 1 ]]; then
+    : "${CITADEL_RAW_GCM_FIXTURE_HELPER:?supply the known-key fixture executable}"
+    : "${CITADEL_RAW_GCM_REFERENCE:?supply the independent OpenSSL EVP client}"
+    cp "$here/raw_gcm_recovery.py" "$g/"
+    cp "$CITADEL_RAW_GCM_FIXTURE_HELPER" "$g/bin/raw-gcm-fixture"
+    cp "$CITADEL_RAW_GCM_REFERENCE" "$g/bin/raw-gcm-openssl"
+    ldd "$CITADEL_RAW_GCM_FIXTURE_HELPER" "$CITADEL_RAW_GCM_REFERENCE" | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
+        mkdir -p "$g$(dirname "$lib")"
+        cp -L "$lib" "$g$lib"
+    done
+fi
 cp "$inputs/inputs/virtio_blk.ko" "$g/"
 cp /usr/bin/openssl "$g/bin/"
 ldd "$api" "$cli" /usr/bin/openssl | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
@@ -171,6 +182,11 @@ if phase == 'prepare':
         record = json.loads(Path('/tmp/key-handles.json').read_text())
         assert record['result'] == 'PASS'
         print('KEY_HANDLES_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/raw_gcm_recovery.py').exists():
+        run('python3', '/raw_gcm_recovery.py', '/bin/citadel-api', '/bin/citadel', '/bin/raw-gcm-fixture', '/bin/raw-gcm-openssl', '/tmp/raw-gcm.json', '--recovery-package', '/package/raw-gcm')
+        record = json.loads(Path('/tmp/raw-gcm.json').read_text())
+        assert record['result'] == 'PASS'
+        print('RAW_GCM_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
         import secrets
@@ -241,6 +257,11 @@ elif phase == 'resume':
     run('python3', '/clean_restore_guest.py', 'export')
     print('REKEY_RESUMED verified=true', flush=True)
 else:
+    if Path('/raw_gcm_recovery.py').exists():
+        run('python3', '/raw_gcm_recovery.py', '/bin/citadel-api', '/bin/citadel', '/bin/raw-gcm-fixture', '/bin/raw-gcm-openssl', '/tmp/raw-gcm-restore.json', '--restore-package', '/package/raw-gcm')
+        record = json.loads(Path('/tmp/raw-gcm-restore.json').read_text())
+        assert record['result'] == 'PASS' and record['source_disk_absent']
+        print('RAW_GCM_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'restore')
     if Path('/release-enabled').exists():
         run('/release-candidate/bin/citadel', '--help')
@@ -329,6 +350,11 @@ fi
 if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
     grep '^FILE_LIFECYCLE_RESULT ' "$results/prepare.serial.log" | sed 's/^FILE_LIFECYCLE_RESULT //' > "$results/file-lifecycle.json"
 fi
+if [[ ${CITADEL_VM_RAW_GCM:-0} == 1 ]]; then
+    grep '^RAW_GCM_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^RAW_GCM_GUEST_RESULT //' > "$results/raw-gcm.json"
+    grep '^RAW_GCM_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^RAW_GCM_RESTORE_RESULT //' > "$results/raw-gcm-restore.json"
+fi
+
 grep -q '^CLEAN_RESTORE_PASS archive=0 ' "$results/restore.serial.log"
 grep -q '^CLEAN_RESTORE_PASS archive=1 ' "$results/restore.serial.log"
 boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -u | wc -l)
@@ -340,7 +366,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in file-lifecycle.json native-retirement.json ecdsa.json ed25519.json ecdsa-retirement.jsonl key-handles.json; do
+    for receipt in file-lifecycle.json native-retirement.json ecdsa.json ed25519.json ecdsa-retirement.jsonl key-handles.json raw-gcm.json raw-gcm-restore.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"

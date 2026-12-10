@@ -767,6 +767,8 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
         KeyType::EcdsaP384,
         KeyType::Ed25519,
         KeyType::Symmetric,
+        KeyType::RawAes128Gcm,
+        KeyType::RawAes256Gcm,
         KeyType::Mac,
     ] {
         for suite in [
@@ -859,7 +861,9 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 NativeAlgorithm::EcdsaP384
             } else if kind == KeyType::Ed25519 {
                 NativeAlgorithm::Ed25519
-            } else if kind == KeyType::Symmetric {
+            } else if kind == KeyType::RawAes128Gcm {
+                NativeAlgorithm::Aes128Gcm
+            } else if matches!(kind, KeyType::Symmetric | KeyType::RawAes256Gcm) {
                 NativeAlgorithm::Aes256Gcm
             } else if kind == KeyType::Mac {
                 NativeAlgorithm::HmacSha256
@@ -873,6 +877,9 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                     NativePurpose::AsymmetricSign
                 }
                 KeyType::Symmetric => NativePurpose::ManagedSymmetricEncryption,
+                KeyType::RawAes128Gcm | KeyType::RawAes256Gcm => {
+                    NativePurpose::RawSymmetricEncryption
+                }
                 KeyType::Mac => NativePurpose::Mac,
                 KeyType::Root | KeyType::Domain | KeyType::KeyEncrypting => {
                     NativePurpose::HierarchyProtection
@@ -924,6 +931,10 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                             public
                         );
                     }
+                    NativeAlgorithm::Aes128Gcm => {
+                        assert!(public.is_empty());
+                        assert_eq!(secret.len(), 16);
+                    }
                     NativeAlgorithm::Aes256Gcm => {
                         assert!(public.is_empty());
                         assert_eq!(secret.len(), 32);
@@ -969,5 +980,5 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             cases += 1;
         }
     }
-    assert_eq!(cases, 18);
+    assert_eq!(cases, 20);
 }

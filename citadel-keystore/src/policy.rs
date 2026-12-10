@@ -69,6 +69,14 @@ impl KeyPolicy {
         policy.max_usage_count = Some(limit);
         policy
     }
+    pub fn raw_gcm(limit: u64) -> Self {
+        let mut policy = Self::managed_symmetric(limit);
+        policy.id = PolicyId::new("default-raw-gcm");
+        policy.name = "Raw AES-GCM operation budget".into();
+        policy.applies_to = vec![KeyType::RawAes128Gcm, KeyType::RawAes256Gcm];
+        policy
+    }
+
     /// P005: Default DEK policy with optional strict cryptoperiod enforcement.
     /// - Rotation trigger: 90 days
     /// - Grace period: 7 days

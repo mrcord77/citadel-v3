@@ -42,3 +42,5 @@ python3 scripts/security/managed_aes_recovery.py /path/to/citadel-api /path/to/c
 ```
 
 The HTTP rehearsal stores ciphertext in SQLite, recovers exact synthetic invoices after rotation, offline parent migration and encrypted backup restoration, and verifies credential and key revocation. It also checks malformed inputs, wrong purpose, changed AAD and tags, concurrent nonce generation, size limits and wrapping-custody outage. A separate three-invocation case restores a two-invocation backup after the third invocation and checks refusal of a fourth, exact historical reads and refusal during retained-authority outage.
+
+For standard AES-GCM clients, the separate raw purpose exposes explicit versions and exact caller AAD. [Raw GCM operations](RAW_GCM.md)

@@ -271,16 +271,21 @@ pub(super) async fn create_api_key(
 
     if !req.validity.is_well_formed()
         || (!req.validity.is_unbounded()
-            && (scopes
-                .iter()
-                .any(|scope| !matches!(scope, Scope::RecordRead | Scope::RecordWrite))
-                || credential_revocations(&state).is_none()
+            && (scopes.iter().any(|scope| {
+                !matches!(
+                    scope,
+                    Scope::RecordRead
+                        | Scope::RecordWrite
+                        | Scope::DataEncrypt
+                        | Scope::DataDecrypt
+                )
+            }) || credential_revocations(&state).is_none()
                 || req
                     .validity
                     .expires_at
                     .is_some_and(|end| end <= jiff::Timestamp::now())))
     {
-        return err("time conditions require a future valid window, record-only domain scope and independent authority").into_response();
+        return err("time conditions require a future valid window, qualified record/raw domain scopes and independent authority").into_response();
     }
 
     let plaintext_key = generate_api_key();

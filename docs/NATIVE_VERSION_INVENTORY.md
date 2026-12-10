@@ -131,3 +131,5 @@ latest operation and rechecks the issuer before due execution. Both use one
 Keystore and single-writer storage. Ordinary restore may roll back the revision;
 older writers must not modify these records. Audit remains separate from metadata
 commit. Provider effects before a failed commit are not rolled back.
+
+RawAes128Gcm and RawAes256Gcm report purpose raw-symmetric-encryption with aes128-gcm and aes256-gcm respectively. Their immutable raw purpose is retained across rotation and backup recovery. [Raw GCM operations](RAW_GCM.md)

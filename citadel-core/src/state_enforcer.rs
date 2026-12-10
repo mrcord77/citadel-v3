@@ -95,6 +95,7 @@ pub enum OperationType {
     Mac,
     /// Managed AES uses request-bound secret operations distinct from envelopes.
     ManagedAes,
+    RawGcm,
 }
 
 /// P329: ReplayToken removed — replay authority belongs to ReplayStore::claim()
@@ -132,11 +133,17 @@ pub enum OperationParams {
     ManagedAes {
         request_hash: [u8; 32],
     },
+    RawGcm {
+        request_hash: [u8; 32],
+    },
 }
 
 #[path = "symmetric_authorization.rs"]
 mod symmetric_authorization;
 pub use symmetric_authorization::SymmetricRequest;
+#[path = "raw_gcm_authorization.rs"]
+mod raw_gcm_authorization;
+pub use raw_gcm_authorization::RawGcmRequest;
 
 fn mac_request_hash(message: &[u8], verification: Option<(u32, &[u8])>) -> [u8; 32] {
     use sha2::{Digest, Sha256};
@@ -272,6 +279,12 @@ impl AuthorizedContext {
             return Err("StateEnforcer denied: capability token is invalid or forged".into());
         }
 
+        self.validate_execution_window(enforcer)
+    }
+
+    /// Recheck time after custody work or lock waits without consuming another token.
+    /// A caller must first use validate() to prove and consume its one-shot token.
+    pub fn validate_execution_window(&self, enforcer: &StateEnforcer) -> Result<(), String> {
         // P008: Check context has not expired using configurable TTL + clock skew
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

@@ -39,3 +39,5 @@ python3 scripts/security/credential_validity.py target/debug/citadel-api target/
 ```
 
 The live test uses real wall-clock deadlines and deliberately holds HTTP request bodies across expiry. It checks exact invoice recovery, future activation, credential expiry, both orders of token versus credential expiry, restart, external authority outages, stripped policy and permanent revocation across a stale credential restore. Its issuer keys and records are disposable fixtures.
+
+Domain-scoped conditional data-encrypt and data-decrypt credentials can use the raw GCM endpoints. The raw capability carries the credential window and rechecks it after lock/custody waits immediately before AES-GCM. The handler rechecks conditional credential state after collecting the body. [Raw GCM operations](RAW_GCM.md)
