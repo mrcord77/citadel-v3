@@ -52,11 +52,32 @@ const SOFTWARE_EXECUTION_PROVIDER: &str = "native-software-aes256gcm";
 
 fn policy_bytes(path: &std::path::Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let metadata = std::fs::symlink_metadata(path).map_err(|_| "key handle policy unavailable")?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Open once: a swapped symlink is refused and a swapped FIFO cannot block.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let metadata =
+            std::fs::symlink_metadata(path).map_err(|_| "key handle policy unavailable")?;
+        if !metadata.is_file() {
+            return Err("invalid key handle policy file".into());
+        }
+    }
+    let file = options
+        .open(path)
+        .map_err(|_| "key handle policy unavailable")?;
+    // All validation below refers to the descriptor that is actually read.
+    let metadata = file
+        .metadata()
+        .map_err(|_| "key handle policy unavailable")?;
     if !metadata.is_file() || metadata.len() > 1024 * 1024 {
         return Err("invalid key handle policy file".into());
     }
-    let file = std::fs::File::open(path).map_err(|_| "key handle policy unavailable")?;
     let mut bytes = Vec::new();
     file.take(1024 * 1024 + 1)
         .read_to_end(&mut bytes)
@@ -617,5 +638,35 @@ mod tests {
         let mut value = original;
         value["execution_admission"]["role"] = "automatic".into();
         assert!(serde_json::from_value::<Configuration>(value).is_err());
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn execution_policy_descriptor_refuses_nonregular_files_without_fifo_writer() {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixListener};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let regular = root.join("regular");
+        std::fs::write(&regular, b"bounded regular policy").unwrap();
+        assert_eq!(policy_bytes(&regular).unwrap(), b"bounded regular policy");
+        let linked = root.join("linked");
+        symlink(&regular, &linked).unwrap();
+        assert!(policy_bytes(&linked).is_err());
+        assert!(policy_bytes(root).is_err());
+        let socket = root.join("socket");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        assert!(policy_bytes(&socket).is_err());
+        let fifo = root.join("fifo");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: the path is a live NUL-terminated CString; this creates only the disposable FIFO.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || send.send(policy_bytes(&fifo)).unwrap());
+        assert!(receive
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("FIFO read must not wait for a writer")
+            .is_err());
+        reader.join().unwrap();
+        std::fs::write(&regular, vec![0u8; 1024 * 1024 + 1]).unwrap();
+        assert!(policy_bytes(&regular).is_err());
     }
 }
