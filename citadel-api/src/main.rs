@@ -1681,8 +1681,12 @@ async fn get_key(
 async fn generate_key(
     State(state): State<Shared>,
     Extension(auth): Extension<AuthContext>, // P235: Domain authorization
+    headers: axum::http::HeaderMap,
     Json(req): Json<GenerateKeyReq>,
 ) -> impl IntoResponse {
+    if headers.contains_key("idempotency-key") {
+        return collections::generate_idempotent(&state, &auth, &headers, req).await;
+    }
     let kt = match parse_key_type(&req.key_type) {
         Some(kt) => kt,
         None => return err(format!("invalid key_type: {}", req.key_type)).into_response(),

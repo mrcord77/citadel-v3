@@ -1,13 +1,16 @@
-﻿//! Versioned metadata collections. A tenant is explicitly bound to an existing Domain key.
+//! Versioned metadata collections. A tenant is explicitly bound to an existing Domain key.
 use super::*;
 use axum::extract::{OriginalUri, Query};
 use axum::http::HeaderMap;
 use sha2::Digest;
+#[path = "general_key_creation.rs"]
+mod key_creation;
 #[cfg(feature = "postgres-backend")]
 #[path = "catalog_postgres.rs"]
 mod postgres;
 #[path = "provisioning_handles.rs"]
 mod provisioning;
+pub(super) use key_creation::generate as generate_idempotent;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path as FsPath, PathBuf};
@@ -35,6 +38,9 @@ struct Catalog {
     schema_version: u32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     handles: BTreeMap<String, provisioning::Handle>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    creations:
+        BTreeMap<String, citadel_keystore::keystore::reserved_generation::CreationReservation>,
     resources: BTreeMap<String, Resource>,
     #[serde(skip)]
     #[cfg_attr(not(feature = "postgres-backend"), allow(dead_code))]
@@ -54,6 +60,7 @@ pub(super) struct Store {
     _lease: std::fs::File,
     path: PathBuf,
     catalog: Mutex<Catalog>,
+    creation_lock: Mutex<()>,
     unavailable: AtomicBool,
     provisioning: Option<provisioning::Configuration>,
     #[cfg(feature = "postgres-backend")]
@@ -135,6 +142,7 @@ impl Store {
                 _lease: lease,
                 path,
                 catalog: Mutex::new(catalog),
+                creation_lock: Mutex::new(()),
                 unavailable: AtomicBool::new(false),
                 provisioning,
                 postgres: Some(database),
@@ -146,6 +154,7 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Catalog {
                 schema_version: 1,
                 handles: BTreeMap::new(),
+                creations: BTreeMap::new(),
                 resources: BTreeMap::new(),
                 generation: 0,
             },
@@ -163,6 +172,7 @@ impl Store {
             _lease: lease,
             path,
             catalog: Mutex::new(catalog),
+            creation_lock: Mutex::new(()),
             unavailable: AtomicBool::new(false),
             provisioning,
             #[cfg(feature = "postgres-backend")]
@@ -339,13 +349,14 @@ fn labels_valid(labels: &BTreeMap<String, String>) -> bool {
 }
 
 fn validate_catalog(catalog: &Catalog) -> Result<(), String> {
-    if !matches!(catalog.schema_version, 1..=3)
+    if !matches!(catalog.schema_version, 1..=4)
         || catalog.resources.len() > MAX_RESOURCES
         || catalog.handles.len() > MAX_RESOURCES
     {
         return Err("unsupported or oversized resource catalog".into());
     }
     provisioning::validate_handles(catalog)?;
+    key_creation::validate(catalog)?;
     let mut bound_keys = BTreeSet::new();
     for (name, resource) in &catalog.resources {
         let target =

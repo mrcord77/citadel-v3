@@ -1,0 +1,28 @@
+# Retrying general native key creation
+
+`POST /api/keys` accepts an optional `Idempotency-Key` header for the native default-suite `DataEncrypting` profile beneath an active native KEK. Keep the same header value, credential identity and request when the caller loses a response. The result remains `201 {"key_id":"..."}` and the newly generated key remains pending until the normal activation operation. Requests without the header keep their existing behavior, including creating a new identity on each call.
+
+Header values contain 1–128 ASCII letters, digits, underscores or hyphens. Send exactly one header. The opt-in profile accepts a bounded nonempty name, parent KEK ID and optional policy ID. Explicit record/wrapping suites and other key types are refused by this profile; their existing headerless operations remain available. It requires single-writer file metadata. Distributed PostgreSQL provisioning is not covered and refuses this opt-in operation.
+
+The existing manage scope and owning-domain restrictions still apply. The service refreshes credential authority and checks the parent/domain before reserving and again before delivering the result. A key-handle credential does not gain general creation access. Conditional or workload credentials remain subject to their existing route restrictions.
+
+The service reserves a random key ID and the principal/request binding durably before generating material. Concurrent matching retries share that identity. A conflicting name, parent or policy returns 409. If a process stops after native material is saved, retry recovers those exact bytes. A required creation-confirmation audit append precedes result delivery. An append failure withholds success; after repair/restart, retry must reuse the retained identity. A completed reservation whose material is unavailable returns 503 and does not silently generate a replacement. A withdrawn key returns 409, an inactive credential returns 401, and an unavailable/withdrawn parent or domain is refused. Identity replay does not reactivate or reverse withdrawal.
+
+The creation ledger is bounded to 10,000 entries and does not expire or reuse operation IDs automatically. Current credentials must remain authorized; replacing a credential with another identity does not inherit its old operation namespace. A reservation stays bound to the original creation request and the first native version must remain retained. This profile does not promise replay after arbitrary metadata edits or discarded state.
+
+## Recovery and format
+
+Creation reservations use catalog schema 4. Existing schemas 1–3 remain readable and their serialization is unchanged when no reservations are present. Older software must not write schema 4. Existing key handles preserve the newer schema when they publish their own changes.
+
+Use `backup create-native` and `restore-native` to retain the catalog together with native key material. The attachment validates each reservation against its authenticated inventory and permits a pending reservation whose material was not committed yet. Standalone key-only archives do not contain the creation ledger and do not preserve this operation namespace. Retain the configured metadata checkpoint/floor and current credential/revocation authorities during recovery. Rolling back or discarding the ledger and its independent rollback controls can forget completed operations; this is distinct from process-restart recovery.
+
+## Functional rehearsal
+
+```sh
+cargo test --locked --offline -p citadel-keystore reserved_generation
+CITADEL_VM_GENERAL_CREATION=1 bash scripts/security/clean_restore_vm.sh BASE_INPUTS API CLI NEW_RESULTS
+```
+
+The disposable ext4 VM test measures actual behavior: concurrent retries, conflicting requests, a caller that never reads its response, a hard process cut after key material is committed but before audit/publication completes, failed audit append, unavailable material, credential/key/parent withdrawal, and exact record encryption/decryption. It checks actual wrapped-material fingerprints and rejects mismatched archive metadata. The second guest receives only the retained native package, replays a surviving creator's operation without minting another key, recovers its original canary, and refuses the withdrawn creator before and after service restart. A host run on C: that could not create the required FIFO is retained as an environment/control failure, not counted as a pass.
+
+These results cover the opt-in default native DEK/file profile. Other generation algorithms, distributed provisioning and a second physical computer require their own implementations and qualification.

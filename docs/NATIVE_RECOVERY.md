@@ -107,3 +107,5 @@ handle. The recovery guest receives the retained materials with the source disk
 detached, restores each package, uses the original handle, recovers the exact
 invoice and checks the existing denied credential, revoked key and replay
 canaries. This local test uses separate kernels on one physical host.
+
+Native catalog schema 4 also retains the opt-in general creation ledger. Reservations are validated against the attached inventory, and completed identities are not regenerated when material is missing. Standalone key-only backups omit this ledger. Retain the independently configured rollback controls and current authorities. [Retrying general key creation](GENERAL_KEY_CREATION.md)

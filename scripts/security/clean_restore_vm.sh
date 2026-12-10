@@ -47,6 +47,9 @@ if [[ ${CITADEL_VM_DESTRUCTION_CLOCK:-0} == 1 ]]; then
     cp "$here/destruction_wall_clock.py" "$g/"
     touch "$g/destruction-clock-guest-enabled"
 fi
+if [[ ${CITADEL_VM_GENERAL_CREATION:-0} == 1 ]]; then
+    cp "$here/general_key_creation.py" "$here/general_key_creation_recovery.py" "$g/"
+fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     cp "$here/ecdsa_signing.py" "$g/"
 fi
@@ -257,6 +260,11 @@ if phase == 'prepare':
         print('CONDITIONAL_REKEY_RESULT ' + Path('/tmp/conditional-rekey.json').read_text().replace('\n', ''), flush=True)
     if Path('/destruction_wall_clock.py').exists():
         run('python3','/destruction_wall_clock.py','/bin/citadel-api','/bin/citadel','guest-prepare','/source/destruction-clock')
+    if Path('/general_key_creation.py').exists():
+        run('python3','/general_key_creation.py','/bin/citadel-api','/bin/citadel','/source/general-create.json','--package','/package/general-create-recovery')
+        record=json.loads(Path('/source/general-create.json').read_text())
+        assert record['result']=='PASS'
+        print('GENERAL_CREATION_GUEST_RESULT '+json.dumps(record,separators=(',',':')),flush=True)
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
         os.environ.update(CITADEL_REVOCATION_DIR='/source/state/journal',
@@ -335,6 +343,8 @@ else:
         assert record['result'] == 'PASS' and record['source_disk_absent']
         print('RAW_GCM_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'restore')
+    if Path('/general_key_creation_recovery.py').exists():
+        run('python3','/general_key_creation_recovery.py')
     if Path('/destruction_wall_clock.py').exists():
         run('python3','/destruction_wall_clock.py','/bin/citadel-api','/bin/citadel','guest-recover','/tmp/destruction-recovered')
     if Path('/rsa_oaep_recovery.py').exists():
@@ -454,6 +464,11 @@ if [[ ${CITADEL_VM_DESTRUCTION_CLOCK:-0} == 1 ]]; then
     grep -q 'PASS_SECONDARY_CLOCK_ONLY' "$results/destruction-clock.json"
 fi
 
+if [[ ${CITADEL_VM_GENERAL_CREATION:-0} == 1 ]]; then
+    grep '^GENERAL_CREATION_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^GENERAL_CREATION_GUEST_RESULT //' > "$results/general-creation.json"
+    grep '^GENERAL_CREATION_RECOVERY_RESULT ' "$results/restore.serial.log" | sed 's/^GENERAL_CREATION_RECOVERY_RESULT //' > "$results/general-creation-recovery.json"
+    grep -q '"result":"PASS"' "$results/general-creation-recovery.json"
+fi
 grep -q '^CLEAN_RESTORE_PASS archive=0 ' "$results/restore.serial.log"
 grep -q '^CLEAN_RESTORE_PASS archive=1 ' "$results/restore.serial.log"
 if [[ ${CITADEL_VM_NATIVE_PACKAGE:-0} == 1 ]]; then

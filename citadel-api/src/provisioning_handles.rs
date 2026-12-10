@@ -210,7 +210,7 @@ async fn provision(
             return failure(StatusCode::INSUFFICIENT_STORAGE, "key handle catalog full");
         }
         let mut next = catalog.clone();
-        next.schema_version = 3;
+        next.schema_version = next.schema_version.max(3);
         next.handles.insert(
             target.name.clone(),
             Handle {

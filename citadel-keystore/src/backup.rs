@@ -397,7 +397,7 @@ mod tests {
             serde_json::json!({"schema_version":3}),
             serde_json::json!({"schema_version":3,"resources":{},"authority":"copied"}),
             serde_json::json!({"schema_version":3,"resources":{},"handles":null}),
-            serde_json::json!({"schema_version":4,"resources":{}}),
+            serde_json::json!({"schema_version":5,"resources":{}}),
         ] {
             assert!(native::validate_catalog(&invalid, &[]).is_err());
         }
