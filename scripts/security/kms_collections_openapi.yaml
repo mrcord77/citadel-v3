@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: Citadel KMS resource collections
-  version: 2.1.0
+  version: 2.2.0
   description: Tenant IDs bind existing active Domain keys. Locations are logical
-    labels. Existing same-Domain keys can be bound immutably to rings without changing
+    labels. Native workload handles additionally enforce their configured deployment location. Existing same-Domain keys can be bound immutably to rings without changing
     native key material. File profile is single writer. The optional PostgreSQL metadata profile
     requires Idempotency-Key for mutations and atomically records operation receipts and outbox events.
 security:
@@ -670,6 +670,153 @@ paths:
         '422': *id052
         '503': *id053
         '507': *id054
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}:
+    parameters:
+    - name: tenant
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: project
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: location
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: ring
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: handle
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    get:
+      summary: Resolve the requesting workload's active native key handle
+      responses:
+        '200':
+          description: The active key bound to this workload and deployment location
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KeyHandle'}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+        '503': {$ref: '#/components/responses/503'}
+        '507': {$ref: '#/components/responses/507'}
+    post:
+      summary: Reserve, create or resume one native AES key for a workload handle
+      description: Requires key-handle scope and an exact operator grant. The handle path is the idempotency identity. A pending reservation is retained before native key generation. Repeated requests recover the same key. A published key's missing material is refused.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Ready native key, including a resumed or repeated request
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KeyHandle'}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+        '503': {$ref: '#/components/responses/503'}
+        '507': {$ref: '#/components/responses/507'}
+        '422': {$ref: '#/components/responses/422'}
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/encrypt:
+    parameters:
+    - name: tenant
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: project
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: location
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: ring
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: handle
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    post:
+      summary: Encrypt using the requesting workload's provisioned key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: 'openapi.yaml#/components/schemas/ManagedAesEncryptRequest'}
+      responses:
+        '200':
+          description: Successful managed AES operation
+          content:
+            application/json:
+              schema: {$ref: 'openapi.yaml#/components/schemas/ManagedAesBlob'}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+        '503': {$ref: '#/components/responses/503'}
+        '507': {$ref: '#/components/responses/507'}
+        '413': {description: Managed AES input exceeds the configured bound}
+        '422': {$ref: '#/components/responses/422'}
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/decrypt:
+    parameters:
+    - name: tenant
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: project
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: location
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: ring
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: handle
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    post:
+      summary: Decrypt using the requesting workload's provisioned key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: 'openapi.yaml#/components/schemas/ManagedAesDecryptRequest'}
+      responses:
+        '200':
+          description: Successful managed AES operation
+          content:
+            application/json:
+              schema: {$ref: 'openapi.yaml#/components/schemas/ManagedAesPlaintext'}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+        '503': {$ref: '#/components/responses/503'}
+        '507': {$ref: '#/components/responses/507'}
+        '413': {description: Managed AES input exceeds the configured bound}
+        '422': {$ref: '#/components/responses/422'}
 components:
   parameters:
     IdempotencyKey:
@@ -687,6 +834,15 @@ components:
       type: http
       scheme: bearer
   schemas:
+    KeyHandle:
+      type: object
+      additionalProperties: false
+      required: [name, key_id, purpose, state]
+      properties:
+        name: {type: string}
+        key_id: {type: string, pattern: '^[a-f0-9]{32}$'}
+        purpose: {type: string, const: symmetric-encryption}
+        state: {type: string, const: ready}
     Identifier:
       type: string
       pattern: ^[a-z0-9][a-z0-9_-]{0,62}$

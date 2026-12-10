@@ -21,6 +21,8 @@ pub(super) enum Scope {
     RecordWrite,
     #[serde(rename = "outbox-deliver")]
     OutboxDeliver,
+    #[serde(rename = "key-handle")]
+    KeyHandle,
     Manage,
     Admin,
 }
@@ -38,6 +40,7 @@ impl Scope {
             "mac-sign" => Some(Scope::MacSign),
             "mac-verify" => Some(Scope::MacVerify),
             "outbox-deliver" => Some(Scope::OutboxDeliver),
+            "key-handle" => Some(Scope::KeyHandle),
             "manage" => Some(Scope::Manage),
             "admin" => Some(Scope::Admin),
             _ => None,
@@ -56,6 +59,7 @@ impl Scope {
             Scope::MacSign => "mac-sign",
             Scope::MacVerify => "mac-verify",
             Scope::OutboxDeliver => "outbox-deliver",
+            Scope::KeyHandle => "key-handle",
             Scope::Manage => "manage",
             Scope::Admin => "admin",
         }
@@ -101,6 +105,9 @@ pub(super) fn required_scope(path: &str, method: &str) -> Option<Scope> {
         return Some(Scope::Read);
     }
     if path.starts_with("/api/v2/kms/tenants") {
+        if path.split('/').nth(12) == Some("key-handles") {
+            return Some(Scope::KeyHandle);
+        }
         if method == "POST" {
             if let Some((tenant, tail)) = path
                 .strip_prefix("/api/v2/kms/tenants/")
