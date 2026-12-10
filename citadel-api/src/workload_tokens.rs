@@ -9,10 +9,79 @@ use std::collections::HashMap;
 struct Config {
     issuer: String,
     audience: String,
-    kid: String,
-    rsa_modulus: String,
-    rsa_exponent: String,
+    kid: Option<String>,
+    rsa_modulus: Option<String>,
+    rsa_exponent: Option<String>,
+    jwks: Option<KeySet>,
     workloads: Vec<Binding>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeySet {
+    keys: Vec<PublicJwk>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicJwk {
+    kty: String,
+    kid: String,
+    n: String,
+    e: String,
+    alg: Option<String>,
+    #[serde(rename = "use")]
+    usage: Option<String>,
+    key_ops: Option<Vec<String>>,
+}
+
+impl Config {
+    fn decoding_keys(&self) -> Result<HashMap<String, DecodingKey>, &'static str> {
+        let mut keys = HashMap::new();
+        let mut moduli = std::collections::HashSet::new();
+        let mut insert = |kid: &str, n: &str, e: &str| {
+            if kid.is_empty() || e != "AQAB" || !(342..=1366).contains(&n.len()) {
+                return Err("invalid issuer RSA public key");
+            }
+            let key = DecodingKey::from_rsa_components(n, e)
+                .map_err(|_| "invalid issuer RSA public key")?;
+            let jsonwebtoken::DecodingKeyKind::RsaModulusExponent { n: bytes, .. } = key.kind()
+            else {
+                return Err("invalid issuer RSA public key");
+            };
+            if !(256..=1024).contains(&bytes.len())
+                || bytes[0] == 0
+                || (bytes.len() == 256 && bytes[0] < 128)
+                || bytes.last().is_none_or(|last| last & 1 == 0)
+            {
+                return Err("invalid issuer RSA modulus");
+            }
+            if !moduli.insert(bytes.clone()) || keys.insert(kid.to_owned(), key).is_some() {
+                return Err("duplicate issuer signing key or identifier");
+            }
+            Ok(())
+        };
+        match (&self.jwks, &self.kid, &self.rsa_modulus, &self.rsa_exponent) {
+            (None, Some(kid), Some(n), Some(e)) => insert(kid, n, e)?,
+            (Some(set), None, None, None) if !set.keys.is_empty() => {
+                for jwk in &set.keys {
+                    if jwk.kty != "RSA"
+                        || jwk.alg.as_deref().is_some_and(|a| a != "RS256")
+                        || jwk.usage.as_deref().is_some_and(|u| u != "sig")
+                        || jwk
+                            .key_ops
+                            .as_ref()
+                            .is_some_and(|ops| ops.as_slice() != ["verify"])
+                    {
+                        return Err("unsupported workload verification JWK");
+                    }
+                    insert(&jwk.kid, &jwk.n, &jwk.e)?;
+                }
+            }
+            _ => return Err("configure a single issuer key or a nonempty issuer JWK set"),
+        }
+        Ok(keys)
+    }
 }
 
 #[derive(Deserialize)]
@@ -34,9 +103,8 @@ struct Claims {
 }
 
 pub(super) struct Verifier {
-    key: DecodingKey,
+    keys: HashMap<String, DecodingKey>,
     validation: Validation,
-    kid: String,
     bindings: HashMap<String, Binding>,
 }
 
@@ -55,21 +123,17 @@ impl Verifier {
         if !config.issuer.starts_with("https://")
             || config.issuer.len() <= 8
             || config.audience.is_empty()
-            || config.kid.is_empty()
             || config.workloads.is_empty()
-            || config.rsa_exponent != "AQAB"
-            || !(342..=1366).contains(&config.rsa_modulus.len())
         {
             return Err("invalid issuer, audience or public key");
         }
+        let keys = config.decoding_keys()?;
         let mut validation = Validation::new(Algorithm::RS256);
         validation.set_issuer(&[config.issuer]);
         validation.set_audience(&[config.audience]);
         validation.set_required_spec_claims(&["iss", "aud", "sub", "exp"]);
         validation.validate_nbf = true;
         validation.leeway = 0;
-        let key = DecodingKey::from_rsa_components(&config.rsa_modulus, &config.rsa_exponent)
-            .map_err(|_| "invalid issuer RSA public key")?;
         let mut bindings = HashMap::new();
         let mut identities = std::collections::HashSet::new();
         for binding in config.workloads {
@@ -83,9 +147,8 @@ impl Verifier {
             }
         }
         Ok(Some(Self {
-            key,
+            keys,
             validation,
-            kid: config.kid,
             bindings,
         }))
     }
@@ -109,7 +172,6 @@ impl Verifier {
         let header = decode_header(token).ok()?;
         if header.alg != Algorithm::RS256
             || header.typ.as_deref() != Some("at+jwt")
-            || header.kid.as_deref() != Some(&self.kid)
             || header.crit.is_some()
             || header.jku.is_some()
             || header.jwk.is_some()
@@ -121,9 +183,8 @@ impl Verifier {
         {
             return None;
         }
-        let claims = decode::<Claims>(token, &self.key, &self.validation)
-            .ok()?
-            .claims;
+        let key = self.keys.get(header.kid.as_deref()?)?;
+        let claims = decode::<Claims>(token, key, &self.validation).ok()?.claims;
         let now: u64 = jiff::Timestamp::now().as_second().try_into().ok()?;
         if claims.jti.is_empty()
             || claims.iat > now
