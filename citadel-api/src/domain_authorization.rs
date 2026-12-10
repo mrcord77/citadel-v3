@@ -5,6 +5,7 @@
 
 use super::{ApiError, AuthContext, KeyId, Scope, Shared, new_request_id};
 use axum::{Json, http::StatusCode, response::{IntoResponse, Response}};
+use citadel_keystore::KeystoreError;
 
 /// Reject any caller that isn't a global admin. For endpoints whose effect or visibility
 /// is system-wide (threat posture, aggregate metrics, policy state, expiry sweeps) rather
@@ -59,7 +60,7 @@ pub(super) enum Operation {
 /// Returns:
 /// - Ok(None): global admin, no domain restriction
 /// - Ok(Some(domain_id)): operation allowed for this domain
-/// - Err(response): operation rejected (403 or 400)
+/// - Err(response): operation rejected (403 or 400), or authority unavailable (503)
 pub(super) async fn authorize_domain_access(
     state: &Shared,
     auth: &AuthContext,
@@ -119,21 +120,7 @@ pub(super) async fn authorize_domain_access(
             // Resolve domain
             match state.keystore.resolve_domain_for_key(key_id).await {
                 Ok(domain) => domain,
-                Err(e) => {
-                    // Return opaque error for decrypt, detailed for others
-                    let error_msg = match operation {
-                        Operation::Decrypt => "operation failed".to_string(),
-                        _ => format!("cannot resolve domain: {}", e),
-                    };
-                    return Err((
-                        StatusCode::BAD_REQUEST,
-                        Json(ApiError {
-                            error: error_msg,
-                            request_id: Some(new_request_id()),
-                        }),
-                    )
-                        .into_response());
-                }
+                Err(e) => return Err(resolution_failure(operation, e)),
             }
         }
     };
@@ -177,3 +164,58 @@ pub(super) async fn authorize_domain_access(
     Ok(Some(target_domain))
 }
 
+fn resolution_failure(operation: Operation, error: KeystoreError) -> Response {
+    let unavailable = matches!(error, KeystoreError::StorageError(_))
+        && !matches!(operation, Operation::Decrypt);
+    let status = if unavailable {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    let message = match (operation, unavailable) {
+        (Operation::Decrypt, _) => "operation failed".into(),
+        (_, true) => "key authority unavailable".into(),
+        (_, false) => format!("cannot resolve domain: {error}"),
+    };
+    (
+        status,
+        Json(ApiError {
+            error: message,
+            request_id: Some(new_request_id()),
+        }),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn storage_failure_is_retriable_and_does_not_disclose_storage_detail() {
+        let response = resolution_failure(
+            Operation::RotateKey,
+            KeystoreError::StorageError("private-storage-path".into()),
+        );
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "key authority unavailable");
+        assert!(!String::from_utf8_lossy(&bytes).contains("private-storage-path"));
+    }
+
+    #[tokio::test]
+    async fn decrypt_resolution_failure_retains_opaque_status_and_message() {
+        for error in [
+            KeystoreError::StorageError("private-storage-path".into()),
+            KeystoreError::HierarchyViolation("private-hierarchy".into()),
+        ] {
+            let response = resolution_failure(Operation::Decrypt, error);
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"], "operation failed");
+        }
+    }
+}

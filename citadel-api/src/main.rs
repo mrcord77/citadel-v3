@@ -30,6 +30,7 @@
 mod domain_authorization;
 use domain_authorization::{authorize_domain_access, require_global_admin, Operation};
 mod key_versions;
+mod rotation_schedule;
 mod credential_admission;
 mod request_limits;
 mod rate_limiter;
@@ -651,6 +652,7 @@ mod device_root;
 mod collections;
 
 struct AppState {
+    rotation_scheduler: rotation_schedule::Scheduler,
     collections: collections::Store,
     #[cfg(target_os = "linux")]
     _store_directory_lease: std::fs::File,
@@ -3957,7 +3959,10 @@ pub async fn build_app() -> Router {
     if std::env::var_os("CITADEL_KEM_BINDINGS").is_some() {
         panic!("provider records require Linux kem-records without fips");
     }
+    let rotation_scheduler = rotation_schedule::Scheduler::configured(&ks).await
+        .expect("invalid scheduled rotation configuration or persisted schedules");
     let state: Shared = Arc::new(AppState {
+        rotation_scheduler,
         collections: collections::Store::open(std::path::Path::new(&data_dir)).expect("invalid resource collections"),
         #[cfg(target_os = "linux")]
         _store_directory_lease: store_directory_lease,
@@ -3993,6 +3998,7 @@ pub async fn build_app() -> Router {
             }
         });
     }
+    rotation_schedule::start(&state);
     let cleanup_owner = Arc::downgrade(&state);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -4079,6 +4085,7 @@ pub async fn build_app() -> Router {
         .route("/api/v2/kms/keys/:id/versions", get(key_versions::list))
         .route("/api/v2/kms/keys/:id/primary", get(key_versions::get_primary).post(key_versions::set_primary))
         .route("/api/v2/kms/keys/:id/rotate", post(key_versions::rotate))
+        .route("/api/v2/kms/keys/:id/rotation-schedule", get(rotation_schedule::get).post(rotation_schedule::create))
         .route("/api/v2/kms/keys/:id/versions/:version", get(key_versions::get))
         .route("/api/v2/kms/keys/:id/versions/:version/state", post(key_versions::set_version_state))
         .route("/api/keys/:id/activate", post(activate_key))

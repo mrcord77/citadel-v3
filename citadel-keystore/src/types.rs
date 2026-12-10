@@ -558,6 +558,29 @@ impl KeyVersion {
 // Key metadata
 // ---------------------------------------------------------------------------
 
+/// Durable result of the latest one-shot rotation request for a key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledRotation {
+    pub operation_id: String,
+    pub issuer_key_id: String,
+    pub expected_revision: u64,
+    pub scheduled_revision: u64,
+    pub rotate_at: Timestamp,
+    pub expected_activation: Option<Timestamp>,
+    pub status: ScheduledRotationStatus,
+    pub result_version: Option<u32>,
+    pub result_revision: Option<u64>,
+    pub failure: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledRotationStatus {
+    Pending,
+    Completed,
+    Blocked,
+}
+
 /// Complete metadata for a managed key.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeyMetadata {
@@ -589,9 +612,13 @@ pub struct KeyMetadata {
     pub versions: Vec<KeyVersion>,
     /// Selected primary version number (not necessarily the newest).
     pub current_version: u32,
-    /// Optimistic revision for primary, version enablement and rotation. Legacy files start at zero.
+    /// Optimistic revision for primary, version enablement, rotation and schedule registration.
+    /// Legacy files start at zero.
     #[serde(default)]
     pub primary_revision: u64,
+    /// Only the latest schedule is retained. Registration consumes a primary revision.
+    #[serde(default)]
+    pub rotation_schedule: Option<ScheduledRotation>,
     /// Number of times this key has been used for encryption.
     pub usage_count: u64,
     /// Arbitrary metadata tags.

@@ -121,8 +121,9 @@ version. A stale retry returns 409 even after restart or a later manual rotation
 Read primary/version metadata to reconcile 503/504 or lost responses; do not
 automatically replace the expected revision and retry an unknown outcome.
 
-This is a G07 scheduler prerequisite, not durable jobs, leases, policy re-evaluation,
-or a stored operation-result ledger. It applies to one Keystore and single-writer
-storage. Ordinary restore may roll back the revision; older writers must not modify
-these records. Audit remains separate from metadata commit. Provider effects before
-a failed commit are not rolled back. It makes no distributed exactly-once claim.
+The revision-bound manual operation is also used by the opt-in
+[explicit one-shot scheduler](SCHEDULED_ROTATION.md). The scheduler retains its
+latest operation and rechecks the issuer before due execution. Both use one
+Keystore and single-writer storage. Ordinary restore may roll back the revision;
+older writers must not modify these records. Audit remains separate from metadata
+commit. Provider effects before a failed commit are not rolled back.

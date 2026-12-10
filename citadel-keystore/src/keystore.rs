@@ -1514,6 +1514,7 @@ impl Keystore {
             versions: vec![version],
             current_version: 1,
             primary_revision: 0,
+            rotation_schedule: None,
             usage_count: 0,
             tags: HashMap::new(),
         };
@@ -1700,11 +1701,23 @@ impl Keystore {
     }
 
     async fn rotate_at_revision(
-        &self, id: &KeyId, expected_revision: Option<u64>,
+        &self,
+        id: &KeyId,
+        expected_revision: Option<u64>,
     ) -> Result<(u32, u64), RotateError> {
         let _guard = self.lock_mutation(id).await;
-        let mut meta = self.get(id).await.map_err(RotateError)?;
+        let meta = self.get(id).await.map_err(RotateError)?;
+        self.rotate_metadata(id, meta, expected_revision, None)
+            .await
+    }
 
+    async fn rotate_metadata(
+        &self,
+        id: &KeyId,
+        mut meta: KeyMetadata,
+        expected_revision: Option<u64>,
+        schedule: Option<ScheduledRotation>,
+    ) -> Result<(u32, u64), RotateError> {
         if meta.state != KeyState::Active {
             return Err(RotateError(KeystoreError::NotActive(id.clone())));
         }
@@ -1729,17 +1742,23 @@ impl Keystore {
                 "missing current version".into(),
             )));
         }
-        let new_version_num = version_ids.iter().max().copied()
+        let new_version_num = version_ids
+            .iter()
+            .max()
+            .copied()
             .and_then(|version| version.checked_add(1))
-            .ok_or_else(|| RotateError(KeystoreError::StorageError(
-                "version number exhausted".into(),
-            )))?;
+            .ok_or_else(|| {
+                RotateError(KeystoreError::StorageError(
+                    "version number exhausted".into(),
+                ))
+            })?;
 
         // Fail-closed master key check.
-        let primary_revision = meta.primary_revision.checked_add(1)
-            .ok_or_else(|| RotateError(KeystoreError::StorageError(
+        let primary_revision = meta.primary_revision.checked_add(1).ok_or_else(|| {
+            RotateError(KeystoreError::StorageError(
                 "primary revision exhausted".into(),
-            )))?;
+            ))
+        })?;
         if !self.has_root_custody() {
             let dev_mode = std::env::var("CITADEL_ALLOW_PLAINTEXT_KEYS").as_deref() == Ok("1")
                 && std::env::var("CITADEL_ENV").as_deref() == Ok("development");
@@ -1816,6 +1835,12 @@ impl Keystore {
         meta.activated_at = Some(now);
         meta.rotated_at = Some(now); // records when the rotation occurred
         meta.updated_at = now;
+        if let Some(mut completed) = schedule {
+            completed.status = ScheduledRotationStatus::Completed;
+            completed.result_version = Some(new_version_num);
+            completed.result_revision = Some(primary_revision);
+            meta.rotation_schedule = Some(completed);
+        }
         self.storage.put(&meta).map_err(RotateError)?; // ← single atomic write
 
         self.audit.record(AuditEvent::key_event(
@@ -2739,7 +2764,10 @@ impl Keystore {
 
         // Match the encryption purpose gate before decoding, replay claims or
         // unwrapping any secret. Hierarchy and signing keys are not data keys.
-        if !matches!(meta.key_type, KeyType::DataEncrypting | KeyType::HybridIdentity) {
+        if !matches!(
+            meta.key_type,
+            KeyType::DataEncrypting | KeyType::HybridIdentity
+        ) {
             return Err(DecryptError("operation failed".into()));
         }
 
@@ -3274,6 +3302,7 @@ impl Keystore {
             versions: vec![version],
             current_version: 1,
             primary_revision: 0,
+            rotation_schedule: None,
             usage_count: 0,
             tags: HashMap::new(),
         };
@@ -3571,3 +3600,6 @@ mod record_format_tests {
 #[cfg(test)]
 #[path = "native_inventory_tests.rs"]
 mod native_inventory_tests;
+
+#[path = "scheduled_rotation.rs"]
+mod scheduled_rotation;

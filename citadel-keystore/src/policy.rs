@@ -350,6 +350,7 @@ mod tests {
             versions: vec![],
             current_version: 1,
             primary_revision: 0,
+            rotation_schedule: None,
             usage_count: 95,
             tags: Default::default(),
         };

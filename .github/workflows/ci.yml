@@ -124,6 +124,9 @@ jobs:
       - name: Verify immutable ring key metadata and historical record compatibility
         run: python3 scripts/security/ring_key_metadata.py target/debug/citadel-api
 
+      - name: Verify scheduled rotation survives service restart
+        run: python3 scripts/security/scheduled_rotation_recovery.py target/debug/citadel-api
+
       - name: Verify unreadable replay storage fails initialization
         run: cargo test --locked -p citadel-keystore --lib replay_store::file_replay_tests::file_store_denied_directory_lookup_returns_err -- --ignored --exact
 

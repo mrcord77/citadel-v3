@@ -513,6 +513,7 @@ mod file_backend_concurrency_tests {
             versions: Vec::new(),
             current_version: 1,
             primary_revision: 0,
+            rotation_schedule: None,
             usage_count,
             tags: HashMap::new(),
         }

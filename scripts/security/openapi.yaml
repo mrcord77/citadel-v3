@@ -32,6 +32,37 @@ components:
       scheme: bearer
 
   schemas:
+    ScheduledRotation:
+      type: object
+      additionalProperties: false
+      required: [operation_id, issuer_key_id, expected_revision, scheduled_revision, rotate_at, expected_activation, status, result_version, result_revision, failure]
+      properties:
+        operation_id: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
+        issuer_key_id: { type: string, minLength: 1, maxLength: 128 }
+        expected_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        scheduled_revision:
+          type: integer
+          minimum: 1
+          maximum: 18446744073709551615
+          description: Primary revision reserved when the schedule was durably accepted.
+        rotate_at: { type: string, format: date-time }
+        expected_activation: { type: [string, 'null'], format: date-time }
+        status: { type: string, enum: [pending, completed, blocked] }
+        result_version: { type: [integer, 'null'], minimum: 1, maximum: 4294967295 }
+        result_revision: { type: [integer, 'null'], minimum: 0, maximum: 18446744073709551615 }
+        failure: { type: [string, 'null'], maxLength: 256 }
+
+    RotationScheduleResponse:
+      type: object
+      additionalProperties: false
+      required: [key_id, schedule]
+      properties:
+        key_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        schedule:
+          oneOf:
+            - { $ref: '#/components/schemas/ScheduledRotation' }
+            - { type: 'null' }
+
     NativeVersionInventory:
       type: object
       additionalProperties: false
@@ -716,6 +747,62 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+
+  /api/v2/kms/keys/{id}/rotation-schedule:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+    get:
+      summary: Read the latest explicit rotation schedule (read scope, opt-in)
+      description: Requires CITADEL_ENABLE_SCHEDULED_ROTATION=1. Returns schedule null before the first submission. Only the latest per-key record is retained.
+      responses:
+        '200':
+          description: Latest pending, completed or blocked schedule, or null.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RotationScheduleResponse' }
+        '401': { description: Authentication required or credential inactive }
+        '403': { description: Read permission required }
+        '404': { description: Key unavailable in caller domain or scheduled rotation disabled }
+        '429': { description: Rate budget exceeded }
+        '503': { description: Storage, audit, credential or revocation authority unavailable, or admission capacity exhausted }
+        '504': { $ref: '#/components/responses/RequestDeadline504' }
+    post:
+      summary: Submit one explicit version rotation (manage scope, opt-in)
+      description: >
+        Requires CITADEL_ENABLE_SCHEDULED_ROTATION=1. The same issuer, operation ID,
+        expected revision and timestamp replay the retained result. Acceptance consumes
+        a primary revision; due execution creates one version and commits its result
+        atomically. Current issuer permission, Domain and StateEnforcer checks are
+        repeated before execution. Temporary authority outages leave work pending.
+        A blocked result is HTTP 200 with schedule.status blocked and generates no
+        version. Only the latest operation per key is retained. Single-writer scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, expected_revision, rotate_at]
+              properties:
+                operation_id: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
+                expected_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+                rotate_at: { type: string, format: date-time }
+      responses:
+        '200':
+          description: Durable latest schedule or exact replay, including a terminal outcome.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RotationScheduleResponse' }
+        '400': { description: Invalid JSON request }
+        '401': { description: Authentication required or credential inactive }
+        '403': { description: Manage permission or StateEnforcer authorization denied }
+        '404': { description: Key unavailable in caller domain or scheduled rotation disabled }
+        '409': { description: Conflicting operation, invalid identity, stale revision or inactive key }
+        '413': { $ref: '#/components/responses/RequestBody413' }
+        '429': { description: Rate budget exceeded }
+        '503': { description: Storage, audit, credential or revocation authority unavailable, revision exhaustion or admission capacity exhausted }
+        '504': { $ref: '#/components/responses/RequestDeadline504' }
 
   /api/v2/kms/keys/{id}/primary:
     parameters:

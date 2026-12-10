@@ -97,7 +97,10 @@ pub use threat::{
     AdaptationSummary, PolicyAdapter, SecurityMetrics, ThreatAssessor, ThreatConfig, ThreatEvent,
     ThreatEventKind, ThreatLevel,
 };
-pub use types::{KeyId, KeyMetadata, KeyState, KeyType, KeyVersion, PolicyId, SecretKeyMaterial};
+pub use types::{
+    KeyId, KeyMetadata, KeyState, KeyType, KeyVersion, PolicyId, ScheduledRotation,
+    ScheduledRotationStatus, SecretKeyMaterial,
+};
 
 // ---------------------------------------------------------------------------
 // Tests (unchanged from V2 — all must still pass)

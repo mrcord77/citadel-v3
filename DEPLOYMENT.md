@@ -13,6 +13,8 @@ Citadel's local deployment tests cover managed A3/A4 records, scoped credentials
 
 The default Dockerfile builds the Redis-capable Rust API. Enable `hqc-records` explicitly for experimental HQC deployment and supply its provider dependencies. The compiled backend is reported in `/health`. A successful FIPS-feature test describes the tested build and module state; consult the [security scope](SECURITY.md) before making a validation claim.
 
+For one-shot scheduled key rotation on a single-writer store, enable `CITADEL_ENABLE_SCHEDULED_ROTATION=1` on the API process. Keep the host clock synchronized and retain the key metadata on restart. The service checks the scheduling credential again when the job becomes due. [Scheduling, recovery, and retry behavior](docs/SCHEDULED_ROTATION.md)
+
 ## Linux file custody
 
 The local-pilot profile removes the root wrapping key from environment variables. The private raw file remains exportable and enters service memory. Provision it on the Linux filesystem with the service identity, retain an offline copy and keep its parent directory administrator controlled.

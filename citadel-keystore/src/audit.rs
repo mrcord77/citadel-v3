@@ -33,6 +33,16 @@ pub enum AuditAction {
     KeyRotated {
         new_version: u32,
     },
+    RotationScheduled {
+        operation_id: String,
+        issuer_key_id: String,
+        scheduled_revision: u64,
+        rotate_at: Timestamp,
+    },
+    RotationScheduleBlocked {
+        operation_id: String,
+        reason: String,
+    },
     KeyExpired {
         reason: String,
     },
