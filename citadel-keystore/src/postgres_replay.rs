@@ -194,11 +194,23 @@ impl PostgresReplayStore {
         let mut transaction = client
             .transaction()
             .map_err(|_| failure("PostgreSQL replay transaction unavailable"))?;
+        // Explicit namespace enrollment takes the exclusive form of this lock.
+        // Existing adapters finish their claims before migration publishes a
+        // checkpoint marker, and cached unconfigured adapters then refuse it.
+        transaction
+            .execute("SELECT pg_advisory_xact_lock_shared(86184004311001)", &[])
+            .map_err(|_| failure("PostgreSQL replay enrollment fence unavailable"))?;
         Self::validate_authority(namespace, authority, &mut transaction)?;
         let mut revision = 0;
         let mut token = vec![0; 32];
         if Self::schema_version(&mut transaction)? == 2 {
-            let row = transaction.query_one("SELECT checkpoint_id,checkpoint_revision,checkpoint_token FROM citadel_state.replay_namespaces WHERE namespace=$1 FOR UPDATE", &[&&namespace[..]])
+            let statement = if locked.is_some() {
+                "SELECT checkpoint_id,checkpoint_revision,checkpoint_token FROM citadel_state.replay_namespaces WHERE namespace=$1 FOR UPDATE"
+            } else {
+                "SELECT checkpoint_id,checkpoint_revision,checkpoint_token FROM citadel_state.replay_namespaces WHERE namespace=$1"
+            };
+            let row = transaction
+                .query_one(statement, &[&&namespace[..]])
                 .map_err(|_| failure("PostgreSQL replay checkpoint enrollment unavailable"))?;
             let expected: Option<String> = row.get(0);
             revision = row.get(1);

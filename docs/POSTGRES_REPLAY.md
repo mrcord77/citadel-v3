@@ -31,6 +31,8 @@ The namespace and database are part of the deployment's retained replay authorit
 
 ## Independently retained replay checkpoint
 
+Unenrolled namespaces in a schema-v2 database retain the original SELECT-only grants on `replay_namespaces`. Replay transactions take a shared database advisory fence while explicit enrollment takes its exclusive counterpart. A running updated adapter finishes its transaction before an enrollment marker publishes, then cached unconfigured adapters refuse further claims for that namespace.
+
 An opted-in software deployment can refuse an older complete replay-database restore by retaining its namespace generation independently. Create a protected directory outside the database backup and replica data directories, and set its absolute path before explicit initialization.
 
 ```sh
