@@ -24,7 +24,11 @@ def observation(raw):
 def publish(mode, cli, snapshot, destination, reader_group=None):
     if reader_group and mode != "init":
         raise ValueError("select the reader group during initialization")
-    reader_gid = grp.getgrnam(reader_group).gr_gid if reader_group else None
+    reader_gid = None
+    if reader_group:
+        reader_gid = int(reader_group) if reader_group.isascii() and reader_group.isdecimal() else grp.getgrnam(reader_group).gr_gid
+        if not 0 <= reader_gid < 2**32 - 1:
+            raise ValueError("invalid Linux group ID")
     directory = destination.parent.resolve(strict=True)
     if directory.is_relative_to(snapshot.resolve(strict=True)):
         raise ValueError("select independently retained storage outside the service data directory")

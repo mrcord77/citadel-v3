@@ -1,6 +1,5 @@
 """Test operator publication using real audit records written by the Citadel CLI."""
 from concurrent.futures import ThreadPoolExecutor
-import grp
 import hashlib
 import json
 import os
@@ -33,6 +32,29 @@ def exercise(binary, root):
         assert (result.returncode == 0) == ok, (name, result.stderr)
         checks.append([name, result.returncode])
 
+    reader_gid = 65534 if os.geteuid() == 0 else os.getgid()
+    if os.geteuid() == 0:
+        root.chmod(0o711)
+        os.chown(witness, -1, reader_gid)
+        witness.chmod(0o710)
+
+    def reader_access(label):
+        assert anchor.stat().st_gid == reader_gid and anchor.stat().st_mode & 0o777 == 0o640
+        if os.geteuid() != 0:
+            return
+        probe = """import sys
+from pathlib import Path
+p=Path(sys.argv[1])
+assert p.read_bytes()
+for action in (lambda: p.open('ab'), p.unlink):
+    try: action()
+    except PermissionError: continue
+    raise AssertionError('reader changed its checkpoint')
+"""
+        subprocess.run([sys.executable, "-c", probe, anchor], user=65534, group=reader_gid,
+                       extra_groups=[], check=True, capture_output=True)
+        checks.append([label, "reader can read, cannot append or unlink"])
+
     generate(original, "old")
     generate(second, "other")
     log = original / "citadel-audit.jsonl"
@@ -40,11 +62,11 @@ def exercise(binary, root):
     check("advance requires established observation", call("advance"), False)
     check("publication inside service data rejected", call("init", destination=original / "anchor"), False)
     with ThreadPoolExecutor(max_workers=8) as pool:
-        group = grp.getgrgid(os.getgid()).gr_name
+        group = str(reader_gid)
         results = list(pool.map(lambda _: call("init", extra=("--reader-group", group)), range(8)))
     assert sum(r.returncode == 0 for r in results) == 1
     checks.append(["concurrent initialization", [r.returncode for r in results]])
-    assert anchor.stat().st_gid == os.getgid() and anchor.stat().st_mode & 0o777 == 0o640
+    reader_access("initial read-only group")
     first = anchor.read_bytes()
     check("refuse second initialization", call("init"), False)
     check("retry on same history", call("advance"), True)
@@ -57,7 +79,7 @@ def exercise(binary, root):
     expected = {"record_count": len(extended.splitlines()),
                 "sha256": hashlib.sha256(extended.splitlines()[-1]).hexdigest()}
     assert all(json.loads(r.stdout) == expected for r in results)
-    assert anchor.stat().st_gid == os.getgid() and anchor.stat().st_mode & 0o777 == 0o640
+    reader_access("read-only group after replacement")
     retained = anchor.read_bytes()
     assert json.loads(retained) == expected
     checks.append(["concurrent advance", [r.returncode for r in results]])
