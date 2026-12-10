@@ -99,6 +99,7 @@ def exercise(api, verifier, root, circl=None):
         payload = b"invoice ID 8839: pay exactly 731.19"
         signed = call("POST", f"/api/keys/{kid}/sign", data={"payload_hex": payload.hex()})
         original = public(1)
+        assert call("GET", base + "/1/public-key?format=raw", reader) == original
         assert call("GET", f"/api/keys/{kid}/verifying-key", reader)["verifying_key_hex"] == original["public_key_hex"]
         evidence["version_1"] = original
         verify(original, payload, signed)
