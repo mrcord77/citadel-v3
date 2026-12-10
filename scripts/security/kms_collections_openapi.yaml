@@ -3,8 +3,8 @@ info:
   title: Citadel KMS resource collections
   version: 2.0.0
   description: Tenant IDs bind existing active Domain keys. Locations are logical
-    labels. This API does not assign cryptographic keys to rings. File profile is
-    single writer.
+    labels. Existing same-Domain keys can be bound immutably to rings without changing
+    native key material. File profile is single writer.
 security:
 - bearerAuth: []
 paths:
@@ -486,6 +486,169 @@ paths:
         '422': *id033
         '503': *id034
         '507': *id035
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys:
+    parameters:
+    - name: tenant
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    - name: project
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    - name: location
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    - name: ring
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    get:
+      summary: List existing native keys bound to this ring; read or admin scope required
+      parameters:
+      - name: page_size
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: page_token
+        in: query
+        schema:
+          $ref: '#/components/schemas/Identifier'
+      responses:
+        '200':
+          description: Bounded resource page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoundKeyPage'
+        '400': &id039
+          $ref: '#/components/responses/400'
+        '401': &id040
+          $ref: '#/components/responses/401'
+        '403': &id041
+          $ref: '#/components/responses/403'
+        '404': &id042
+          $ref: '#/components/responses/404'
+        '409': &id043
+          $ref: '#/components/responses/409'
+        '422': &id044
+          $ref: '#/components/responses/422'
+        '503': &id045
+          $ref: '#/components/responses/503'
+        '507': &id046
+          $ref: '#/components/responses/507'
+    post:
+      summary: Bind an existing same-Domain key to one immutable ring; manage or admin
+        scope required
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateKeyBinding'
+      responses:
+        '201':
+          description: Durably created resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoundKey'
+        '400': *id039
+        '401': *id040
+        '403': *id041
+        '404': *id042
+        '409': *id043
+        '422': *id044
+        '503': *id045
+        '507': *id046
+      description: The id is an existing 32-character lowercase hexadecimal key ID
+        below this tenant Domain. A key already bound to any ring returns 409. Root
+        and Domain keys are excluded.
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys/{key}:
+    parameters:
+    - name: tenant
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    - name: project
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    - name: location
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    - name: ring
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    - name: key
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[a-f0-9]{32}$
+    get:
+      summary: Read binding labels and current safe native key metadata
+      responses:
+        '200':
+          description: Current resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoundKey'
+        '400': &id047
+          $ref: '#/components/responses/400'
+        '401': &id048
+          $ref: '#/components/responses/401'
+        '403': &id049
+          $ref: '#/components/responses/403'
+        '404': &id050
+          $ref: '#/components/responses/404'
+        '409': &id051
+          $ref: '#/components/responses/409'
+        '422': &id052
+          $ref: '#/components/responses/422'
+        '503': &id053
+          $ref: '#/components/responses/503'
+        '507': &id054
+          $ref: '#/components/responses/507'
+    patch:
+      summary: Replace binding labels using expected_revision; native identity and
+        parent are immutable
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchResource'
+      responses:
+        '200':
+          description: Updated resource with incremented revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BoundKey'
+        '400': *id047
+        '401': *id048
+        '403': *id049
+        '404': *id050
+        '409': *id051
+        '422': *id052
+        '503': *id053
+        '507': *id054
 components:
   securitySchemes:
     bearerAuth:
@@ -586,6 +749,110 @@ components:
       properties:
         error:
           type: string
+    NativeKeyMetadata:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - name
+      - key_type
+      - state
+      - created_at
+      - updated_at
+      - version
+      - usage_count
+      - policy_id
+      - parent_id
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        key_type:
+          type: string
+        state:
+          type: string
+        created_at:
+          type: string
+        updated_at:
+          type: string
+        version:
+          type: integer
+          minimum: 0
+        usage_count:
+          type: integer
+          minimum: 0
+        policy_id:
+          type:
+          - string
+          - 'null'
+        parent_id:
+          type:
+          - string
+          - 'null'
+    BoundKey:
+      type: object
+      additionalProperties: false
+      required:
+      - name
+      - id
+      - tenant_id
+      - kind
+      - parent
+      - labels
+      - revision
+      - key
+      properties:
+        name:
+          type: string
+        id:
+          type: string
+          pattern: ^[a-f0-9]{32}$
+        tenant_id:
+          type: string
+          description: Existing active Domain key ID binding this tenant.
+        kind:
+          type: string
+          const: keys
+        parent:
+          type:
+          - string
+          - 'null'
+        labels:
+          $ref: '#/components/schemas/Labels'
+        revision:
+          type: integer
+          minimum: 1
+          description: Label revision. Native key rotation does not increment this
+            field.
+        key:
+          $ref: '#/components/schemas/NativeKeyMetadata'
+    BoundKeyPage:
+      type: object
+      required:
+      - resources
+      - next_page_token
+      properties:
+        resources:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/BoundKey'
+        next_page_token:
+          type:
+          - string
+          - 'null'
+    CreateKeyBinding:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      properties:
+        id:
+          type: string
+          pattern: ^[a-f0-9]{32}$
+        labels:
+          $ref: '#/components/schemas/Labels'
   responses:
     '400':
       description: Invalid identifier, label or paging request

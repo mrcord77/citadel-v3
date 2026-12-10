@@ -1,7 +1,7 @@
 //! Versioned metadata collections. A tenant is explicitly bound to an existing Domain key.
 use super::*;
 use axum::extract::{OriginalUri, Query};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +30,7 @@ struct Catalog {
 }
 
 pub(super) struct Store {
+    _lease: std::fs::File,
     path: PathBuf,
     catalog: Mutex<Catalog>,
     unavailable: AtomicBool,
@@ -37,6 +38,19 @@ pub(super) struct Store {
 
 impl Store {
     pub fn open(directory: &FsPath) -> Result<Self, String> {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lease = options
+            .open(directory.join("resource-collections.lock"))
+            .map_err(|e| e.to_string())?;
+        lease
+            .try_lock()
+            .map_err(|_| "resource catalog already has a writer")?;
         let path = directory.join("resource-collections.json");
         let catalog = match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Catalog {
@@ -54,6 +68,7 @@ impl Store {
         };
         validate_catalog(&catalog)?;
         Ok(Self {
+            _lease: lease,
             path,
             catalog: Mutex::new(catalog),
             unavailable: AtomicBool::new(false),
@@ -132,9 +147,10 @@ fn labels_valid(labels: &BTreeMap<String, String>) -> bool {
 }
 
 fn validate_catalog(catalog: &Catalog) -> Result<(), String> {
-    if catalog.schema_version != 1 || catalog.resources.len() > MAX_RESOURCES {
+    if !matches!(catalog.schema_version, 1 | 2) || catalog.resources.len() > MAX_RESOURCES {
         return Err("unsupported or oversized resource catalog".into());
     }
+    let mut bound_keys = BTreeSet::new();
     for (name, resource) in &catalog.resources {
         let target =
             target(&format!("{PREFIX}{name}"), false).map_err(|_| "invalid resource path")?;
@@ -153,6 +169,13 @@ fn validate_catalog(catalog: &Catalog) -> Result<(), String> {
         {
             return Err("inconsistent resource catalog".into());
         }
+        if resource.kind == "keys"
+            && (catalog.schema_version < 2
+                || !native_key_id(&resource.id)
+                || !bound_keys.insert(&resource.id))
+        {
+            return Err("inconsistent key binding".into());
+        }
     }
     Ok(())
 }
@@ -170,11 +193,11 @@ fn target(path: &str, collection: bool) -> Result<Target, Response> {
         .strip_prefix(PREFIX)
         .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "invalid resource path"))?;
     let parts: Vec<_> = name.split('/').collect();
-    let expected = ["tenants", "projects", "locations", "key-rings"];
+    let expected = ["tenants", "projects", "locations", "key-rings", "keys"];
     let valid_count = if collection {
-        [1, 3, 5, 7].contains(&parts.len())
+        [1, 3, 5, 7, 9].contains(&parts.len())
     } else {
-        [2, 4, 6, 8].contains(&parts.len())
+        [2, 4, 6, 8, 10].contains(&parts.len())
     };
     if !valid_count
         || parts.iter().enumerate().any(|(i, p)| {
@@ -204,6 +227,62 @@ fn target(path: &str, collection: bool) -> Result<Target, Response> {
 
 fn failure(status: StatusCode, message: &str) -> Response {
     (status, Json(serde_json::json!({"error":message}))).into_response()
+}
+
+fn native_key_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+async fn native_key(state: &Shared, tenant: &str, id: &str) -> Result<KeyMetadata, Response> {
+    if !native_key_id(id) {
+        return Err(failure(StatusCode::BAD_REQUEST, "invalid native key ID"));
+    }
+    let id = KeyId::new(id);
+    let metadata = state
+        .keystore
+        .get(&id)
+        .await
+        .map_err(|_| failure(StatusCode::NOT_FOUND, "bound key unavailable"))?;
+    if matches!(metadata.key_type, KeyType::Root | KeyType::Domain) {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "bind a key below the tenant Domain",
+        ));
+    }
+    let domain = state
+        .keystore
+        .resolve_domain_for_key(&id)
+        .await
+        .map_err(|_| failure(StatusCode::NOT_FOUND, "bound key unavailable"))?;
+    if domain.as_str() != tenant {
+        return Err(failure(
+            StatusCode::FORBIDDEN,
+            "key belongs to another tenant",
+        ));
+    }
+    Ok(metadata)
+}
+
+async fn resource_view(state: &Shared, resource: &Resource) -> Result<serde_json::Value, Response> {
+    let mut value = serde_json::to_value(resource).map_err(|_| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "cannot encode resource metadata",
+        )
+    })?;
+    if resource.kind == "keys" {
+        let metadata = native_key(state, &resource.tenant_id, &resource.id).await?;
+        value["key"] = serde_json::to_value(key_to_response(&metadata)).map_err(|_| {
+            failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "cannot encode key metadata",
+            )
+        })?;
+    }
+    Ok(value)
 }
 
 async fn authorize(
@@ -310,6 +389,21 @@ async fn create(
     if catalog.resources.contains_key(&target.name) {
         return failure(StatusCode::CONFLICT, "resource already exists");
     }
+    if target.kind == "keys" {
+        if let Err(error) = native_key(&state, &target.tenant, &target.id).await {
+            return error;
+        }
+        if catalog
+            .resources
+            .values()
+            .any(|r| r.kind == "keys" && r.id == target.id)
+        {
+            return failure(
+                StatusCode::CONFLICT,
+                "key already has an immutable ring binding",
+            );
+        }
+    }
     if target
         .parent
         .as_ref()
@@ -330,11 +424,18 @@ async fn create(
         revision: 1,
     };
     let mut next = catalog.clone();
+    if resource.kind == "keys" {
+        next.schema_version = 2;
+    }
     next.resources.insert(target.name, resource.clone());
+    let view = match resource_view(&state, &resource).await {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
     match state.collections.commit(next) {
         Ok(next) => {
             *catalog = next;
-            (StatusCode::CREATED, Json(resource)).into_response()
+            (StatusCode::CREATED, Json(view)).into_response()
         }
         Err(e) => e,
     }
@@ -354,7 +455,10 @@ async fn get_resource(
         return e;
     }
     match catalog.resources.get(&target.name) {
-        Some(resource) => Json(resource).into_response(),
+        Some(resource) => match resource_view(&state, resource).await {
+            Ok(value) => Json(value).into_response(),
+            Err(error) => error,
+        },
         None => failure(StatusCode::NOT_FOUND, "resource missing"),
     }
 }
@@ -390,10 +494,14 @@ async fn patch_resource(
     updated.revision = revision;
     let mut next = catalog.clone();
     next.resources.insert(target.name, updated.clone());
+    let view = match resource_view(&state, &updated).await {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
     match state.collections.commit(next) {
         Ok(next) => {
             *catalog = next;
-            Json(updated).into_response()
+            Json(view).into_response()
         }
         Err(e) => e,
     }
@@ -461,14 +569,20 @@ async fn list(
         {
             continue;
         }
-        resources.push(resource);
+        let value = match resource_view(&state, resource).await {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        resources.push(value);
         if resources.len() > page.page_size {
             break;
         }
     }
     let next = if resources.len() > page.page_size {
         resources.pop();
-        resources.last().map(|r| r.id.clone())
+        resources
+            .last()
+            .map(|r| r["id"].as_str().expect("resource ID").to_owned())
     } else {
         None
     };
@@ -487,6 +601,10 @@ pub(super) fn routes() -> Router<Shared> {
         (
             "/api/v2/kms/tenants/:tenant/projects/:project/locations/:location/key-rings",
             "ring",
+        ),
+        (
+            "/api/v2/kms/tenants/:tenant/projects/:project/locations/:location/key-rings/:ring/keys",
+            "key",
         ),
     ] {
         router = router.route(collection, get(list).post(create));

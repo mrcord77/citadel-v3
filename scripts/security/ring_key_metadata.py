@@ -1,0 +1,191 @@
+"""Verify immutable ring bindings against live native keys, history and authorization."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import copy
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+
+from replica_revocation import server
+from resource_collections import request
+
+
+def exercise(binary, root):
+    master, admin = secrets.token_bytes(32), secrets.token_hex(24)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
+    env.update(CITADEL_ENV="production", CITADEL_REPLAY_STORE="file", CITADEL_MASTER_KEY=master.hex(),
+               CITADEL_API_KEY_HASH=hmac.new(master, admin.encode(), hashlib.sha256).hexdigest(),
+               CITADEL_RATE_LIMIT_BURST="10000")
+    checks = 0
+
+    def call(port, method, path, credential, payload=None, expected=200):
+        nonlocal checks
+        status, body = request(port, method, path, credential, payload)
+        assert status == expected, (method, path, status, expected, body)
+        checks += 1
+        return body
+
+    def key(port, kind, parent=None):
+        body = {"name": "ring-keys-" + secrets.token_hex(4), "key_type": kind}
+        if parent:
+            body["parent_id"] = parent
+        identity = call(port, "POST", "/api/keys", admin, body, 201)["key_id"]
+        call(port, "POST", f"/api/keys/{identity}/activate", admin, {})
+        return identity
+
+    def safe_view(value):
+        assert set(value) == {"name", "id", "tenant_id", "kind", "parent", "labels", "revision", "key"}
+        assert set(value["key"]) == {"id", "name", "key_type", "state", "version", "usage_count", "created_at", "updated_at", "policy_id", "parent_id"}
+        assert value["id"] == value["key"]["id"]
+        assert value["kind"] == "keys"
+
+    base = "/api/v2/kms/tenants"
+    catalog = root / "resource-collections.json"
+    with server(binary, root, env) as port:
+        top = key(port, "Root")
+        domains = [key(port, "Domain", top) for _ in range(2)]
+        keks = [key(port, "KeyEncrypting", domain) for domain in domains]
+        native = [key(port, "DataEncrypting", keks[0]) for _ in range(3)]
+        foreign = key(port, "DataEncrypting", keks[1])
+        callers = []
+        for domain in domains:
+            callers.append(call(port, "POST", "/api/auth/keys", admin, {
+                "name": domain, "allowed_domains": [domain],
+                "scopes": ["read", "manage", "record-read", "record-write"]
+            }, 201))
+        credential, other = [identity["api_key"] for identity in callers]
+        reader = call(port, "POST", "/api/auth/keys", admin, {
+            "name": "reader", "allowed_domains": [domains[0]], "scopes": ["read", "record-read"]
+        }, 201)
+        ring_paths = []
+        for domain, token in zip(domains, (credential, other)):
+            tenant = call(port, "POST", base, token, {"id": domain}, 201)
+            project_path = base + "/" + domain + "/projects"
+            call(port, "POST", project_path, token, {"id": "accounts"}, 201)
+            location_path = project_path + "/accounts/locations"
+            call(port, "POST", location_path, token, {"id": "us-central1"}, 201)
+            rings = location_path + "/us-central1/key-rings"
+            for ring in ("invoices", "archive"):
+                call(port, "POST", rings, token, {"id": ring}, 201)
+            ring_paths.append(rings)
+            assert tenant["tenant_id"] == domain
+        first = ring_paths[0] + "/invoices/keys"
+        second = ring_paths[0] + "/archive/keys"
+        foreign_ring = ring_paths[1] + "/invoices/keys"
+        assert json.loads(catalog.read_text())["schema_version"] == 1
+        call(port, "POST", first, credential, {"id": foreign}, 403)
+        call(port, "POST", first, admin, {"id": foreign}, 403)
+        call(port, "POST", first, credential, {"id": domains[0]}, 400)
+        call(port, "POST", first, credential, {"id": top}, 400)
+        call(port, "POST", first, credential, {"id": "missing"}, 400)
+        call(port, "POST", first, credential, {"id": "0" * 32}, 404)
+        call(port, "POST", first, reader["api_key"], {"id": native[0]}, 403)
+        before_binding = copy.deepcopy(json.loads(catalog.read_text()))
+        bound = call(port, "POST", first, credential, {"id": native[0], "labels": {"owner": "finance"}}, 201)
+        safe_view(bound)
+        upgraded = json.loads(catalog.read_text())
+        assert upgraded["schema_version"] == 2
+        assert all(upgraded["resources"][name] == value for name, value in before_binding["resources"].items())
+        assert bound["key"] == call(port, "GET", "/api/keys/" + native[0], credential)
+        call(port, "POST", second, credential, {"id": native[0]}, 409)
+        call(port, "POST", first, credential, {"id": native[0]}, 409)
+        call(port, "POST", foreign_ring, credential, {"id": native[0]}, 403)
+        call(port, "GET", first, other, expected=403)
+        call(port, "GET", first + "/" + native[0], other, expected=403)
+        call(port, "PATCH", first + "/" + native[0], other, {"expected_revision": 1, "labels": {}}, 403)
+        call(port, "POST", first, credential, {"id": native[1]}, 201)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            outcomes = list(workers.map(lambda path: request(port, "POST", path, credential,
+                {"id": native[2]}), (first, second)))
+        assert sorted(code for code, _ in outcomes) == [201, 409], outcomes
+        winning = next(body for code, body in outcomes if code == 201)
+        safe_view(winning)
+        assert sum(resource["kind"] == "keys" and resource["id"] == native[2]
+                   for resource in json.loads(catalog.read_text())["resources"].values()) == 1
+        paths = [first, second]
+        seen = []
+        for collection in paths:
+            token = None
+            while True:
+                page = call(port, "GET", collection + "?page_size=1" + ("&page_token=" + token if token else ""), credential)
+                assert len(page["resources"]) <= 1
+                for resource in page["resources"]:
+                    safe_view(resource)
+                    seen.append(resource["id"])
+                token = page["next_page_token"]
+                if token is None:
+                    break
+        assert sorted(seen) == sorted(native), seen
+        item = first + "/" + native[0]
+        call(port, "PATCH", item, reader["api_key"], {"expected_revision": 1, "labels": {}}, 403)
+        call(port, "PATCH", item, credential, {"expected_revision": 1, "labels": {}, "id": native[1]}, 422)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            outcomes = list(workers.map(lambda owner: request(port, "PATCH", item, credential,
+                {"expected_revision": 1, "labels": {"owner": owner}}), ("finance", "review")))
+        assert sorted(code for code, _ in outcomes) == [200, 409], outcomes
+        updated = call(port, "GET", item, credential)
+        safe_view(updated)
+        assert updated["revision"] == 2 and updated["name"] == bound["name"]
+        associated = {"aad": "invoice", "context": "ring-metadata"}
+        message = "Exact ring-bound invoice — " + secrets.token_hex(16)
+        encrypt_path = f"/api/v1/keys/{native[0]}/records/invoice/encrypt"
+        record_path = "/api/v1/records/invoice/decrypt"
+        old_blob = call(port, "POST", encrypt_path, credential, dict(associated, plaintext=message))
+        call(port, "POST", "/api/keys/" + native[0] + "/rotate", credential, {})
+        new_blob = call(port, "POST", encrypt_path, credential, dict(associated, plaintext=message + " revised"))
+        assert new_blob["key_version"] == old_blob["key_version"] + 1
+        refreshed = call(port, "GET", item, credential)
+        assert refreshed["revision"] == 2 and refreshed["labels"] == updated["labels"]
+        assert refreshed["key"]["version"] == new_blob["key_version"]
+        for blob, expected in ((old_blob, message), (new_blob, message + " revised")):
+            assert call(port, "POST", record_path, reader["api_key"], dict(associated, blob=blob))["plaintext"] == expected
+        print("PASS key-domain binding, single-ring concurrency, metadata CAS, bounded pages and safe native metadata", flush=True)
+    with server(binary, root, env) as port:
+        reopened = call(port, "GET", item, credential)
+        assert reopened["name"] == updated["name"] and reopened["labels"] == updated["labels"] and reopened["revision"] == 2
+        assert reopened["key"]["version"] == new_blob["key_version"]
+        for blob, expected in ((old_blob, message), (new_blob, message + " revised")):
+            assert call(port, "POST", record_path, reader["api_key"], dict(associated, blob=blob))["plaintext"] == expected
+        call(port, "POST", second, credential, {"id": native[0]}, 409)
+        call(port, "DELETE", "/api/auth/keys/" + callers[0]["key_id"], admin)
+        call(port, "GET", item, credential, expected=401)
+        call(port, "PATCH", item, credential, {"expected_revision": 2, "labels": {}}, 401)
+        assert call(port, "GET", item, reader["api_key"])["labels"] == updated["labels"]
+        print("PASS restart preserves bindings, both ciphertext versions and revoked-caller denial", flush=True)
+    good = json.loads(catalog.read_text())
+    bad = copy.deepcopy(good)
+    bad["schema_version"] = 1
+    duplicate = copy.deepcopy(good)
+    alias = copy.deepcopy(good["resources"][bound["name"]])
+    alias["parent"] = second.removeprefix("/api/v2/kms/").removesuffix("/keys")
+    alias["name"] = alias["parent"] + "/keys/" + native[0]
+    duplicate["resources"][alias["name"]] = alias
+    for invalid in (bad, duplicate):
+        catalog.write_text(json.dumps(invalid))
+        proc = subprocess.run([binary], env=dict(env, CITADEL_DATA_DIR=str(root), CITADEL_PORT="0"),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        assert proc.returncode != 0 and json.loads(catalog.read_text()) == invalid
+    catalog.write_text(json.dumps(good))
+    with (root / "resource-collections.lock").open("r+") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        proc = subprocess.run([binary], env=dict(env, CITADEL_DATA_DIR=str(root), CITADEL_PORT="0"),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+        assert proc.returncode != 0 and b"resource catalog already has a writer" in proc.stdout
+    with server(binary, root, env) as port:
+        assert call(port, "GET", item, reader["api_key"])["name"] == updated["name"]
+    print("PASS external catalog lease prevents competing writer; release permits normal restart", flush=True)
+    print(f"PASS version-1 upgrade and refusal of downgraded or duplicate-key catalogs; {checks} HTTP status checks", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as directory:
+        exercise(args.binary.resolve(), Path(directory))

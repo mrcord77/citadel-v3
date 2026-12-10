@@ -9,7 +9,19 @@ The `/api/v2/kms/tenants` API adds durable metadata for tenants, projects, locat
 | `/api/v2/kms/tenants/{tenant}/projects/{project}/locations` | `/api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}` |
 | `/api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings` | `/api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}` |
 
-Collection paths accept POST and GET. Item paths accept GET and PATCH. Creation requires a pre-existing metadata parent. The tenant metadata itself binds to an active Domain key. Locations identify logical operator-selected namespaces. A location name establishes no physical residency guarantee. Assigning existing cryptographic keys to rings requires the subsequent key-resource contract.
+Collection paths accept POST and GET. Item paths accept GET and PATCH. Creation requires a pre-existing metadata parent. The tenant metadata itself binds to an active Domain key. Locations identify logical operator-selected namespaces. A location name establishes no physical residency guarantee.
+
+## Existing keys in a ring
+
+Append `/keys` to a key-ring item path to list or bind existing native keys. POST accepts the existing 32-character lowercase hexadecimal key ID in `id`, plus optional labels. The key must belong to that tenant's Domain and sit below the Domain in the wrapping hierarchy. A key can have one immutable ring binding. Concurrent attempts to bind the same key to two rings produce one HTTP 201 and one HTTP 409. Binding retains the existing key ID and encrypted records, and changes no cryptographic key material.
+
+Append `/{key_id}` to the ring's `/keys` collection to GET or PATCH that binding. The response includes the normal resource fields and a `key` object containing the existing API's public key metadata. The current state, version and usage counters come from the native keystore on each request. Secret material and stored private-key versions are excluded. The binding's `revision` tracks label changes. Native key rotation changes `key.version` and preserves the binding revision, name and labels.
+
+Key bindings use the same tenant authorization, bounded pages and optimistic label replacement as other collections. Ownership is checked against the native hierarchy on creation and each subsequent read or label patch. A missing or inconsistent native key makes the affected response fail rather than returning a partial key inventory. Root and Domain keys remain hierarchy anchors and are excluded from ring binding. The original `/api/keys` API continues to manage cryptographic generation, rotation and revocation.
+
+Catalog format 1 is accepted on upgrade. The first ring binding publishes catalog format 2 atomically, preserving existing collection records. Startup validates every parent path, native key ID and unique ring binding. Earlier executables refuse catalog format 2. Restore an explicitly qualified earlier snapshot before an executable rollback. Catalog publication and the native keystore remain separate local metadata stores. The catalog also holds a process-lifetime file lease. Backups and restores must retain the catalog alongside native keys. Restoring an older catalog can lose later bindings; cross-store restore and rollback authority are A4 integration work.
+
+Run the Linux scenario `python3 scripts/security/ring_key_metadata.py target/debug/citadel-api` to verify native ownership, immutable binding, competing creates and patches, exact historical message recovery across rotation and restart, current metadata, denial of revoked or mismatched callers, and the process-lifetime catalog lease.
 
 POST accepts `{"id":"accounts","labels":{"team":"finance"}}`. IDs are immutable, contain 1–63 lowercase ASCII letters, digits, underscores or hyphens, and start with a letter or digit. The returned `name` includes the complete hierarchy without the `/api/v2/kms/` prefix. IDs can recur under different parents because full resource names identify their scope. A repeated create returns HTTP 409.
 

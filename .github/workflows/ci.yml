@@ -121,6 +121,9 @@ jobs:
       - name: Verify tenant resource collections, restart and concurrent patch
         run: python3 scripts/security/resource_collections.py target/debug/citadel-api
 
+      - name: Verify immutable ring key metadata and historical record compatibility
+        run: python3 scripts/security/ring_key_metadata.py target/debug/citadel-api
+
       - name: Verify unreadable replay storage fails initialization
         run: cargo test --locked -p citadel-keystore --lib replay_store::file_replay_tests::file_store_denied_directory_lookup_returns_err -- --ignored --exact
 
