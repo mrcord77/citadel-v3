@@ -107,3 +107,8 @@ Contact: commit@reposignal.io
 ## Author
 
 Andre Cordero — andre.cordero36@gmail.com
+
+
+[Native workload key handles](docs/WORKLOAD_KEY_HANDLES.md) let a scoped workload
+request one stable AES key under an operator-approved KEK and declared deployment
+location. The file profile retains provisioning progress across process loss.

@@ -181,6 +181,11 @@ fn metadata_fingerprint(meta: &KeyMetadata) -> Result<String, String> {
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
+struct GenerationIdentity {
+    id: KeyId,
+    name: String,
+}
+
 pub struct Keystore {
     live_custody: Option<Arc<dyn LiveKekCustody>>,
     // Bound memory while serializing read-modify-write operations for the same key.
@@ -1341,8 +1346,18 @@ impl Keystore {
         parent_id: Option<KeyId>,
         record_suite: Option<RecordSuite>,
     ) -> Result<KeyId, GenerateError> {
-        self.generate_with_parameters(name, key_type, policy_id, parent_id, record_suite, None)
-            .await
+        self.generate_with_parameters(
+            GenerationIdentity {
+                id: KeyId::generate(),
+                name: name.into(),
+            },
+            key_type,
+            policy_id,
+            parent_id,
+            record_suite,
+            None,
+        )
+        .await
     }
 
     /// Generate a MAC key with an immutable digest choice and a native parent KEK.
@@ -1354,7 +1369,10 @@ impl Keystore {
         algorithm: MacAlgorithm,
     ) -> Result<KeyId, GenerateError> {
         self.generate_with_parameters(
-            name,
+            GenerationIdentity {
+                id: KeyId::generate(),
+                name: name.into(),
+            },
             KeyType::Mac,
             policy_id,
             Some(parent_id),
@@ -1364,9 +1382,67 @@ impl Keystore {
         .await
     }
 
+    /// Create or recover the native AES identity reserved by a durable provisioning handle.
+    /// Existing material is never replaced. A caller must retain the reservation before
+    /// calling this method and must authorize its workload, parent and location separately.
+    pub async fn provision_symmetric(
+        &self,
+        id: KeyId,
+        name: &str,
+        parent: KeyId,
+    ) -> Result<KeyId, GenerateError> {
+        if id.as_str().len() != 32
+            || !id
+                .as_str()
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(GenerateError(KeystoreError::PolicyViolation(
+                "invalid reserved key identity".into(),
+            )));
+        }
+        let _guard = self.lock_mutation(&id).await;
+        let parent_metadata = self.get(&parent).await.map_err(GenerateError)?;
+        if parent_metadata.key_type != KeyType::KeyEncrypting
+            || parent_metadata.state != KeyState::Active
+        {
+            return Err(GenerateError(KeystoreError::PolicyViolation(
+                "provisioning requires an active native KEK".into(),
+            )));
+        }
+        if let Some(metadata) = self.storage.get(&id).map_err(GenerateError)? {
+            self.check_custody_metadata(&metadata)
+                .map_err(GenerateError)?;
+            if metadata.name != name
+                || metadata.key_type != KeyType::Symmetric
+                || metadata.parent_id.as_ref() != Some(&parent)
+                || metadata.policy_id != Some(PolicyId::new("default-managed-aes"))
+                || metadata.retirement.is_some()
+                || !matches!(metadata.state, KeyState::Pending | KeyState::Active)
+            {
+                return Err(GenerateError(KeystoreError::PolicyViolation(
+                    "reserved key identity is unavailable".into(),
+                )));
+            }
+            return Ok(id);
+        }
+        self.generate_with_parameters(
+            GenerationIdentity {
+                id,
+                name: name.into(),
+            },
+            KeyType::Symmetric,
+            Some(PolicyId::new("default-managed-aes")),
+            Some(parent),
+            None,
+            None,
+        )
+        .await
+    }
+
     async fn generate_with_parameters(
         &self,
-        name: impl Into<String>,
+        identity: GenerationIdentity,
         key_type: KeyType,
         policy_id: Option<PolicyId>,
         parent_id: Option<KeyId>,
@@ -1503,7 +1579,7 @@ impl Keystore {
             }
         }
 
-        let id = KeyId::generate();
+        let id = identity.id;
         let now = Timestamp::now();
 
         let (public_key_hex, sk_bytes) = if let Some(algorithm) = key_type.ecdsa_algorithm() {
@@ -1548,7 +1624,7 @@ impl Keystore {
 
         let meta = KeyMetadata {
             id: id.clone(),
-            name: name.into(),
+            name: identity.name,
             key_type,
             state: KeyState::Pending,
             policy_id,

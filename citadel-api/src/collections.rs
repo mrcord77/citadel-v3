@@ -1,4 +1,4 @@
-//! Versioned metadata collections. A tenant is explicitly bound to an existing Domain key.
+﻿//! Versioned metadata collections. A tenant is explicitly bound to an existing Domain key.
 use super::*;
 use axum::extract::{OriginalUri, Query};
 use axum::http::HeaderMap;
@@ -6,6 +6,8 @@ use sha2::Digest;
 #[cfg(feature = "postgres-backend")]
 #[path = "catalog_postgres.rs"]
 mod postgres;
+#[path = "provisioning_handles.rs"]
+mod provisioning;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path as FsPath, PathBuf};
@@ -31,6 +33,8 @@ pub(super) struct Resource {
 #[serde(deny_unknown_fields)]
 struct Catalog {
     schema_version: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    handles: BTreeMap<String, provisioning::Handle>,
     resources: BTreeMap<String, Resource>,
     #[serde(skip)]
     #[cfg_attr(not(feature = "postgres-backend"), allow(dead_code))]
@@ -51,6 +55,7 @@ pub(super) struct Store {
     path: PathBuf,
     catalog: Mutex<Catalog>,
     unavailable: AtomicBool,
+    provisioning: Option<provisioning::Configuration>,
     #[cfg(feature = "postgres-backend")]
     postgres: Option<postgres::Database>,
 }
@@ -81,6 +86,10 @@ impl Store {
             .resources
             .values()
             .any(|resource| resource.kind == "keys" && resource.id == id.as_str())
+            || catalog
+                .handles
+                .values()
+                .any(|handle| handle.key_id == id.as_str())
         {
             return Err(KeystoreError::PolicyViolation(
                 "named resource binding blocks retirement".into(),
@@ -93,6 +102,7 @@ impl Store {
 
     pub fn open(directory: &FsPath) -> Result<Self, String> {
         let lease = citadel_keystore::storage::acquire_store_writer(directory)?;
+        let provisioning = provisioning::configured()?;
         let path = directory.join("resource-collections.json");
         let mode = match std::env::var("CITADEL_METADATA_STORE") {
             Ok(mode) => mode,
@@ -101,6 +111,9 @@ impl Store {
         };
         if mode != "file" && mode != "postgres" {
             return Err("unsupported metadata store".into());
+        }
+        if mode == "postgres" && provisioning.is_some() {
+            return Err("key handles require native file metadata".into());
         }
         #[cfg(not(feature = "postgres-backend"))]
         if mode == "postgres" {
@@ -123,6 +136,7 @@ impl Store {
                 path,
                 catalog: Mutex::new(catalog),
                 unavailable: AtomicBool::new(false),
+                provisioning,
                 postgres: Some(database),
             });
         } else {
@@ -131,6 +145,7 @@ impl Store {
         let catalog = match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Catalog {
                 schema_version: 1,
+                handles: BTreeMap::new(),
                 resources: BTreeMap::new(),
                 generation: 0,
             },
@@ -149,6 +164,7 @@ impl Store {
             path,
             catalog: Mutex::new(catalog),
             unavailable: AtomicBool::new(false),
+            provisioning,
             #[cfg(feature = "postgres-backend")]
             postgres,
         })
@@ -323,9 +339,13 @@ fn labels_valid(labels: &BTreeMap<String, String>) -> bool {
 }
 
 fn validate_catalog(catalog: &Catalog) -> Result<(), String> {
-    if !matches!(catalog.schema_version, 1 | 2) || catalog.resources.len() > MAX_RESOURCES {
+    if !matches!(catalog.schema_version, 1..=3)
+        || catalog.resources.len() > MAX_RESOURCES
+        || catalog.handles.len() > MAX_RESOURCES
+    {
         return Err("unsupported or oversized resource catalog".into());
     }
+    provisioning::validate_handles(catalog)?;
     let mut bound_keys = BTreeSet::new();
     for (name, resource) in &catalog.resources {
         let target =
@@ -630,7 +650,7 @@ async fn create(
     };
     let mut next = catalog.clone();
     if resource.kind == "keys" {
-        next.schema_version = 2;
+        next.schema_version = next.schema_version.max(2);
     }
     next.resources.insert(target.name, resource.clone());
     let view = match resource_view(&state, &resource).await {
@@ -831,7 +851,7 @@ async fn list(
 }
 
 pub(super) fn routes() -> Router<Shared> {
-    let mut router = Router::new();
+    let mut router = provisioning::routes();
     for (collection, item) in [
         ("/api/v2/kms/tenants", "tenant"),
         ("/api/v2/kms/tenants/:tenant/projects", "project"),

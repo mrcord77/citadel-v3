@@ -199,7 +199,7 @@ components:
 
     Scope:
       type: string
-      enum: [read, encrypt, data-encrypt, data-decrypt, sign, mac-sign, mac-verify, record-read, record-write, outbox-deliver, manage, admin]
+      enum: [read, encrypt, data-encrypt, data-decrypt, sign, mac-sign, mac-verify, record-read, record-write, outbox-deliver, key-handle, manage, admin]
       description: Native operations accept their separate scopes. Legacy encrypt grants data-encrypt, data-decrypt and sign. MAC and record scopes remain separate; manage does not grant cryptographic use.
 
     GenerateKeyReq:
@@ -510,6 +510,12 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1{tenant}~1projects~1{project}~1locations~1{location}~1key-rings~1{ring}~1key-handles~1{handle}'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/encrypt:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1{tenant}~1projects~1{project}~1locations~1{location}~1key-rings~1{ring}~1key-handles~1{handle}~1encrypt'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/decrypt:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1{tenant}~1projects~1{project}~1locations~1{location}~1key-rings~1{ring}~1key-handles~1{handle}~1decrypt'
   /api/v2/kms/keys/{id}/retention:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}

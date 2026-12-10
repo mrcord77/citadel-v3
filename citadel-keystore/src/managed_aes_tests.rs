@@ -491,3 +491,46 @@ async fn invocation_reservation_errors_never_return_a_ciphertext() {
         assert_eq!(&**f.decrypt(&blob, b"record").await.unwrap(), b"invoice");
     }
 }
+
+#[tokio::test]
+async fn reserved_provisioning_is_concurrent_idempotent_and_preserves_existing_material() {
+    let fixture = Fixture::new().await;
+    let id = KeyId::generate();
+    let (first, retry) = tokio::join!(
+        fixture
+            .ks
+            .provision_symmetric(id.clone(), "invoice-handle", fixture.kek.clone()),
+        fixture
+            .ks
+            .provision_symmetric(id.clone(), "invoice-handle", fixture.kek.clone()),
+    );
+    assert_eq!(first.unwrap(), id);
+    assert_eq!(retry.unwrap(), id);
+    let before = serde_json::to_vec(&fixture.ks.get(&id).await.unwrap()).unwrap();
+    fixture
+        .ks
+        .provision_symmetric(id.clone(), "invoice-handle", fixture.kek.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        before,
+        serde_json::to_vec(&fixture.ks.get(&id).await.unwrap()).unwrap()
+    );
+    assert_eq!(fixture.ks.list_keys().await.unwrap().len(), 5);
+    assert!(fixture
+        .ks
+        .provision_symmetric(id.clone(), "different-handle", fixture.kek.clone())
+        .await
+        .is_err());
+    assert_eq!(
+        before,
+        serde_json::to_vec(&fixture.ks.get(&id).await.unwrap()).unwrap()
+    );
+    fixture.ks.activate(&id).await.unwrap();
+    fixture.ks.revoke(&id, "provisioning test").await.unwrap();
+    assert!(fixture
+        .ks
+        .provision_symmetric(id, "invoice-handle", fixture.kek)
+        .await
+        .is_err());
+}
