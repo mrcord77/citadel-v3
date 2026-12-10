@@ -66,6 +66,9 @@ fi
 if [[ ${CITADEL_VM_AUDIT_CHECKPOINT:-0} == 1 ]]; then
     cp "$here/audit_checkpoint_recovery.py" "$here/replica_revocation.py" "$g/"
 fi
+if [[ ${CITADEL_VM_RESOURCE_POLICY:-0} == 1 ]]; then
+    cp "$here/resource_policy_recovery.py" "$g/"
+fi
 if [[ ${CITADEL_VM_ROLE_MATRIX:-0} == 1 ]]; then
     cp "$here/tenant_operation_roles.py" "$g/"
 fi
@@ -261,6 +264,9 @@ if phase == 'prepare':
         record = json.loads(Path('/tmp/raw-gcm.json').read_text())
         assert record['result'] == 'PASS'
         print('RAW_GCM_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/resource_policy_recovery.py').exists():
+        run('python3', '/resource_policy_recovery.py', '/bin/citadel-api', '/bin/citadel', '/tmp/resource-policy.json')
+        print('RESOURCE_POLICY ' + json.dumps(json.loads(Path('/tmp/resource-policy.json').read_text()), separators=(',', ':')), flush=True)
     if Path('/tenant_operation_roles.py').exists():
         run('python3', '/tenant_operation_roles.py', '/bin/citadel-api', '/bin/citadel', '/tmp/role-matrix.json')
         print('TENANT_ROLE_MATRIX ' + json.dumps(json.loads(Path('/tmp/role-matrix.json').read_text()), separators=(',', ':')), flush=True)
@@ -494,6 +500,9 @@ fi
 if (( rekey )); then
     grep '^CONDITIONAL_REKEY_RESULT ' "$results/prepare.serial.log" | sed 's/^CONDITIONAL_REKEY_RESULT //' > "$results/conditional-rekey.json"
 fi
+if [[ ${CITADEL_VM_RESOURCE_POLICY:-0} == 1 ]]; then
+    grep '^RESOURCE_POLICY ' "$results/prepare.serial.log" | sed 's/^RESOURCE_POLICY //' > "$results/resource-policy.json"
+fi
 if [[ ${CITADEL_VM_ROLE_MATRIX:-0} == 1 ]]; then
     grep '^TENANT_ROLE_MATRIX ' "$results/prepare.serial.log" | sed 's/^TENANT_ROLE_MATRIX //' > "$results/role-matrix.json"
 fi
@@ -506,7 +515,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
+    for receipt in resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"

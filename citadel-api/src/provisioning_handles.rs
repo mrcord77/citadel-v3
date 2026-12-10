@@ -123,6 +123,11 @@ async fn authorized(
         return Err(failure(StatusCode::FORBIDDEN, "key handle location denied"));
     }
     let ring = format!("tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}");
+    super::super::resource_policy::check_named(
+        state,
+        auth,
+        &[format!("{ring}/key-handles/{handle}")],
+    )?;
     let grant = configuration
         .grants
         .iter()

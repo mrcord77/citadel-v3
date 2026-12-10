@@ -46,6 +46,7 @@ mod managed_aes;
 mod metadata_retirement;
 mod raw_gcm;
 mod record_operations;
+mod resource_policy;
 use record_operations::{
     decrypt_data, decrypt_record, encrypt_data, encrypt_record, migrate_record,
 };
@@ -1627,7 +1628,7 @@ async fn list_keys_handler(
             let is_global_admin =
                 auth.allowed_domains.is_none() && auth.scopes.contains(&Scope::Admin);
 
-            if is_global_admin {
+            if is_global_admin && state.collections.policy.is_none() {
                 // Global admin sees all keys
                 return Json(keys.iter().map(key_to_response).collect::<Vec<_>>()).into_response();
             }
@@ -1635,6 +1636,16 @@ async fn list_keys_handler(
             // Scoped key: filter to allowed domains
             let mut filtered_keys = Vec::new();
             for key in &keys {
+                if let Err(error) = resource_policy::check_key(&state, &auth, &key.id).await {
+                    if error.status().is_server_error() {
+                        return error;
+                    }
+                    continue;
+                }
+                if is_global_admin {
+                    filtered_keys.push(key_to_response(key));
+                    continue;
+                }
                 // Resolve key's domain
                 let domain_result = state.keystore.resolve_domain_for_key(&key.id).await;
                 match domain_result {
