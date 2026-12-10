@@ -97,6 +97,10 @@ A project KEK can be migrated while retaining existing v1 application records. P
 
 Record formats and their parent wrapping keys have separate protection choices. Inventory both before retiring a provider. [Migration and retirement](MIGRATION.md)
 
+## Java stored records
+
+The [Java reference client](examples/java/README.md) reads and writes native v1 records over HTTPS. Its command-line example accepts and emits UTF-8 JSON. The application supplies the scoped credential and retains the encrypted blob. Java and Python opened each other's invoices on a Linux guest, including a message containing Greek characters, emoji and a NUL. The same service recovered historical records after key rotation and restart. Withdrawing the credential or the key denied the read.
+
 ## Rust library
 
 The library provides encryption primitives without the HTTP service's tenant credential or managed-key policy. Use the typed SDK API.
