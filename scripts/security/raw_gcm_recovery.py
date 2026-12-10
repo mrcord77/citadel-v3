@@ -180,6 +180,8 @@ def exercise(api, cli, fixture_helper, reference, root, recovery_package=None):
             call("POST", base(kid) + "/rotate", body=dict(expected_revision=0))
             current = encrypt(kid, 2, b"new version invoice", b"versioned", writer)
             decrypt(current, b"versioned", b"new version invoice", reader)
+            deny(dict(current, key_version=1), b"versioned", reader)
+            deny(dict(blob, key_version=2), aad, reader)
             decrypt(recovery_records[-1]["blob"], aad, bytes.fromhex(recovery_records[-1]["plaintext_hex"]), reader)
             call("POST", base(kid) + "/versions/1/state", body=dict(disabled=True, expected_revision=1))
             deny(blob, aad, reader)
