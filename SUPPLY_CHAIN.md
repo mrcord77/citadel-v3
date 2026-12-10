@@ -1,6 +1,6 @@
 # Supply-chain review
 
-Updated December 9, 2026.
+Updated December 10, 2026.
 
 The Rust workspace, Linux Go service and independent Rust client have separate
 dependency graphs. A test-only dependency in a workspace lockfile can remain
@@ -14,7 +14,8 @@ tree when identifying a deployed build.
 | Default ML-KEM | RustCrypto ml-kem =0.3.3 with zeroization | A3/A4 envelope and selected API operations |
 | Default classical KEM | x25519-dalek 3.x and p384 0.14 | A3 and A4 respectively |
 | Default AEAD | aes-gcm 0.11 with cipher-stack zeroization | Rust envelope |
-| Signing | ml-dsa =0.1.0-rc.9 with zeroization | Signatures, assertions and custody approval |
+| Classical digest signing | p256 and p384 0.14.0, ecdsa 0.17.1, elliptic-curve 0.14.3 | Native software signing of SHA-256 or SHA-384 digests |
+| Post-quantum signing | ml-dsa =0.1.0-rc.9 with zeroization | Signatures, assertions and custody approval |
 | Linux X-Wing/ML-KEM provider | CIRCL 1.6.5, Go 1.26.11 | Separate UID-authorized service |
 | Experimental HQC | Pinned HQC v5.1 source and C bridge | Explicit HQC-enabled Linux build |
 | Optional native ML-KEM | Pinned mlkem-native submodule | Explicit native feature |
@@ -30,6 +31,8 @@ acceptance criterion. The selected 0.3.3 pin remains. See [provider decisions](P
 and [timing/performance criteria](TIMING.md).
 
 ## Fresh audit results
+
+On December 10, the unfiltered workspace audit reported RUSTSEC-2026-0042 and RUSTSEC-2026-0043 against the optional AWS-LC FIPS dependency. The configured cargo-deny policy passed on signing candidate `1786805`. It had rejected the earlier build because the registry withdrew ecdsa 0.17.0. Updating to 0.17.1 also updated elliptic-curve from 0.14.1 to 0.14.3, which is shared with P-384 envelope operations. The ML-KEM dependency remains pinned at 0.3.3.
 
 The local December 8 campaign ran cargo audit, cargo deny, the independent
 client audit and the Go vulnerability scan. Cargo deny passed its advisory,
