@@ -92,6 +92,7 @@ impl Keystore {
                 | KeyType::Signing
                 | KeyType::EcdsaP256
                 | KeyType::EcdsaP384
+                | KeyType::EcdsaSecp256k1
                 | KeyType::Ed25519
         ) || meta.versions.iter().any(|v| {
             matches!(v.record_suite, Some(RecordSuite::DualProvider))
@@ -270,6 +271,7 @@ impl Keystore {
                 | KeyType::Signing
                 | KeyType::EcdsaP256
                 | KeyType::EcdsaP384
+                | KeyType::EcdsaSecp256k1
                 | KeyType::Ed25519
         ) || meta.versions.iter().any(|v| {
             matches!(v.record_suite, Some(RecordSuite::DualProvider))

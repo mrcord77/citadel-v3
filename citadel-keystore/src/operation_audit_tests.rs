@@ -3,6 +3,16 @@ use crate::{FileAuditSink, InMemoryAuditSink, InMemoryBackend};
 
 #[tokio::test]
 async fn required_audit_append_covers_native_envelopes_and_signatures() {
+    for kind in [
+        KeyType::EcdsaP256,
+        KeyType::EcdsaP384,
+        KeyType::EcdsaSecp256k1,
+    ] {
+        required_audit_for_ecdsa_curve(kind).await;
+    }
+}
+
+async fn required_audit_for_ecdsa_curve(kind: KeyType) {
     let signer = Arc::new(RwLock::new(StateEnforcer::new()));
     let mut ks = Keystore::with_master_key(
         Arc::new(InMemoryBackend::new()),
@@ -25,10 +35,7 @@ async fn required_audit_append_covers_native_envelopes_and_signatures() {
         .generate_signing_key("signing", None, kek.clone())
         .await
         .unwrap();
-    let ecdsa = &ks
-        .generate("ecdsa", KeyType::EcdsaP256, None, Some(kek))
-        .await
-        .unwrap();
+    let ecdsa = &ks.generate("ecdsa", kind, None, Some(kek)).await.unwrap();
     for id in [data, signing, ecdsa] {
         ks.activate(id).await.unwrap();
     }
@@ -49,7 +56,7 @@ async fn required_audit_append_covers_native_envelopes_and_signatures() {
     );
     let signed = ks.sign(signing, bytes).await.unwrap();
     assert!(ks.verify_signature(signing, bytes, &signed).await.unwrap());
-    let digest = [0x33; 32];
+    let digest = vec![0x33; if kind == KeyType::EcdsaP384 { 48 } else { 32 }];
     let cap = signer
         .read()
         .await

@@ -493,3 +493,9 @@ async fn retained_reference_and_retirement_race_has_one_atomic_winner() {
         assert!(inventory.references["backup-1"].active);
     }
 }
+
+#[tokio::test]
+async fn secp256k1_retirement_retains_denial() {
+    classical_retirement_preserves_tombstone_after_stale_metadata_restore(KeyType::EcdsaSecp256k1)
+        .await;
+}

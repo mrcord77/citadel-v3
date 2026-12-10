@@ -210,7 +210,7 @@ components:
           enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign, mac, managed-symmetric-encryption, raw-symmetric-encryption]
         algorithm:
           type: string
-          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm, aes128-gcm, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-ed25519]
+          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm, aes128-gcm, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, ec-sign-ed25519]
 
     ApiError:
       type: object
@@ -922,11 +922,11 @@ paths:
                   key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
                   version: {type: integer, minimum: 1}
                   purpose: {const: asymmetric-sign}
-                  algorithm: {enum: [ml-dsa-65, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-ed25519]}
+                  algorithm: {enum: [ml-dsa-65, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, ec-sign-ed25519]}
                   format: {enum: [RFC-8032-raw, FIPS-204-raw, SubjectPublicKeyInfo-DER, SubjectPublicKeyInfo-PEM]}
                   encoding: {enum: [hex, pem]}
                   public_key_hex: {type: string, pattern: '^[0-9a-f]+$'}
-                  public_key_bytes: {enum: [32, 44, 113, 1952, 1974, 2726, 91, 120, 178, 215]}
+                  public_key_bytes: {enum: [32, 44, 113, 1952, 1974, 2726, 91, 120, 178, 215, 88, 174]}
                   public_key_pem: {type: string, minLength: 113, maxLength: 2726}
                   sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
                 oneOf:
@@ -951,9 +951,15 @@ paths:
                   - required: [public_key_hex]
                     not: {required: [public_key_pem]}
                     properties: {algorithm: {const: ec-sign-p256-sha256}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 91}, public_key_hex: {minLength: 182, maxLength: 182}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ec-sign-secp256k1-sha256}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 88}, public_key_hex: {minLength: 176, maxLength: 176}}
                   - required: [public_key_pem]
                     not: {required: [public_key_hex]}
                     properties: {algorithm: {const: ec-sign-p256-sha256}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 178}, public_key_pem: {minLength: 178, maxLength: 178}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: ec-sign-secp256k1-sha256}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 174}, public_key_pem: {minLength: 174, maxLength: 174}}
                   - required: [public_key_hex]
                     not: {required: [public_key_pem]}
                     properties: {algorithm: {const: ec-sign-p384-sha384}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 120}, public_key_hex: {minLength: 240, maxLength: 240}}

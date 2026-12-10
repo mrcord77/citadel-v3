@@ -55,6 +55,7 @@ impl KeyType {
         match self {
             Self::EcdsaP256 => Some(Algorithm::P256Sha256),
             Self::EcdsaP384 => Some(Algorithm::P384Sha384),
+            Self::EcdsaSecp256k1 => Some(Algorithm::Secp256k1Sha256),
             _ => None,
         }
     }
@@ -205,9 +206,11 @@ mod tests {
             ks.activate(&id).await.unwrap();
             parent = Some(id);
         }
-        for (kind, valid_size, invalid_size) in
-            [(KeyType::EcdsaP256, 32, 48), (KeyType::EcdsaP384, 48, 32)]
-        {
+        for (kind, valid_size, invalid_size) in [
+            (KeyType::EcdsaP256, 32, 48),
+            (KeyType::EcdsaP384, 48, 32),
+            (KeyType::EcdsaSecp256k1, 32, 48),
+        ] {
             let id = ks
                 .generate("invoice", kind, None, parent.clone())
                 .await

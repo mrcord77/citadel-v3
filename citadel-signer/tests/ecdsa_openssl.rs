@@ -14,10 +14,11 @@ fn openssl(args: &[&str], directory: &std::path::Path) -> Output {
 
 #[test]
 #[ignore = "requires local OpenSSL executable"]
-fn openssl_verifies_single_hash_signatures_for_both_curves() {
+fn openssl_verifies_single_hash_signatures_for_all_curves() {
     for (alg, width, hash) in [
         (Algorithm::P256Sha256, 32, "-sha256"),
         (Algorithm::P384Sha384, 48, "-sha384"),
+        (Algorithm::Secp256k1Sha256, 32, "-sha256"),
     ] {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
@@ -46,6 +47,10 @@ fn openssl_verifies_single_hash_signatures_for_both_curves() {
         )
         .status
         .success());
+        if alg == Algorithm::Secp256k1Sha256 {
+            let parsed = k256::ecdsa::Signature::from_der(&signature).unwrap();
+            assert_eq!(parsed, parsed.normalize_s());
+        }
         fs::write(root.join("sig.der"), &signature).unwrap();
         let verify = || {
             openssl(

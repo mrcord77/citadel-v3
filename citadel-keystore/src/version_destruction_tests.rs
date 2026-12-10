@@ -556,3 +556,9 @@ async fn signing_is_denied_while_scheduled_and_recovers_exact_signature_after_re
     assert!(ks.verify_signature(&id, message, &signature).await.unwrap());
     assert!(ks.sign(&id, message).await.is_ok());
 }
+
+#[tokio::test]
+async fn secp256k1_destruction_retains_denial() {
+    classical_destruction_denies_signing_after_stale_metadata_restore(KeyType::EcdsaSecp256k1)
+        .await;
+}

@@ -14,6 +14,7 @@ pub(super) async fn algorithms() -> Json<serde_json::Value> {
              "public_key_formats":["RFC-8032-raw","SubjectPublicKeyInfo-DER","SubjectPublicKeyInfo-PEM"],"generation":true},
             {"id":"ec-sign-p256-sha256","purposes":["asymmetric-sign"],"format":"ASN.1-DER","operations":["sign-digest","public-key"],"digest_bytes":32,"generation":true},
             {"id":"ec-sign-p384-sha384","purposes":["asymmetric-sign"],"format":"ASN.1-DER","operations":["sign-digest","public-key"],"digest_bytes":48,"generation":true},
+            {"id":"ec-sign-secp256k1-sha256","purposes":["asymmetric-sign"],"format":"ASN.1-DER","operations":["sign-digest","public-key"],"digest_bytes":32,"generation":true},
             {"id":"aes128-gcm", "purposes":["raw-symmetric-encryption"],"format":"raw-ciphertext-and-tag",
              "operations":["raw-encrypt","raw-decrypt"],"key_bytes":16,"nonce_bytes":12,"tag_bytes":16,
              "nonce_owner":"server","aad_semantics":"exact application bytes","max_plaintext_bytes":65536,

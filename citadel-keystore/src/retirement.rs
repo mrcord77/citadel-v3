@@ -124,6 +124,7 @@ pub(crate) fn native_leaf(metadata: &crate::KeyMetadata) -> bool {
             | KeyType::Mac
             | KeyType::EcdsaP256
             | KeyType::EcdsaP384
+            | KeyType::EcdsaSecp256k1
             | KeyType::Ed25519
     ) && !metadata.versions.iter().any(|version| {
         matches!(

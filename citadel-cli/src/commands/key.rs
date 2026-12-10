@@ -259,6 +259,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "hybrid-id" | "hybrididentity" => Some(KeyType::HybridIdentity),
         "ecdsap256" | "ec-sign-p256-sha256" => Some(KeyType::EcdsaP256),
         "ecdsap384" | "ec-sign-p384-sha384" => Some(KeyType::EcdsaP384),
+        "ecdsasecp256k1" | "ec-sign-secp256k1-sha256" => Some(KeyType::EcdsaSecp256k1),
         "ed25519" | "ec-sign-ed25519" => Some(KeyType::Ed25519),
         "signing" | "sign" => Some(KeyType::Signing),
         "mac" | "hmac" => Some(KeyType::Mac),

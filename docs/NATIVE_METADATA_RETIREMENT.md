@@ -1,6 +1,6 @@
 # Native metadata retirement
 
-An operator can retire metadata for a destroyed native DataEncrypting, Signing, EcdsaP256, EcdsaP384, Ed25519 or Mac leaf after accounting for its references. The permanent receipt keeps its key ID and domain reserved. Enable API writes on Linux with `CITADEL_ENABLE_METADATA_RETIREMENT=1`. Configure the independent revocation journal and checkpoint before enrollment.
+An operator can retire metadata for a destroyed native DataEncrypting, Signing, EcdsaP256, EcdsaP384, EcdsaSecp256k1, Ed25519 or Mac leaf after accounting for its references. The permanent receipt keeps its key ID and domain reserved. Enable API writes on Linux with `CITADEL_ENABLE_METADATA_RETIREMENT=1`. Configure the independent revocation journal and checkpoint before enrollment.
 
 Use GET or POST on `/api/v2/kms/keys/{id}/retention` to inspect or change the declared inventory. Enroll with an inventory ID and an explicit declaration of completeness. Register each record, backup and metadata reference using its ID, versions and SHA-256. A release needs its own evidence hash and the current inventory revision. Operators must account for external copies themselves. Citadel can enforce the references they register.
 

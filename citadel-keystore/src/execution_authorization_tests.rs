@@ -10,6 +10,7 @@ use std::task::Poll;
 enum Case {
     P256,
     P384,
+    Secp256k1,
     Ed25519,
     MlDsa,
     AesEncrypt,
@@ -50,6 +51,7 @@ impl Fixture {
         let kind = match case {
             Case::P256 => KeyType::EcdsaP256,
             Case::P384 => KeyType::EcdsaP384,
+            Case::Secp256k1 => KeyType::EcdsaSecp256k1,
             Case::Ed25519 => KeyType::Ed25519,
             Case::MlDsa => KeyType::Signing,
             Case::AesEncrypt | Case::AesDecrypt => KeyType::Symmetric,
@@ -66,7 +68,7 @@ impl Fixture {
         ks.activate(&id).await.unwrap();
         enforcer.write().await.register_key(id.to_string(), None);
         let payload = match case {
-            Case::P256 => vec![0x34; 32],
+            Case::P256 | Case::Secp256k1 => vec![0x34; 32],
             Case::P384 => vec![0x34; 48],
             _ => b"invoice\0\xffUSD".to_vec(),
         };
@@ -123,7 +125,7 @@ impl Fixture {
     async fn authorize(&self, case: Case) -> AuthorizedContext {
         let rules = self.enforcer.read().await;
         match case {
-            Case::P256 | Case::P384 | Case::Ed25519 | Case::MlDsa => {
+            Case::P256 | Case::P384 | Case::Secp256k1 | Case::Ed25519 | Case::MlDsa => {
                 rules.authorize_sign(self.id.as_str(), None, &self.payload)
             }
             Case::AesEncrypt => rules.authorize_managed_aes(
@@ -161,7 +163,7 @@ impl Fixture {
 
     async fn execute(&self, case: Case, cap: &AuthorizedContext) -> Result<(), String> {
         match case {
-            Case::P256 | Case::P384 => self
+            Case::P256 | Case::P384 | Case::Secp256k1 => self
                 .ks
                 .sign_digest_authorized(cap, &self.payload)
                 .await
@@ -447,6 +449,7 @@ async fn custody_expiry_withholds_signature_mac_and_aes_results() {
     for case in [
         Case::P256,
         Case::P384,
+        Case::Secp256k1,
         Case::Ed25519,
         Case::MlDsa,
         Case::AesEncrypt,
@@ -456,4 +459,9 @@ async fn custody_expiry_withholds_signature_mac_and_aes_results() {
     ] {
         custody_wait_expiry(case).await;
     }
+}
+
+#[tokio::test]
+async fn secp256k1_expiration_while_queued_denies_signing() {
+    queued_expiry(Case::Secp256k1).await;
 }
