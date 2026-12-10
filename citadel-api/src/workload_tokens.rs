@@ -143,7 +143,7 @@ impl Verifier {
         let entry = store
             .keys
             .iter()
-            .find(|entry| entry.id == binding.credential_id && entry.active)?;
+            .find(|entry| entry.id == binding.credential_id && entry.usable_at(jiff::Timestamp::now()))?;
         if entry.allowed_domains.as_ref()?.is_empty()
             || !entry.scopes.contains(&scope)
             || entry
@@ -155,6 +155,7 @@ impl Verifier {
         }
         let mut identity = entry.clone();
         identity.scopes = vec![scope];
+        identity.validity.cap_expiry(jiff::Timestamp::from_second(claims.exp.try_into().ok()?).ok()?);
         Some(identity)
     }
 }

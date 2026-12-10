@@ -117,6 +117,8 @@ struct Checkpoint {
     #[serde(default)]
     revoked_credentials: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    credential_policy_digests: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     destroyed_versions: BTreeMap<String, BTreeSet<u32>>,
 }
 
@@ -199,6 +201,7 @@ impl Revocations {
                 requested: BTreeSet::new(),
                 next_digest: None,
                 revoked_credentials: BTreeSet::new(),
+                credential_policy_digests: BTreeMap::new(),
                 destroyed_versions: BTreeMap::new(),
             });
         }
@@ -210,6 +213,7 @@ impl Revocations {
                 .as_ref()
                 .is_some_and(|v| !canonical_hex(v, 64))
             || cp.requested.iter().any(|v| !canonical_hex(v, 32))
+            || cp.credential_policy_digests.iter().any(|(id, digest)| !valid_credential_id(id) || !canonical_hex(digest, 64))
             || cp.destroyed_versions.iter().any(|(id, versions)| !canonical_hex(id, 32) || versions.contains(&0))
             || cp
                 .revoked_credentials
@@ -358,12 +362,38 @@ impl Revocations {
     }
 
     pub fn revoked_credentials(&self, deployment: &str) -> io::Result<BTreeSet<String>> {
+        Ok(self.credential_constraints(deployment)?.0)
+    }
+
+    /// Read permanent denials and immutable conditional policies in one authority snapshot.
+    pub fn credential_constraints(&self, deployment: &str)
+        -> io::Result<(BTreeSet<String>, BTreeMap<String, String>)>
+    {
         let _guard = self.lock(false)?;
         let cp = self.checkpoint()?;
         if cp.deployment != deployment || deployment.is_empty() {
             return Err(invalid("unexpected credential authority"));
         }
-        Ok(cp.revoked_credentials)
+        Ok((cp.revoked_credentials, cp.credential_policy_digests))
+    }
+
+    /// Bind a new conditional credential to its immutable access-policy digest
+    /// before its mutable credential table is published. Repeating a matching
+    /// digest is safe; the identity cannot later adopt a weaker policy.
+    pub fn retain_credential_policy_digest(&self, deployment: &str, id: &str, digest: &str) -> io::Result<()> {
+        if !valid_credential_id(id) || !canonical_hex(digest, 64) {
+            return Err(invalid("invalid conditional credential identity or digest"));
+        }
+        let _guard = self.lock(true)?;
+        let mut cp = self.checkpoint()?;
+        if cp.deployment != deployment || deployment.is_empty() {
+            return Err(invalid("unexpected credential authority"));
+        }
+        if cp.credential_policy_digests.get(id).is_some_and(|prior| prior != digest) {
+            return Err(invalid("conditional credential policy is immutable"));
+        }
+        cp.credential_policy_digests.insert(id.to_owned(), digest.to_owned());
+        self.write_checkpoint(&cp, false)
     }
 
     pub fn reconcile(&self) -> io::Result<()> {
@@ -417,6 +447,7 @@ impl Revocations {
                 requested: BTreeSet::new(),
                 next_digest: None,
                 revoked_credentials: BTreeSet::new(),
+                credential_policy_digests: BTreeMap::new(),
             },
             true,
         )
@@ -601,5 +632,25 @@ mod version_destruction_authority_tests {
         assert!(ks.get(&id).await.unwrap().versions[0].is_destroyed());
         assert!(storage.put(&original).is_err());
         assert!(ks.get(&id).await.unwrap().versions[0].is_destroyed());
+    }
+}
+#[cfg(test)]
+mod conditional_credential_tests {
+
+    #[test]
+    fn credential_policy_retention_is_immutable_and_keeps_permanent_denial() {
+        let (_directory, authority, deployment) = super::credential_tests::authority();
+        let initial: serde_json::Value = serde_json::from_slice(&std::fs::read(authority.checkpoint_dir.join("checkpoint.sha256")).unwrap()).unwrap();
+        assert!(initial.get("credential_policy_digests").is_none());
+        let id = "ck_0123456789abcdef";
+        let first = "01".repeat(32);
+        authority.retain_credential_policy_digest(&deployment, id, &first).unwrap();
+        authority.retain_credential_policy_digest(&deployment, id, &first).unwrap();
+        assert!(authority.retain_credential_policy_digest(&deployment, id, &"02".repeat(32)).is_err());
+        authority.retain_credentials(&deployment, &[id.to_owned()]).unwrap();
+        let (revoked, policies) = authority.credential_constraints(&deployment).unwrap();
+        assert!(revoked.contains(id));
+        assert_eq!(policies.get(id), Some(&first));
+        assert!(authority.retain_credential_policy_digest("wrong-deployment", id, &first).is_err());
     }
 }

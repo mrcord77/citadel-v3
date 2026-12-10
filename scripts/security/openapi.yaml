@@ -321,11 +321,37 @@ components:
           type: string
           description: JSON-serialized CitadelAssertion
 
+    CredentialValidity:
+      type: object
+      additionalProperties: false
+      description: Immutable native v1 record-only credential condition. Optional provider routes are refused. Opening is inclusive, expiry exclusive. Requires independently retained policy authority.
+      properties:
+        not_before: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+
+    ApiKeyInfo:
+      type: object
+      required: [id, name, scopes, created_at, active, last_used]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        scopes:
+          type: array
+          items: { $ref: '#/components/schemas/Scope' }
+        created_at: { type: string, format: date-time }
+        active: { type: boolean }
+        last_used: { type: [string, 'null'], format: date-time }
+        allowed_domains:
+          type: array
+          items: { type: string }
+        validity: { $ref: '#/components/schemas/CredentialValidity' }
+
     CreateApiKeyReq:
       type: object
       required: [name, scopes]
       additionalProperties: false
       properties:
+        validity: { $ref: '#/components/schemas/CredentialValidity' }
         name:
           type: string
           minLength: 1
@@ -2069,11 +2095,12 @@ paths:
               schema:
                 type: array
                 items:
-                  type: object
+                  $ref: '#/components/schemas/ApiKeyInfo'
         '401':
           $ref: '#/components/responses/AuthError401'
     post:
       summary: Create a new API key
+      description: Optional immutable validity windows apply to domain-scoped native v1 record-only credentials and require independent retained policy authority. Future credentials and expired credentials are denied. Workload token expiry is independently enforced at native record execution.
       requestBody:
         required: true
         content:
@@ -2094,9 +2121,9 @@ paths:
               schema:
                 type: object
                 properties:
-                  id:
+                  key_id:
                     type: string
-                  key:
+                  api_key:
                     type: string
                     description: Plaintext key — shown once, never stored
                   name:
@@ -2105,6 +2132,10 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Scope'
+                  warning:
+                    type: string
+        '422':
+          description: Malformed typed request or unsupported JSON fields
         '400':
           description: Invalid request (e.g. empty scopes)
           content:

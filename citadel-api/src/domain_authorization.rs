@@ -67,6 +67,20 @@ pub(super) async fn authorize_domain_access(
     operation: Operation,
     target_key_id: Option<&KeyId>,
 ) -> Result<Option<KeyId>, Response> {
+    if !auth.validity.allows(jiff::Timestamp::now()) {
+        let (status, error) = match operation {
+            Operation::Decrypt => (StatusCode::BAD_REQUEST, "operation failed"),
+            _ => (StatusCode::FORBIDDEN, "credential validity window closed"),
+        };
+        return Err((status, Json(ApiError { error: error.into(), request_id: Some(new_request_id()) })).into_response());
+    }
+    if let Err(status) = super::credential_conditions::recheck_request(state, auth).await {
+        let (status, error) = match operation {
+            Operation::Decrypt => (StatusCode::BAD_REQUEST, "operation failed"),
+            _ => (status, "credential authority denied record operation"),
+        };
+        return Err((status, Json(ApiError { error: error.into(), request_id: Some(new_request_id()) })).into_response());
+    }
     // Global admin check: allowed_domains=None + Admin scope
     let is_global_admin = auth.allowed_domains.is_none() && auth.scopes.contains(&Scope::Admin);
 
