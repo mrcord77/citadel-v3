@@ -33,6 +33,7 @@ use domain_authorization::{authorize_domain_access, require_global_admin, Operat
 mod key_versions;
 mod algorithm_contracts;
 mod mac_operations;
+mod managed_aes;
 mod rotation_schedule;
 mod version_destruction;
 #[cfg(feature = "workload-tokens")]
@@ -146,6 +147,8 @@ fn has_scope(granted: &[Scope], required: &Scope) -> bool {
 }
 
 fn required_scope(path: &str, method: &str) -> Option<Scope> {
+    if path.ends_with("/symmetric-encrypt") { return Some(Scope::DataEncrypt); }
+    if path.ends_with("/symmetric-decrypt") { return Some(Scope::DataDecrypt); }
     if path.ends_with("/mac-sign") { return Some(Scope::MacSign); }
     if path.ends_with("/mac-verify") { return Some(Scope::MacVerify); }
     if path == "/" || path == "/health" {
@@ -1640,6 +1643,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "hybrid-id" | "hybrididentity" => Some(KeyType::HybridIdentity),
         "signing" | "sign" => Some(KeyType::Signing),
         "mac" | "hmac" => Some(KeyType::Mac),
+        "symmetric" | "aes" => Some(KeyType::Symmetric),
         _ => None,
     }
 }
@@ -1902,6 +1906,7 @@ async fn generate_key(
         KeyType::DataEncrypting | KeyType::HybridIdentity => Operation::CreateDek,
         KeyType::Signing => Operation::CreateSigningKey, // P377: audit clarity
         KeyType::Mac => Operation::CreateMacKey,
+        KeyType::Symmetric => Operation::CreateSymmetricKey,
     };
 
     // For KEK/DEK, authorize against parent domain
@@ -1912,7 +1917,8 @@ async fn generate_key(
         return response;
     }
 
-    let policy = req.policy_id.map(|p| PolicyId::new(&p));
+    let policy = req.policy_id.map(|p| PolicyId::new(&p))
+        .or_else(|| (kt == KeyType::Symmetric).then(|| PolicyId::new("default-managed-aes")));
     // P166: wire parent_id from request into keystore.generate().
     // P364: KeyType::Signing must use generate_signing_key() — requires a parent (KEK).
     let parent = req.parent_id.map(|p| KeyId::new(&p));
@@ -3697,6 +3703,8 @@ fn create_keystore(data_dir: &str, device: Option<Arc<DeviceRootProvider>>) -> K
 
     ks.register_policy(KeyPolicy::default_dek());
     ks.register_policy(KeyPolicy::default_kek());
+    ks.register_policy(KeyPolicy::managed_symmetric(
+        managed_aes::configured_limit().expect("invalid managed AES configuration")));
     ks
 }
 
@@ -4145,6 +4153,8 @@ pub async fn build_app() -> Router {
         .merge(collections::routes())
         .route("/api/v2/kms/algorithms", get(algorithm_contracts::algorithms))
         .route("/api/v2/kms/keys/:id/mac-sign", post(mac_operations::sign))
+        .route("/api/v2/kms/keys/:id/symmetric-encrypt", post(managed_aes::encrypt))
+        .route("/api/v2/kms/keys/:id/symmetric-decrypt", post(managed_aes::decrypt))
         .route("/api/v2/kms/keys/:id/mac-verify", post(mac_operations::verify))
         .route("/api/v2/kms/keys/:id/versions/:version/public-key", get(algorithm_contracts::public_key))
         .route("/", get(dashboard))

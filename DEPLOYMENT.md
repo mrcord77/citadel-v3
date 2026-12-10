@@ -137,3 +137,7 @@ python3 scripts/security/recovery_revocation.py /path/to/citadel-api /path/to/ci
 ```
 
 These paths must represent the intended retention locations. The driver deletes only its generated fixture directories. Physical-host loss, real-drive power failure, production workloads and independent human recovery require their deployment-specific evidence. The historical private-byte timing finding remains open. [Current timing status](TIMING.md) | [Migration procedures](MIGRATION.md)
+
+## Managed symmetric keys
+
+Managed AES requires the retained journal and checkpoint before encryption. Preserve their current state when restoring key metadata. The checkpoint holds the monotonically increasing encryption reservations and per-key lifetime limit. The default is 2^32 reservations, and `CITADEL_MANAGED_AES_DEFAULT_MAX_ENCRYPTIONS` can choose a lower positive default. A higher process default cannot raise an existing retained limit. Authorized historical decrypts remain available after quota exhaustion. [Setup and assurance scope](docs/MANAGED_SYMMETRIC.md)

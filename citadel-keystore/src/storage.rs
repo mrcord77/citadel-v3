@@ -22,6 +22,11 @@ use std::sync::{Mutex, RwLock};
 /// - Your database (production)
 /// - HSM wrapper (compliance)
 pub trait StorageBackend: Send + Sync {
+    /// Reserve an AES invocation outside recoverable metadata. File-backed use
+    /// requires independently retained authority. Custom backends deny by default.
+    fn reserve_managed_aes_usage(&self, _id: &KeyId, _observed: u64, _limit: u64) -> Result<Option<u64>, KeystoreError> {
+        Err(KeystoreError::StorageError("retained AES usage authority required".into()))
+    }
     /// Whether this backend retains permanent version denials independently of
     /// recoverable key metadata. Custom backends must explicitly implement this.
     fn retains_version_denials(&self) -> bool { false }
@@ -95,12 +100,14 @@ fn resolve_domain(
 /// In-memory storage (for testing and ephemeral use).
 pub struct InMemoryBackend {
     keys: RwLock<HashMap<String, KeyMetadata>>,
+    managed_aes_usage: std::sync::Mutex<HashMap<String, crate::revocations::ManagedAesUsage>>,
 }
 
 impl InMemoryBackend {
     pub fn new() -> Self {
         Self {
             keys: RwLock::new(HashMap::new()),
+            managed_aes_usage: std::sync::Mutex::new(HashMap::new()),
         }
     }
 }
@@ -112,6 +119,11 @@ impl Default for InMemoryBackend {
 }
 
 impl StorageBackend for InMemoryBackend {
+    // Ephemeral fixture semantics. Neither keys nor reservations survive restart.
+    fn reserve_managed_aes_usage(&self, id: &KeyId, observed: u64, limit: u64) -> Result<Option<u64>, KeystoreError> {
+        self.managed_aes_usage.lock().map_err(|_| KeystoreError::StorageError("AES reservation lock poisoned".into()))?
+            .entry(id.to_string()).or_default().reserve(observed, limit).map_err(journal_error)
+    }
     // Memory-only tests have no retained snapshots. This does not survive restart.
     fn retains_version_denials(&self) -> bool { true }
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
@@ -364,6 +376,10 @@ impl FileBackend {
 }
 
 impl StorageBackend for FileBackend {
+    fn reserve_managed_aes_usage(&self, id: &KeyId, observed: u64, limit: u64) -> Result<Option<u64>, KeystoreError> {
+        self.revocations.as_ref().ok_or_else(|| KeystoreError::StorageError("retained AES usage authority required".into()))?
+            .reserve_managed_aes_usage(id.as_str(), observed, limit).map_err(journal_error)
+    }
     fn retains_version_denials(&self) -> bool { self.revocations.is_some() }
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
         let history = self.history()?;

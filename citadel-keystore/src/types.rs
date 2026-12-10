@@ -107,6 +107,8 @@ pub enum KeyType {
     Signing,
     /// HMAC SHA-2 key with an immutable digest, wrapped under a KEK.
     Mac,
+    /// Managed AES-256-GCM key, wrapped under a KEK. The service owns nonces.
+    Symmetric,
 }
 
 impl fmt::Display for KeyType {
@@ -119,6 +121,7 @@ impl fmt::Display for KeyType {
             KeyType::HybridIdentity => write!(f, "HYBRID-ID"),
             KeyType::Signing => write!(f, "SIGNING"),
             KeyType::Mac => write!(f, "MAC"),
+            KeyType::Symmetric => write!(f, "SYMMETRIC"),
         }
     }
 }

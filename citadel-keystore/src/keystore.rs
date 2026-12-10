@@ -1503,8 +1503,10 @@ impl Keystore {
         let (public_key_hex, sk_bytes) = if key_type == KeyType::Mac {
             (
                 String::new(),
-                Self::mac_key_bytes(mac_algorithm.unwrap_or_default()).map_err(GenerateError)?,
+                Self::random_secret_bytes(mac_algorithm.unwrap_or_default().bytes()).map_err(GenerateError)?,
             )
+        } else if key_type == KeyType::Symmetric {
+            (String::new(), Self::random_secret_bytes(32).map_err(GenerateError)?)
         } else {
             self.encryption_keypair(record_suite)
         };
@@ -1840,7 +1842,9 @@ impl Keystore {
             (hex::encode(pk), Zeroizing::new(seed.to_vec()))
         } else if meta.key_type == KeyType::Mac {
             let algorithm = Self::mac_algorithm_for(&meta).map_err(RotateError)?;
-            (String::new(), Self::mac_key_bytes(algorithm).map_err(RotateError)?)
+            (String::new(), Self::random_secret_bytes(algorithm.bytes()).map_err(RotateError)?)
+        } else if meta.key_type == KeyType::Symmetric {
+            (String::new(), Self::random_secret_bytes(32).map_err(RotateError)?)
         } else {
             self.encryption_keypair(record_suite)
         };
@@ -2014,7 +2018,7 @@ impl Keystore {
             }
             if !matches!(
                 key.key_type,
-                KeyType::DataEncrypting | KeyType::Signing | KeyType::HybridIdentity | KeyType::Mac
+                KeyType::DataEncrypting | KeyType::Signing | KeyType::HybridIdentity | KeyType::Mac | KeyType::Symmetric
             ) || self
                 .resolve_domain_for_key(&key.id)
                 .await
@@ -3660,3 +3664,7 @@ mod mac;
 pub use mac::MacOutput;
 #[path = "version_destruction.rs"]
 mod version_destruction;
+
+#[path = "managed_aes.rs"]
+mod managed_aes;
+pub use managed_aes::{ManagedAesBlob, ManagedAesFormat};

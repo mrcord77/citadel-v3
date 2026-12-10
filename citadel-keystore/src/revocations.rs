@@ -9,6 +9,10 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+#[path = "revocations_usage.rs"]
+mod usage;
+pub(crate) use usage::ManagedAesUsage;
+
 #[derive(Clone)]
 pub struct Revocations {
     journal_dir: PathBuf,
@@ -118,6 +122,8 @@ struct Checkpoint {
     revoked_credentials: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     destroyed_versions: BTreeMap<String, BTreeSet<u32>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    managed_aes_usage: BTreeMap<String, ManagedAesUsage>,
 }
 
 fn canonical_hex(value: &str, len: usize) -> bool {
@@ -200,6 +206,7 @@ impl Revocations {
                 next_digest: None,
                 revoked_credentials: BTreeSet::new(),
                 destroyed_versions: BTreeMap::new(),
+                managed_aes_usage: BTreeMap::new(),
             });
         }
         let cp: Checkpoint = serde_json::from_str(&raw)?;
@@ -211,6 +218,7 @@ impl Revocations {
                 .is_some_and(|v| !canonical_hex(v, 64))
             || cp.requested.iter().any(|v| !canonical_hex(v, 32))
             || cp.destroyed_versions.iter().any(|(id, versions)| !canonical_hex(id, 32) || versions.contains(&0))
+            || cp.managed_aes_usage.iter().any(|(id, usage)| !canonical_hex(id, 32) || !usage.valid())
             || cp
                 .revoked_credentials
                 .iter()
@@ -417,6 +425,7 @@ impl Revocations {
                 requested: BTreeSet::new(),
                 next_digest: None,
                 revoked_credentials: BTreeSet::new(),
+                managed_aes_usage: BTreeMap::new(),
             },
             true,
         )

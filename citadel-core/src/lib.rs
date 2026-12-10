@@ -8,5 +8,5 @@
 pub mod state_enforcer;
 
 pub use state_enforcer::{
-    AuthorizedContext, DenialReason, LifecycleState, OperationType, StateEnforcer,
+    AuthorizedContext, DenialReason, LifecycleState, OperationType, StateEnforcer, SymmetricRequest,
 };

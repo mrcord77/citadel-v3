@@ -60,6 +60,15 @@ pub struct KeyPolicy {
 }
 
 impl KeyPolicy {
+    /// Managed AES has a key-wide operation budget retained independently of backups.
+    pub fn managed_symmetric(limit: u64) -> Self {
+        let mut policy = Self::default_dek();
+        policy.id = PolicyId::new("default-managed-aes");
+        policy.name = "Managed AES operation budget".into();
+        policy.applies_to = vec![KeyType::Symmetric];
+        policy.max_usage_count = Some(limit);
+        policy
+    }
     /// P005: Default DEK policy with optional strict cryptoperiod enforcement.
     /// - Rotation trigger: 90 days
     /// - Grace period: 7 days
@@ -545,7 +554,7 @@ mod tests {
         policy.max_lifetime = Some(Duration::from_secs(60));
         policy.enforce_cryptoperiod = true;
         let check = |p: &KeyPolicy, k: &KeyMetadata| {
-            check_no_expired_keys(&[k.clone()], &[(p.id.as_str().to_string(), p.clone())])
+            check_no_expired_keys(std::slice::from_ref(k), &[(p.id.as_str().to_string(), p.clone())])
         };
         assert_eq!(check(&policy, &key).status, CheckStatus::Fail);
         policy.enforce_cryptoperiod = false;

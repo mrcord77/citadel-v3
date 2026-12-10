@@ -622,6 +622,10 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 let secret = ks.unwrap_key_version(&id, version, 0).await.unwrap();
                 let public = hex::decode(&version.public_key_hex).unwrap();
                 match expected_algorithm {
+                    NativeAlgorithm::Aes256Gcm => {
+                        assert!(public.is_empty());
+                        assert_eq!(secret.len(), 32);
+                    }
                     NativeAlgorithm::HmacSha224 | NativeAlgorithm::HmacSha256 | NativeAlgorithm::HmacSha384 | NativeAlgorithm::HmacSha512 => {
                         assert!(public.is_empty());
                         assert_eq!(secret.len(), 32);

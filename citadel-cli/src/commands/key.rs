@@ -35,7 +35,7 @@ pub enum KeyAction {
         #[arg(long)]
         name: String,
 
-        /// Key type: root, domain, kek, dek, hybrid-id.
+        /// Key type: root, domain, kek, dek, hybrid-id, signing, mac, symmetric.
         #[arg(long, default_value = "dek")]
         key_type: String,
 
@@ -187,6 +187,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "hybrid-id" | "hybrididentity" => Some(KeyType::HybridIdentity),
         "signing" | "sign" => Some(KeyType::Signing),
         "mac" | "hmac" => Some(KeyType::Mac),
+        "symmetric" | "aes" => Some(KeyType::Symmetric),
         _ => None,
     }
 }
@@ -359,7 +360,7 @@ async fn cmd_generate(
         Some(kt) => kt,
         None => {
             eprintln!(
-                "Error: unknown key type '{}'. Valid: root, domain, kek, dek, hybrid-id, signing",
+                "Error: unknown key type '{}'. Valid: root, domain, kek, dek, hybrid-id, signing, mac, symmetric",
                 key_type_str
             );
             return 1;
