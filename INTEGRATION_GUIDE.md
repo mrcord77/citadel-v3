@@ -23,6 +23,23 @@ The create body contains a UTF-8 `plaintext` string, `aad` and `context`. The re
 
 The [OpenAPI contract](scripts/security/openapi.yaml) describes ordinary API operations. The [tenant record contract](citadel-kem/TENANT_RECORDS.md) specifies opt-in v2 provider records. The [invoice scenario](citadel-kem/hqc/invoice_scenario.py) is an executable example with scoped credentials, SQLite storage and exact file comparisons.
 
+### SQLite objects protected by a customer key
+
+The [Python reference application](examples/managed_objects.py) assigns a provisioned data-encrypting key to a named bucket. The assignment command can be repeated with the same key. Changing the assigned key requires an explicit migration. Each stored object binds its bucket, name and assigned key to its authenticated ciphertext. Object names are create-only within the bucket.
+
+An operator provisions the Citadel hierarchy, then runs the assignment below. Give the writer a domain-scoped record-write credential and the reader a domain-scoped record-read credential. The application reads the credential from its environment for each command. Use an HTTPS service origin with a trusted certificate.
+
+```sh
+python3 examples/managed_objects.py objects.db assign billing "$CITADEL_DATA_KEY_ID"
+# With the writer credential in CITADEL_API_KEY
+python3 examples/managed_objects.py objects.db put billing december < invoice.txt
+# With the reader credential in CITADEL_API_KEY
+python3 examples/managed_objects.py objects.db get billing december > recovered.txt
+cmp invoice.txt recovered.txt
+```
+
+Revoking a reader blocks that identity. Revoking the bucket's key blocks even a surviving reader from opening objects encrypted under that key. The application database retains ciphertext. Protect access to the local database, its assignment records, the credential environment, and any recovered files. The example uses UTF-8 objects and a single SQLite database. This is a self-hosted integration. The [functional rehearsal](scripts/security/managed_objects_recovery.py) also checks key rotation, cross-domain denial, object substitution and restart.
+
 ## Provider-backed records and wrapping keys
 
 Build the Linux API with `--features hqc-records` when using the experimental X-Wing/HQC path. Enroll providers and give the API the operator-controlled binding manifests. A default Cargo or Docker build does not enable this feature.
