@@ -1042,7 +1042,7 @@ async fn auth_middleware(
 
                     // Hold across body collection and endpoint execution. Dropping
                     // this future (including the outer deadline) returns capacity.
-                    let _tenant_permit = match state.tenant_admission.acquire(&key_id) {
+                    let _tenant_permit = match state.tenant_admission.acquire(&key_id, &required) {
                         Ok(permit) => permit,
                         Err(tenant_admission::Denied::Unassigned) => {
                             return (

@@ -58,3 +58,13 @@ subject to the shared ingress limits. Per-credential limits continue to apply.
 Mappings take effect at process start. The operator must configure every replica;
 each replica has its own counters. This limits simultaneous requests within a
 process and measures neither completed operations nor billing usage.
+
+Use the optional `operation_limits` field to limit simultaneous requests of a
+particular kind within a tenant's overall allowance. For example, with
+`"max_active":4` and `"operation_limits":[{"scope":"record-write","max_active":2}]`,
+two in-flight record writes leave capacity for other operations. Classification
+uses the permission required by the route, including when an administrator calls
+it. Scopes without a separate limit share the tenant's overall allowance.
+Each scoped limit must be positive, unique and within the overall allowance.
+This setting counts requests at admission. Background work and offline CLI
+operations have separate execution paths.

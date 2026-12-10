@@ -1,4 +1,5 @@
 //! Optional operator-defined concurrency budgets shared by authenticated credential IDs.
+use super::Scope;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -10,10 +11,29 @@ struct Tenant {
     tenant: String,
     max_active: usize,
     credentials: Vec<String>,
+    #[serde(default)]
+    operation_limits: Vec<OperationLimit>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperationLimit {
+    scope: Scope,
+    max_active: usize,
+}
+
+struct TenantBudget {
+    all: Arc<Semaphore>,
+    operations: HashMap<Scope, Arc<Semaphore>>,
 }
 
 pub(super) struct TenantAdmission {
-    by_credential: Option<HashMap<String, Arc<Semaphore>>>,
+    by_credential: Option<HashMap<String, Arc<TenantBudget>>>,
+}
+
+pub(super) struct AdmissionPermit {
+    _tenant: OwnedSemaphorePermit,
+    _operation: Option<OwnedSemaphorePermit>,
 }
 
 pub(super) enum Denied {
@@ -48,7 +68,20 @@ impl TenantAdmission {
             {
                 return Err("invalid tenant or admission limit");
             }
-            let slots = Arc::new(Semaphore::new(tenant.max_active));
+            let mut operations = HashMap::new();
+            for limit in tenant.operation_limits {
+                if !(1..=tenant.max_active).contains(&limit.max_active)
+                    || operations
+                        .insert(limit.scope, Arc::new(Semaphore::new(limit.max_active)))
+                        .is_some()
+                {
+                    return Err("invalid or duplicate tenant operation limit");
+                }
+            }
+            let slots = Arc::new(TenantBudget {
+                all: Arc::new(Semaphore::new(tenant.max_active)),
+                operations,
+            });
             for id in tenant.credentials {
                 if !id.starts_with("ck_")
                     || id.trim() != id
@@ -64,16 +97,23 @@ impl TenantAdmission {
         })
     }
 
-    pub(super) fn acquire(&self, id: &str) -> Result<Option<OwnedSemaphorePermit>, Denied> {
+    pub(super) fn acquire(
+        &self,
+        id: &str,
+        scope: &Scope,
+    ) -> Result<Option<AdmissionPermit>, Denied> {
         let Some(ids) = &self.by_credential else {
             return Ok(None);
         };
         let slots = ids.get(id).ok_or(Denied::Unassigned)?;
-        slots
-            .clone()
-            .try_acquire_owned()
-            .map(Some)
-            .map_err(|_| Denied::Busy)
+        let take =
+            |slots: &Arc<Semaphore>| slots.clone().try_acquire_owned().map_err(|_| Denied::Busy);
+        let tenant = take(&slots.all)?;
+        let operation = slots.operations.get(scope).map(take).transpose()?;
+        Ok(Some(AdmissionPermit {
+            _tenant: tenant,
+            _operation: operation,
+        }))
     }
 }
 
@@ -88,13 +128,16 @@ mod tests {
             r#"[{"tenant":"a","max_active":1,"credentials":["ck_1","ck_1"]}]"#,
             r#"[{"tenant":"a","max_active":1,"credentials":["ck_1"]},{"tenant":"a","max_active":1,"credentials":["ck_2"]}]"#,
             r#"[{"tenant":"a","max_active":1,"credentials":["ck_1"]},{"tenant":"b","max_active":1,"credentials":["ck_1"]}]"#,
+            r#"[{"tenant":"a","max_active":2,"credentials":["ck_1"],"operation_limits":[{"scope":"read","max_active":3}]}]"#,
+            r#"[{"tenant":"a","max_active":2,"credentials":["ck_1"],"operation_limits":[{"scope":"unknown","max_active":1}]}]"#,
+            r#"[{"tenant":"a","max_active":2,"credentials":["ck_1"],"operation_limits":[{"scope":"read","max_active":1},{"scope":"read","max_active":1}]}]"#,
         ] {
             assert!(TenantAdmission::parse(invalid).is_err());
         }
         assert!(matches!(
             TenantAdmission::parse("[]")
                 .unwrap()
-                .acquire("ck_bootstrap"),
+                .acquire("ck_bootstrap", &Scope::Read),
             Err(Denied::Unassigned)
         ));
     }

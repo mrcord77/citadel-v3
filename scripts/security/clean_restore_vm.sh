@@ -40,6 +40,9 @@ if [[ ${CITADEL_VM_RING_MONITOR:-0} == 1 ]]; then
     cp "$here/ring_key_metadata.py" "$here/resource_collections.py" "$here/replica_revocation.py" "$g/monitor/scripts/security/"
     cp "$source_root/examples/ring_usage_report.py" "$source_root/examples/migrate_records_sqlite.py" "$g/monitor/examples/"
 fi
+if [[ ${CITADEL_VM_TENANT_LIMITS:-0} == 1 ]]; then
+    cp "$here/tenant_admission.py" "$g/"
+fi
 if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
     cp "$here/file_state_recovery.py" "$g/"
 fi
@@ -263,6 +266,9 @@ if phase == 'prepare':
     if Path('/monitor/scripts/security/ring_key_metadata.py').exists():
         run('python3', '/monitor/scripts/security/ring_key_metadata.py', '/bin/citadel-api')
         print('RING_MONITOR_GUEST_PASS', flush=True)
+    if Path('/tenant_admission.py').exists():
+        run('python3', '/tenant_admission.py', '/bin/citadel-api')
+        print('TENANT_LIMITS_GUEST_PASS', flush=True)
     if Path('/audit_publication_rehearsal.py').exists():
         import tempfile
         from audit_publication_rehearsal import exercise as publish_rehearsal
