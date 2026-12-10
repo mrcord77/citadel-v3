@@ -289,10 +289,11 @@ if phase == 'prepare':
     if Path('/destruction_wall_clock.py').exists():
         run('python3','/destruction_wall_clock.py','/bin/citadel-api','/bin/citadel','guest-prepare','/source/destruction-clock')
     if Path('/g40_live_authorization.py').exists():
-        run('python3', '/g40_live_authorization.py', '/bin/citadel-api', '/bin/citadel', '/tmp/g40.json')
-        record = json.loads(Path('/tmp/g40.json').read_text())
+        run('python3', '/g40_live_authorization.py', '/bin/citadel-api', '/bin/citadel', '/source/g40.json')
+        evidence = Path('/source/g40.json').read_bytes()
+        record = json.loads(evidence)
         assert record['result'] == 'PASS'
-        print('G40_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+        print('G40_GUEST_SHA256 ' + hashlib.sha256(evidence).hexdigest(), flush=True)
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
         os.environ.update(CITADEL_REVOCATION_DIR='/source/state/journal',
@@ -457,7 +458,9 @@ for phase in "${phases[@]}"; do
     fi
 done
 if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
-    grep '^G40_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^G40_GUEST_RESULT //' > "$results/g40.json"
+    debugfs -R 'cat /g40.json' "$results/source.raw" > "$results/g40.json"
+    actual=$(sha256sum "$results/g40.json" | cut -d ' ' -f1)
+    grep -Eq "^G40_GUEST_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
 fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     grep '^ECDSA_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ECDSA_GUEST_RESULT //' > "$results/ecdsa.json"
@@ -540,4 +543,16 @@ fi
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"
+# A successful guest exit cannot establish that a serial-derived receipt survived transport.
+python3 - "$results" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+for receipt in Path(sys.argv[1]).glob('*.json'):
+    json.loads(receipt.read_bytes())
+for receipt in Path(sys.argv[1]).glob('*.jsonl'):
+    for line in receipt.read_bytes().splitlines():
+        json.loads(line)
+PYTHON
 echo "CLEAN_RESTORE_VM_PASS distinct_boots=$boots source_disk_detached=true"
