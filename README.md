@@ -38,6 +38,10 @@ Software ECDSA keys support P-256/SHA-256, P-384/SHA-384, and secp256k1/SHA-256
 digest signing with standard public-key export. The secp256k1 profile returns low-S
 DER signatures and uses software custody. [ECDSA signing](docs/ECDSA_SIGNING.md)
 
+Clients exporting a versioned public key can request CRC-32C and verify the returned bytes and key identity with the standalone Go client. [Public-key integrity](docs/PUBLIC_KEY_INTEGRITY.md)
+
+An operator can deny a principal access to a named project or ring in the file-backed API. A denial also applies to its children. The operator retains the policy through backup recovery. [Inherited permissions](docs/RESOURCE_POLICY.md)
+
 Domain-scoped record credentials can have immutable validity windows backed by an independently retained policy digest. Pinned workload tokens also expire at the native operation boundary. [Conditional credentials](docs/CONDITIONAL_CREDENTIALS.md)
 
 The single-writer Linux profile supports delayed destruction of native leaf versions with separate credential approval, a 24-hour review window, explicit due execution and retained version denial during stale recovery. [Version destruction](docs/VERSION_DESTRUCTION.md)
