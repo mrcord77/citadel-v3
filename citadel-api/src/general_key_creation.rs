@@ -34,13 +34,18 @@ fn operation_index(headers: &HeaderMap, principal: &str) -> Result<String, Respo
     let operation = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
-        .filter(|v| {
-            !v.is_empty()
-                && v.len() <= 128
-                && v.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
         .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "invalid Idempotency-Key"))?;
+    index_for(operation, principal)
+}
+fn index_for(operation: &str, principal: &str) -> Result<String, Response> {
+    if operation.is_empty()
+        || operation.len() > 128
+        || !operation
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(failure(StatusCode::BAD_REQUEST, "invalid Idempotency-Key"));
+    }
     let mut hash = sha2::Sha256::new();
     hash.update(b"citadel-native-dek-create-v1");
     hash.update((principal.len() as u64).to_be_bytes());
@@ -256,4 +261,54 @@ pub(crate) async fn generate(
         Json(serde_json::json!({"key_id":key.to_string()})),
     )
         .into_response()
+}
+
+pub(super) async fn status(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path(operation): Path<String>,
+) -> Response {
+    let index = match index_for(&operation, &auth.key_id) {
+        Ok(index) => index,
+        Err(response) => return response,
+    };
+    if state.collections.is_postgres() {
+        return failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "native key creation status requires single-writer file metadata",
+        );
+    }
+    let refreshed = match authorize(&state, &auth, None, Scope::Manage).await {
+        Ok(auth) => auth,
+        Err(response) => return response,
+    };
+    let reservation = {
+        let catalog = state.collections.catalog.lock().await;
+        if state.collections.unavailable.load(Ordering::SeqCst) {
+            return failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "resource catalog unavailable",
+            );
+        }
+        match catalog.creations.get(&index) {
+            Some(entry) if entry.principal == refreshed.key_id => entry.clone(),
+            _ => return failure(StatusCode::NOT_FOUND, "key creation operation unavailable"),
+        }
+    };
+    if let Err(response) = current(
+        &state,
+        &refreshed,
+        &KeyId::new(&reservation.request.parent_key),
+    )
+    .await
+    {
+        return response;
+    }
+    Json(serde_json::json!({
+        "operation_id": operation,
+        "operation_type": "native-key-creation",
+        "status": if reservation.ready { "completed" } else { "reserved" },
+        "cancellation_supported": false,
+        "result": if reservation.ready { Some(serde_json::json!({"key_id":reservation.key_id})) } else { None },
+    })).into_response()
 }

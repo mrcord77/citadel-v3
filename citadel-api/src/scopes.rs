@@ -109,6 +109,9 @@ pub(super) fn required_scope(path: &str, method: &str) -> Option<Scope> {
     if path == "/api/auth/whoami" {
         return Some(Scope::Read);
     }
+    if path.starts_with("/api/v2/kms/key-creation-operations/") {
+        return Some(Scope::Manage);
+    }
     if path.starts_with("/api/v2/kms/tenants") {
         if path.split('/').nth(12) == Some("key-handles") {
             return Some(Scope::KeyHandle);

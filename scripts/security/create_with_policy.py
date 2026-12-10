@@ -68,6 +68,8 @@ def exercise(api, cli, directory):
             identities = list(pool.map(lambda _: call("POST", "/api/keys", 201, body, token, "invoice-op")["key_id"], range(4)))
         assert len(set(identities)) == 1
         kid = identities[0]
+        status_path = "/api/v2/kms/key-creation-operations/invoice-op"
+        assert call("GET", status_path, 200, token=token)["result"] == {"key_id":kid}
         call("POST", f"/api/keys/{kid}/activate", 200, {}, token)
         record = call("POST", f"/api/v1/keys/{kid}/records/invoice/encrypt", 200, {"plaintext":"invoice 931 paid","context":"test","aad":"tenant"}, token)
         read = {"blob":record,"context":"test","aad":"tenant"}
@@ -77,19 +79,22 @@ def exercise(api, cli, directory):
             return hashlib.sha256(json.dumps(json.loads(material.read_bytes())["versions"],sort_keys=True).encode()).hexdigest()
         fingerprint = versions()
         publish(2, [{"resource":f"tenants/{tenant}/projects/billing","principal":worker["key_id"],"effect":"deny"}])
+        call("GET",status_path,403,token=token)
         call("POST","/api/v1/records/invoice/decrypt",400,read,token)
         for op in ("invoice-op","second-invoice"):
             call("POST","/api/keys",403,body,token,op)
         assert len(json.loads((data/"resource-collections.json").read_bytes())["creations"]) == 1
     with server_process(api, data, env) as (port, _):
+        call("GET",status_path,403,token=token)
         call("POST","/api/keys",403,body,token,"invoice-op")
         publish(3, [])
+        assert call("GET",status_path,200,token=token)["result"] == {"key_id":kid}
         assert call("POST","/api/keys",201,body,token,"invoice-op")["key_id"] == kid
         assert call("POST","/api/v1/records/invoice/decrypt",200,read,token)["plaintext"] == "invoice 931 paid"
         assert versions() == fingerprint
         reservations = len(json.loads((data / "resource-collections.json").read_bytes())["creations"])
         assert reservations == 1
-    return dict(result="PASS", http=results, identities_returned=len(identities), unique_identities=len(set(identities)), final_reservations=reservations, exact_message=True, identical_key_versions=True, api_sha256=hashlib.sha256(Path(api).read_bytes()).hexdigest())
+    return dict(result="PASS", operation_status_checks=4, http=results, identities_returned=len(identities), unique_identities=len(set(identities)), final_reservations=reservations, exact_message=True, identical_key_versions=True, api_sha256=hashlib.sha256(Path(api).read_bytes()).hexdigest())
 
 
 if __name__ == "__main__":

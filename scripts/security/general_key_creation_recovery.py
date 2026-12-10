@@ -16,13 +16,15 @@ def run():
  for restart in [False,True]:
   with server_process('/bin/citadel-api',data,env) as (port,_):
    before=len(list((data/'keys').glob('*.json')))
+   code,operation=request(port,'GET','/api/v2/kms/key-creation-operations/'+f['operation'],f['survivor']);assert code==200 and operation['status']=='completed' and operation['result']=={'key_id':f['key_id']} and operation['cancellation_supported'] is False
+   code,denied=request(port,'GET','/api/v2/kms/key-creation-operations/'+f['operation'],f['revoked_manager']);assert code==401 and 'result' not in denied
    for _ in range(3):
     code,value=request(port,'POST','/api/keys',f['survivor'],f['request'],f['operation']);assert code==201 and value=={'key_id':f['key_id']}
    assert len(list((data/'keys').glob('*.json')))==before
    versions=json.loads((data/'keys'/f"{f['key_id']}.json").read_text())['versions'];assert hashlib.sha256(json.dumps(versions,sort_keys=True).encode()).hexdigest()==f['material_sha256']
    code,value=request(port,'POST','/api/v1/records/recovery/decrypt',f['survivor'],{'blob':f['blob'],'aad':'recovery','context':'g13'});assert code==200 and value['plaintext']==f['plaintext']
    code,value=request(port,'POST','/api/keys',f['revoked_manager'],f['request'],f['operation']);assert code==401 and 'key_id' not in value
- result={'result':'PASS','source_disk_absent':True,'native_archive_restored':True,'identity_exact':True,'private_material_fingerprint_exact':True,'original_canary_exact':True,'revoked_creator_denied':True,'retries':6,'service_restarts':1,'key_count_unchanged':True,'api_sha256':hashlib.sha256(Path('/bin/citadel-api').read_bytes()).hexdigest()}
+ result={'result':'PASS','source_disk_absent':True,'native_archive_restored':True,'identity_exact':True,'private_material_fingerprint_exact':True,'original_canary_exact':True,'revoked_creator_denied':True,'operation_status_checks':4,'retries':6,'service_restarts':1,'key_count_unchanged':True,'api_sha256':hashlib.sha256(Path('/bin/citadel-api').read_bytes()).hexdigest()}
  print('GENERAL_CREATION_RECOVERY_RESULT '+json.dumps(result,separators=(',',':')),flush=True)
 if __name__=='__main__':
  if not __debug__:raise RuntimeError('requires assertions')

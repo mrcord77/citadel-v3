@@ -877,6 +877,47 @@ paths:
         '429': {description: Request limit reached}
         '503': {description: Required service unavailable}
 
+  /api/v2/kms/key-creation-operations/{operation}:
+    parameters:
+      - name: operation
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$'}
+    get:
+      summary: Inspect a general native key creation reservation
+      description: Requires current manage scope and access to the original parent and domain. The operation value is the original Idempotency-Key, scoped to the current credential identity. Reserved includes saved material awaiting confirmation or publication. Completed records successful creation publication; activation and current key availability follow the normal lifecycle. This read preserves the operation ledger. Cancellation is unsupported for this workflow.
+      responses:
+        '200':
+          description: Durable creation status observed for the requesting principal
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [operation_id, operation_type, status, cancellation_supported, result]
+                properties:
+                  operation_id: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$'}
+                  operation_type: {const: native-key-creation}
+                  status: {enum: [reserved, completed]}
+                  cancellation_supported: {const: false}
+                  result:
+                    oneOf:
+                      - {type: 'null'}
+                      - type: object
+                        additionalProperties: false
+                        required: [key_id]
+                        properties:
+                          key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+                allOf:
+                  - if: {properties: {status: {const: reserved}}}
+                    then: {properties: {result: {type: 'null'}}}
+                    else: {properties: {result: {type: object}}}
+        '400': {description: Invalid operation ID}
+        '401': {description: Credential inactive}
+        '403': {description: 'Current scope, domain, parent or inherited policy denied'}
+        '404': {description: No retained operation for this credential identity}
+        '503': {description: 'Catalog or current authority unavailable, or unsupported backend'}
+
   /api/v2/kms/keys/{id}/sign-digest:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}

@@ -5,11 +5,11 @@ from urllib.request import Request,urlopen
 from urllib.error import HTTPError
 from replica_revocation import server_process
 
-def request(port,method,path,token,body=None,operation=None):
+def request(port,method,path,token,body=None,operation=None,timeout=30):
  headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'}
  if operation is not None:headers['Idempotency-Key']=operation
  req=Request(f'http://127.0.0.1:{port}{path}',method=method,headers=headers,data=None if body is None else json.dumps(body).encode())
- try:response=urlopen(req,timeout=30)
+ try:response=urlopen(req,timeout=timeout)
  except HTTPError as e:response=e
  with response:return response.status,json.loads(response.read() or b'null')
 def send_without_read(port,token,body,operation):
@@ -27,11 +27,17 @@ def run(api,cli,root,package=None):
  offline(data,'backup','init-revocations')
  with server_process(api,data,env):pass
  credentials=root/'credentials.json';(data/'api-keys.json').rename(credentials);env['CITADEL_API_KEYS_PATH']=str(credentials)
- checks=[];observations=[];response_samples=[];public_test='patient record 306\u0000public test'
+ checks=[];observations=[];response_samples=[];operation_samples=[];public_test='patient record 306\u0000public test'
  def call(method,path,body=None,token=None,operation=None,expected=(200,)):
   code,result=request(port,method,path,admin if token is None else token,body,operation);assert code in expected,(method,path,code,expected,result);checks.append([method,path,code]);
   if method=='POST' and path=='/api/keys':response_samples.append({'status':code,'body':result})
   return result
+ def status(operation,token=None,expected=(200,)):
+  value=call('GET','/api/v2/kms/key-creation-operations/'+operation,token=manager if token is None else token,expected=expected)
+  if 200 in expected:
+   assert value['operation_id']==operation and value['operation_type']=='native-key-creation' and value['cancellation_supported'] is False
+   operation_samples.append(value)
+  return value
  def key(kind,parent=None):
   body={'name':'retry-parent','key_type':kind}
   if parent:body['parent_id']=parent
@@ -63,6 +69,8 @@ def run(api,cli,root,package=None):
   body={'name':'patient-records','key_type':'DataEncrypting','parent_id':kek}
   old_a=call('POST','/api/keys',body,manager,expected=(201,))['key_id'];old_b=call('POST','/api/keys',body,manager,expected=(201,))['key_id'];assert old_a!=old_b
   initial=len(ledger());base_key_count=len(list((data/'keys').glob('*.json')))
+  status('unknown-operation',manager,(404,));status('unknown-operation',reader,(403,))
+  call('GET','/api/v2/kms/key-creation-operations/invalid%20operation',token=manager,expected=(400,))
   call('POST','/api/keys',body,reader,'forbidden',(403,));call('POST','/api/keys',body,outsider,'forbidden',(403,));call('POST','/api/keys',body,'invalid','forbidden',(401,));assert len(ledger())==initial
   call('POST','/api/keys',dict(body,key_type='Symmetric'),manager,'unsupported',(400,));call('POST','/api/keys',body,manager,'',(400,));assert len(ledger())==initial
   connection=http.client.HTTPConnection('127.0.0.1',port,timeout=10);encoded=json.dumps(body).encode();connection.putrequest('POST','/api/keys');connection.putheader('Authorization','Bearer '+manager);connection.putheader('Content-Type','application/json');connection.putheader('Content-Length',str(len(encoded)));connection.putheader('Idempotency-Key','one');connection.putheader('Idempotency-Key','two');connection.endheaders(encoded);response=connection.getresponse();assert response.status==400;response.read();connection.close();assert len(ledger())==initial
@@ -72,6 +80,9 @@ def run(api,cli,root,package=None):
    responses=list(pool.map(lambda _:request(port,'POST','/api/keys',manager,body,'parallel-create'),range(8)))
   assert all(code==201 for code,_ in responses),responses;identities={value['key_id'] for _,value in responses};assert len(identities)==1;assert len(list((data/'keys').glob('*.json')))==base_key_count+1;kid=identities.pop();before=material_hash(kid);assert reserved('parallel-create')['ready']
   assert call('POST','/api/keys',body,manager,'parallel-create',(201,))['key_id']==kid;assert material_hash(kid)==before
+  before_status=(data/'resource-collections.json').read_bytes();published=status('parallel-create');assert published['status']=='completed' and published['result']=={'key_id':kid}
+  status('parallel-create',survivor,(404,));status('parallel-create',outsider,(404,));status('parallel-create',admin,(404,));status('parallel-create',reader,(403,))
+  call('DELETE','/api/v2/kms/key-creation-operations/parallel-create',token=manager,expected=(405,));assert (data/'resource-collections.json').read_bytes()==before_status and material_hash(kid)==before
   blob=functional(kid);assert call('POST','/api/keys',body,manager,'parallel-create',(201,))['key_id']==kid;assert material_hash(kid)==before
   conflicting_parent=key('KeyEncrypting',domain);before_conflicts=len(list((data/'keys').glob('*.json')))
   for changed in [dict(body,name='different-name'),dict(body,policy_id='different-policy'),dict(body,parent_id=conflicting_parent)]:call('POST','/api/keys',changed,manager,'parallel-create',(409,))
@@ -85,8 +96,9 @@ def run(api,cli,root,package=None):
    if entry and entry['ready']:break
    time.sleep(.01)
   else:raise AssertionError('lost-response operation did not durably finish')
-  lost=entry['key_id'];lost_hash=material_hash(lost);connection.close();observations.append({'case':'caller-discarded-response','key_id':lost,'material_sha256':lost_hash,'response_read':False,'ready_on_disk':True})
+  lost=entry['key_id'];lost_hash=material_hash(lost);connection.close();lost_status=status('lost-response');assert lost_status['status']=='completed' and lost_status['result']=={'key_id':lost};observations.append({'case':'caller-discarded-response','key_id':lost,'material_sha256':lost_hash,'response_read':False,'ready_on_disk':True})
  with server_process(api,data,env) as (port,_):
+  assert status('lost-response')['result']=={'key_id':lost}
   assert call('POST','/api/keys',dict(body,name='discarded-response'),manager,'lost-response',(201,))['key_id']==lost;assert material_hash(lost)==lost_hash;functional(lost)
   handle=call('POST',handle_path,{},worker);assert json.loads((data/'resource-collections.json').read_text())['schema_version']==4
   handle_blob=call('POST',handle_path+'/encrypt',{'plaintext_hex':'0001ff','aad_hex':''},worker);assert call('POST',handle_path+'/decrypt',{'blob':handle_blob,'aad_hex':''},worker)=={'plaintext_hex':'0001ff'}
@@ -112,6 +124,13 @@ def run(api,cli,root,package=None):
      if waits:cut={'key_id':entry['key_id'],'ready':entry['ready'],'material_sha256':material_hash(entry['key_id']),'blocked_threads':waits,'response_read':False};break
     time.sleep(.01)
    assert cut and not cut['ready'],'did not observe required material-before-audit cut'
+   try:
+    request(port,'GET','/api/v2/kms/key-creation-operations/crash-before-ready',manager,timeout=1)
+   except TimeoutError:
+    cut['status_poll']='withheld-by-blocked-audit-health'
+   else:
+    raise AssertionError('blocked audit health unexpectedly released a status response')
+   assert material_hash(cut['key_id'])==cut['material_sha256']
    connection.close();connection=None;process.kill();process.wait(timeout=10)
   finally:
    if connection:connection.close()
@@ -120,7 +139,12 @@ def run(api,cli,root,package=None):
    saved.rename(audit)
   observations.append(dict(case='hard-cut-before-audit-ready',**cut))
  with server_process(api,data,env) as (port,_):
-  resumed=call('POST','/api/keys',dict(body,name='cut-before-ready'),manager,'crash-before-ready',(201,))['key_id'];assert resumed==cut['key_id'] and material_hash(resumed)==cut['material_sha256'];functional(resumed)
+  pending_catalog=(data/'resource-collections.json').read_bytes()
+  before_resume=status('crash-before-ready')
+  assert before_resume['status']=='reserved' and before_resume['result'] is None
+  assert (data/'resource-collections.json').read_bytes()==pending_catalog
+  assert material_hash(cut['key_id'])==cut['material_sha256']
+  resumed=call('POST','/api/keys',dict(body,name='cut-before-ready'),manager,'crash-before-ready',(201,))['key_id'];assert resumed==cut['key_id'] and material_hash(resumed)==cut['material_sha256'];functional(resumed);assert status('crash-before-ready')['result']=={'key_id':resumed}
   # Failed required append must withhold the response and preserve the reservation.
   audit=data/'citadel-audit.jsonl';saved=root/'pre-failed-append.jsonl';audit.rename(saved);audit.mkdir()
   try:
@@ -142,6 +166,7 @@ def run(api,cli,root,package=None):
  refused=subprocess.run([cli,'backup','create-native',str(bad_archive)],env=dict(env,CITADEL_DATA_DIR=str(data)),capture_output=True);assert refused.returncode!=0 and not bad_archive.exists();catalog_path.write_bytes(original_catalog);observations.append({'case':'mismatched-reservation-native-archive','refused':True})
  archive=root/'native.ctdlbak';offline(data,'backup','create-native',str(archive));offline(data,'backup','verify',str(archive));restored=root/'restored';offline(restored,'backup','restore-native',str(archive))
  with server_process(api,restored,env) as (port,_):
+  assert status('parallel-create')['result']=={'key_id':kid}
   assert call('POST','/api/keys',body,manager,'parallel-create',(201,))['key_id']==kid
   value=call('POST','/api/v1/records/retry/decrypt',{'blob':blob,'aad':'retry','context':'g13'},manager);assert value['plaintext']==public_test
   assert call('POST',handle_path+'/decrypt',{'blob':handle_blob,'aad_hex':''},worker)=={'plaintext_hex':'0001ff'}
@@ -153,13 +178,16 @@ def run(api,cli,root,package=None):
  with server_process(api,data,env) as (port,_):
   call('POST',f'/api/keys/{kid}/revoke',{'reason':'creation replay withdrawal'})
   denied=call('POST','/api/keys',body,manager,'parallel-create',(409,503));assert 'key_id' not in denied
+  withdrawn=status('parallel-create');assert withdrawn['status']=='completed' and withdrawn['result']=={'key_id':kid}
   call('POST',f'/api/keys/{kek}/revoke',{'reason':'parent withdrawn'})
   call('POST','/api/keys',dict(body,name='discarded-response'),manager,'lost-response',(403,))
+  status('lost-response',manager,(403,))
   call('DELETE','/api/auth/keys/'+manager_id)
   call('POST','/api/keys',dict(body,name='discarded-response'),manager,'lost-response',(401,))
+  status('lost-response',manager,(401,))
   assert reserved('lost-response')['key_id']==lost and material_hash(lost)==lost_hash
  assert len(list((data/'keys').glob('*.json')))==base_key_count+len(ledger())+2,'unexpected orphan key outside reservations/known controls'
- result={'response_samples':response_samples,'native_key_count':len(list((data/'keys').glob('*.json'))),'base_key_count':base_key_count,'reservation_count':len(ledger()),'known_additional_control_keys':2,'result':'PASS','checks':len(checks),'http':checks,'observations':observations,'parallel_requests':len(responses),'parallel_identity_count':1,'initial_material_sha256':before,'api_sha256':hashlib.sha256(Path(api).read_bytes()).hexdigest(),'cli_sha256':hashlib.sha256(Path(cli).read_bytes()).hexdigest(),'scope':'Opt-in default native DataEncrypting key creation, single-writer file metadata only; no other algorithm/distributed claim','native_archive_sha256':hashlib.sha256(archive.read_bytes()).hexdigest()}
+ result={'operation_samples':operation_samples,'response_samples':response_samples,'native_key_count':len(list((data/'keys').glob('*.json'))),'base_key_count':base_key_count,'reservation_count':len(ledger()),'known_additional_control_keys':2,'result':'PASS','checks':len(checks),'http':checks,'observations':observations,'parallel_requests':len(responses),'parallel_identity_count':1,'initial_material_sha256':before,'api_sha256':hashlib.sha256(Path(api).read_bytes()).hexdigest(),'cli_sha256':hashlib.sha256(Path(cli).read_bytes()).hexdigest(),'scope':'Opt-in default native DataEncrypting key creation, single-writer file metadata only; no other algorithm/distributed claim','native_archive_sha256':hashlib.sha256(archive.read_bytes()).hexdigest()}
  (root/'disposable-secrets.json').write_text(json.dumps({'master':master.hex(),'admin':admin,'manager':manager,'manager_id':manager_id}))
  if package is not None:
   package.mkdir(mode=0o700)

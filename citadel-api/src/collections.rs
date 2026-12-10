@@ -958,7 +958,10 @@ async fn list(
 }
 
 pub(super) fn routes() -> Router<Shared> {
-    let mut router = provisioning::routes();
+    let mut router = provisioning::routes().route(
+        "/api/v2/kms/key-creation-operations/:operation",
+        get(key_creation::status),
+    );
     for (collection, item) in [
         ("/api/v2/kms/tenants", "tenant"),
         ("/api/v2/kms/tenants/:tenant/projects", "project"),
