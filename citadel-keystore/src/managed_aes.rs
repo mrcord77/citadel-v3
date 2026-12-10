@@ -71,6 +71,8 @@ impl Keystore {
         id: &KeyId,
         version: Option<u32>,
     ) -> Result<(KeyMetadata, KeyVersion, Zeroizing<Vec<u8>>, KeyId), KeystoreError> {
+        self.audit_health()
+            .map_err(|e| KeystoreError::StorageError(e.to_string()))?;
         self.enforce_authorized_domain(authz.domain(), id)
             .await
             .map_err(KeystoreError::PolicyViolation)?;
@@ -174,7 +176,7 @@ impl Keystore {
             plaintext,
             &bound_aad(&id, &domain, version.version, aad),
         )?;
-        self.audit.record(AuditEvent::key_event(
+        self.record_required_operation(AuditEvent::key_event(
             &id,
             meta.key_type,
             meta.state,
@@ -183,7 +185,7 @@ impl Keystore {
                 decryption: false,
                 plaintext_bytes: plaintext.len(),
             },
-        ));
+        ))?;
         Ok(ManagedAesBlob {
             format: ManagedAesFormat::V1,
             key_id: id.to_string(),
@@ -255,7 +257,7 @@ impl Keystore {
                 )
                 .map_err(|_| KeystoreError::EnvelopeError("AES authentication failed".into()))?,
         );
-        self.audit.record(AuditEvent::key_event(
+        self.record_required_operation(AuditEvent::key_event(
             &id,
             meta.key_type,
             meta.state,
@@ -264,7 +266,7 @@ impl Keystore {
                 decryption: true,
                 plaintext_bytes: plaintext.len(),
             },
-        ));
+        ))?;
         Ok(plaintext)
     }
 }

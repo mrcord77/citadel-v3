@@ -491,3 +491,32 @@ async fn invocation_reservation_errors_never_return_a_ciphertext() {
         assert_eq!(&**f.decrypt(&blob, b"record").await.unwrap(), b"invoice");
     }
 }
+
+#[tokio::test]
+async fn failed_audit_append_withholds_aes_result() {
+    let mut f = Fixture::new().await;
+    let blob = f.encrypt(b"invoice 301", b"billing").await.unwrap();
+    assert_eq!(
+        &**f.decrypt(&blob, b"billing").await.unwrap(),
+        b"invoice 301"
+    );
+    let directory = tempfile::tempdir().unwrap();
+    f.ks.audit = Arc::new(crate::audit::IntegrityChainSink::new(Arc::new(
+        crate::audit::FileAuditSink::new(directory.path()),
+    )));
+    assert!(
+        f.decrypt(&blob, b"billing").await.is_err(),
+        "audit write failed but plaintext was released"
+    );
+    assert!(f.ks.audit_health().is_err());
+    let count = f.ks.get(&f.id).await.unwrap().usage_count;
+    assert!(f.encrypt(b"second invoice", b"billing").await.is_err());
+    assert_eq!(f.ks.get(&f.id).await.unwrap().usage_count, count);
+    f.ks.audit = Arc::new(crate::audit::FileAuditSink::new(
+        directory.path().join("recovered.jsonl"),
+    ));
+    assert_eq!(
+        &**f.decrypt(&blob, b"billing").await.unwrap(),
+        b"invoice 301"
+    );
+}

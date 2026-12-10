@@ -361,3 +361,32 @@ async fn legacy_mac_metadata_keeps_sha256_and_wrong_secret_size_denies() {
     f.store.put(&meta).unwrap();
     assert!(f.mac(b"invoice", None).await.is_err());
 }
+
+#[tokio::test]
+async fn failed_audit_append_withholds_mac_result() {
+    let mut f = Fixture::new().await;
+    let message = b"invoice 301";
+    let MacOutput::Tag { version, tag, .. } = f.mac(message, None).await.unwrap() else {
+        panic!("expected MAC tag");
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    f.ks.audit = Arc::new(crate::audit::IntegrityChainSink::new(Arc::new(
+        crate::audit::FileAuditSink::new(directory.path()),
+    )));
+    assert!(
+        f.mac(message, Some((version, &tag))).await.is_err(),
+        "audit write failed but verification result was released"
+    );
+    assert!(f.ks.audit_health().is_err());
+    let count = f.ks.get(&f.id).await.unwrap().usage_count;
+    assert!(f.mac(message, None).await.is_err());
+    assert_eq!(f.ks.get(&f.id).await.unwrap().usage_count, count);
+    f.ks.audit = Arc::new(crate::audit::FileAuditSink::new(
+        directory.path().join("recovered.jsonl"),
+    ));
+    assert!(matches!(
+        f.mac(message, Some((version, &tag))).await.unwrap(),
+        MacOutput::Verification { valid: true, .. }
+    ));
+}
