@@ -27,8 +27,41 @@ async fn leaf_of_type(ks: &Keystore, leaf_type: KeyType) -> KeyId {
     parent.unwrap()
 }
 
+async fn sign_classical_fixture(
+    ks: &Keystore,
+    enforcer: &Arc<RwLock<citadel_core::StateEnforcer>>,
+    id: &KeyId,
+    kind: KeyType,
+    payload: &[u8],
+) -> Result<SignedPayload, SignError> {
+    let cap = enforcer
+        .read()
+        .await
+        .authorize_sign(id.as_str(), None, payload)
+        .unwrap();
+    if kind == KeyType::Ed25519 {
+        ks.sign_message_authorized(&cap, payload).await
+    } else {
+        ks.sign_digest_authorized(&cap, payload).await
+    }
+}
+
 #[tokio::test]
 async fn ed25519_destruction_denies_signing_after_stale_metadata_restore() {
+    classical_destruction_denies_signing_after_stale_metadata_restore(KeyType::Ed25519).await;
+}
+
+#[tokio::test]
+async fn p256_destruction_denies_signing_after_stale_metadata_restore() {
+    classical_destruction_denies_signing_after_stale_metadata_restore(KeyType::EcdsaP256).await;
+}
+
+#[tokio::test]
+async fn p384_destruction_denies_signing_after_stale_metadata_restore() {
+    classical_destruction_denies_signing_after_stale_metadata_restore(KeyType::EcdsaP384).await;
+}
+
+async fn classical_destruction_denies_signing_after_stale_metadata_restore(kind: KeyType) {
     use citadel_core::StateEnforcer;
     let directory = tempfile::tempdir().unwrap();
     let (_authority_dir, authority, _) = crate::revocations::credential_tests::authority();
@@ -37,13 +70,17 @@ async fn ed25519_destruction_denies_signing_after_stale_metadata_restore() {
         authority.clone(),
     ));
     let mut ks = store(backend.clone());
-    let id = leaf_of_type(&ks, KeyType::Ed25519).await;
+    let id = leaf_of_type(&ks, kind).await;
     let file = directory.path().join("keys").join(format!("{id}.json"));
     let stale = std::fs::read(&file).unwrap();
     let mut rules = StateEnforcer::new();
     rules.register_key(id.to_string(), None);
     let enforcer = Arc::new(RwLock::new(rules));
     ks.set_enforcer(enforcer.clone());
+    let payload = vec![0x35; if kind == KeyType::EcdsaP384 { 48 } else { 32 }];
+    assert!(sign_classical_fixture(&ks, &enforcer, &id, kind, &payload)
+        .await
+        .is_ok());
     let now = Timestamp::now();
     ks.schedule_version_destruction(
         &id,
@@ -63,12 +100,9 @@ async fn ed25519_destruction_denies_signing_after_stale_metadata_restore() {
     ks.execute_version_destruction(&id, 1, "ed-request", 1, "manager-b", due(now))
         .await
         .unwrap();
-    let cap = enforcer
-        .read()
+    assert!(sign_classical_fixture(&ks, &enforcer, &id, kind, &payload)
         .await
-        .authorize_sign(id.as_str(), None, b"invoice")
-        .unwrap();
-    assert!(ks.sign_message_authorized(&cap, b"invoice").await.is_err());
+        .is_err());
     drop(ks);
     // Simulate restoring the stale file without rolling back the denial authority.
     std::fs::write(file, stale).unwrap();
@@ -81,15 +115,11 @@ async fn ed25519_destruction_denies_signing_after_stale_metadata_restore() {
         .get_version(1)
         .unwrap()
         .is_destroyed());
-    let cap = enforcer
-        .read()
-        .await
-        .authorize_sign(id.as_str(), None, b"invoice")
-        .unwrap();
-    assert!(reopened
-        .sign_message_authorized(&cap, b"invoice")
-        .await
-        .is_err());
+    assert!(
+        sign_classical_fixture(&reopened, &enforcer, &id, kind, &payload)
+            .await
+            .is_err()
+    );
 }
 
 fn due(now: Timestamp) -> Timestamp {
