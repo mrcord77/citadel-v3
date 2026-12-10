@@ -17,6 +17,13 @@ impl Algorithm {
         }
     }
 
+    pub fn digest_bytes(self) -> usize {
+        match self {
+            Self::P256Sha256 => 32,
+            Self::P384Sha384 => 48,
+        }
+    }
+
     pub fn valid_public_der(self, der: &[u8]) -> bool {
         use p256::pkcs8::DecodePublicKey;
         match self {
@@ -47,10 +54,7 @@ impl Algorithm {
 
     /// Sign a digest supplied by the caller and return an ASN.1 DER signature.
     pub fn sign_digest(self, private: &[u8], digest: &[u8]) -> Result<Vec<u8>, SignError> {
-        let required = match self {
-            Self::P256Sha256 => 32,
-            Self::P384Sha384 => 48,
-        };
+        let required = self.digest_bytes();
         if digest.len() != required || private.len() != required {
             return Err(SignError("incorrect ECDSA digest or scalar length".into()));
         }

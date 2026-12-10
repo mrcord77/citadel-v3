@@ -45,6 +45,9 @@ impl Keystore {
             .key_type
             .ecdsa_algorithm()
             .ok_or_else(|| SignError("ECDSA key required".into()))?;
+        if digest.len() != alg.digest_bytes() {
+            return Err(SignError("incorrect ECDSA digest length".into()));
+        }
         if meta.state != KeyState::Active {
             return Err(SignError("active signing key required".into()));
         }
@@ -102,5 +105,68 @@ impl Keystore {
             signature_hex: hex::encode(signature),
             signed_at: Timestamp::now(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{InMemoryAuditSink, InMemoryBackend};
+
+    #[tokio::test]
+    async fn ecdsa_wrong_digest_is_rejected_before_unwrapping() {
+        let storage = Arc::new(InMemoryBackend::new());
+        let enforcer = Arc::new(RwLock::new(StateEnforcer::new()));
+        let ks = Keystore::with_master_key(
+            storage.clone(),
+            Arc::new(InMemoryAuditSink::new()),
+            [0x32; 32],
+        )
+        .with_enforcer(enforcer.clone());
+        let mut parent = None;
+        for kind in [KeyType::Root, KeyType::Domain, KeyType::KeyEncrypting] {
+            let id = ks
+                .generate("test parent", kind, None, parent)
+                .await
+                .unwrap();
+            ks.activate(&id).await.unwrap();
+            parent = Some(id);
+        }
+        for (kind, valid_size, invalid_size) in
+            [(KeyType::EcdsaP256, 32, 48), (KeyType::EcdsaP384, 48, 32)]
+        {
+            let id = ks
+                .generate("invoice", kind, None, parent.clone())
+                .await
+                .unwrap();
+            ks.activate(&id).await.unwrap();
+            enforcer.write().await.register_key(id.to_string(), None);
+            let mut meta = ks.get(&id).await.unwrap();
+            meta.versions[0].secret_key_material =
+                SecretKeyMaterial::CitadelWrapped("ckw:invalid".into());
+            storage.put(&meta).unwrap();
+            let before = meta.usage_count;
+            for (size, wrong_digest) in [(valid_size, false), (invalid_size, true)] {
+                let digest = vec![0x53; size];
+                let cap = enforcer
+                    .read()
+                    .await
+                    .authorize_sign(id.as_str(), None, &digest)
+                    .unwrap();
+                let error = ks
+                    .sign_digest_authorized(&cap, &digest)
+                    .await
+                    .expect_err("both controls must fail");
+                if wrong_digest {
+                    assert_eq!(error.0, "incorrect ECDSA digest length");
+                } else {
+                    assert!(
+                        error.0.contains("decode CitadelWrapped"),
+                        "expected failed unwrap: {error}"
+                    );
+                }
+            }
+            assert_eq!(ks.get(&id).await.unwrap().usage_count, before);
+        }
     }
 }
