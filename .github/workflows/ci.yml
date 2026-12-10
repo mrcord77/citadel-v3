@@ -115,6 +115,12 @@ jobs:
       - name: Verify historical key version metadata and tenant isolation
         run: python3 scripts/security/version_metadata.py target/debug/citadel-api
 
+      - name: Verify version authority across service processes
+        run: python3 scripts/security/version_authority.py target/debug/citadel-api
+
+      - name: Verify tenant resource collections, restart and concurrent patch
+        run: python3 scripts/security/resource_collections.py target/debug/citadel-api
+
       - name: Verify unreadable replay storage fails initialization
         run: cargo test --locked -p citadel-keystore --lib replay_store::file_replay_tests::file_store_denied_directory_lookup_returns_err -- --ignored --exact
 

@@ -1,0 +1,637 @@
+openapi: 3.1.0
+info:
+  title: Citadel KMS resource collections
+  version: 2.0.0
+  description: Tenant IDs bind existing active Domain keys. Locations are logical
+    labels. This API does not assign cryptographic keys to rings. File profile is
+    single writer.
+security:
+- bearerAuth: []
+paths:
+  /api/v2/kms/tenants:
+    parameters: []
+    get:
+      summary: List tenants visible to the current credential
+      parameters:
+      - name: page_size
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: page_token
+        in: query
+        schema:
+          $ref: '#/components/schemas/Identifier'
+      responses:
+        '200':
+          description: Bounded resource page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourcePage'
+        '400': &id001
+          $ref: '#/components/responses/400'
+        '401': &id002
+          $ref: '#/components/responses/401'
+        '403': &id003
+          $ref: '#/components/responses/403'
+        '404': &id004
+          $ref: '#/components/responses/404'
+        '409': &id005
+          $ref: '#/components/responses/409'
+        '422': &id006
+          $ref: '#/components/responses/422'
+        '503': &id007
+          $ref: '#/components/responses/503'
+        '507': &id008
+          $ref: '#/components/responses/507'
+    post:
+      summary: Create tenants metadata; manage or admin scope required
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateResource'
+      responses:
+        '201':
+          description: Durably created resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Resource'
+        '400': *id001
+        '401': *id002
+        '403': *id003
+        '404': *id004
+        '409': *id005
+        '422': *id006
+        '503': *id007
+        '507': *id008
+  /api/v2/kms/tenants/{tenant}:
+    parameters:
+    - name: tenant
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    get:
+      summary: Read tenants metadata; read or admin scope required
+      responses:
+        '200':
+          description: Current resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Resource'
+        '400': *id001
+        '401': *id002
+        '403': *id003
+        '404': *id004
+        '409': *id005
+        '422': *id006
+        '503': *id007
+        '507': *id008
+    patch:
+      summary: Replace labels using an expected revision; manage or admin scope required
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchResource'
+      responses:
+        '200':
+          description: Updated resource with incremented revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Resource'
+        '400': *id001
+        '401': *id002
+        '403': *id003
+        '404': *id004
+        '409': *id005
+        '422': *id006
+        '503': *id007
+        '507': *id008
+  /api/v2/kms/tenants/{tenant}/projects:
+    parameters:
+    - &id017
+      name: tenant
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    get:
+      summary: List projects visible to the current credential
+      parameters:
+      - name: page_size
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: page_token
+        in: query
+        schema:
+          $ref: '#/components/schemas/Identifier'
+      responses:
+        '200':
+          description: Bounded resource page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourcePage'
+        '400': &id009
+          $ref: '#/components/responses/400'
+        '401': &id010
+          $ref: '#/components/responses/401'
+        '403': &id011
+          $ref: '#/components/responses/403'
+        '404': &id012
+          $ref: '#/components/responses/404'
+        '409': &id013
+          $ref: '#/components/responses/409'
+        '422': &id014
+          $ref: '#/components/responses/422'
+        '503': &id015
+          $ref: '#/components/responses/503'
+        '507': &id016
+          $ref: '#/components/responses/507'
+    post:
+      summary: Create projects metadata; manage or admin scope required
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateResource'
+      responses:
+        '201':
+          description: Durably created resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Resource'
+        '400': *id009
+        '401': *id010
+        '403': *id011
+        '404': *id012
+        '409': *id013
+        '422': *id014
+        '503': *id015
+        '507': *id016
+  /api/v2/kms/tenants/{tenant}/projects/{project}:
+    parameters:
+    - *id017
+    - name: project
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    get:
+      summary: Read projects metadata; read or admin scope required
+      responses:
+        '200':
+          description: Current resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Resource'
+        '400': *id009
+        '401': *id010
+        '403': *id011
+        '404': *id012
+        '409': *id013
+        '422': *id014
+        '503': *id015
+        '507': *id016
+    patch:
+      summary: Replace labels using an expected revision; manage or admin scope required
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchResource'
+      responses:
+        '200':
+          description: Updated resource with incremented revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Resource'
+        '400': *id009
+        '401': *id010
+        '403': *id011
+        '404': *id012
+        '409': *id013
+        '422': *id014
+        '503': *id015
+        '507': *id016
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations:
+    parameters:
+    - &id026
+      name: tenant
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    - &id027
+      name: project
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    get:
+      summary: List locations visible to the current credential
+      parameters:
+      - name: page_size
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: page_token
+        in: query
+        schema:
+          $ref: '#/components/schemas/Identifier'
+      responses:
+        '200':
+          description: Bounded resource page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourcePage'
+        '400': &id018
+          $ref: '#/components/responses/400'
+        '401': &id019
+          $ref: '#/components/responses/401'
+        '403': &id020
+          $ref: '#/components/responses/403'
+        '404': &id021
+          $ref: '#/components/responses/404'
+        '409': &id022
+          $ref: '#/components/responses/409'
+        '422': &id023
+          $ref: '#/components/responses/422'
+        '503': &id024
+          $ref: '#/components/responses/503'
+        '507': &id025
+          $ref: '#/components/responses/507'
+    post:
+      summary: Create locations metadata; manage or admin scope required
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateResource'
+      responses:
+        '201':
+          description: Durably created resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Resource'
+        '400': *id018
+        '401': *id019
+        '403': *id020
+        '404': *id021
+        '409': *id022
+        '422': *id023
+        '503': *id024
+        '507': *id025
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}:
+    parameters:
+    - *id026
+    - *id027
+    - name: location
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    get:
+      summary: Read locations metadata; read or admin scope required
+      responses:
+        '200':
+          description: Current resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Resource'
+        '400': *id018
+        '401': *id019
+        '403': *id020
+        '404': *id021
+        '409': *id022
+        '422': *id023
+        '503': *id024
+        '507': *id025
+    patch:
+      summary: Replace labels using an expected revision; manage or admin scope required
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchResource'
+      responses:
+        '200':
+          description: Updated resource with incremented revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Resource'
+        '400': *id018
+        '401': *id019
+        '403': *id020
+        '404': *id021
+        '409': *id022
+        '422': *id023
+        '503': *id024
+        '507': *id025
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings:
+    parameters:
+    - &id036
+      name: tenant
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    - &id037
+      name: project
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    - &id038
+      name: location
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    get:
+      summary: List key-rings visible to the current credential
+      parameters:
+      - name: page_size
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: page_token
+        in: query
+        schema:
+          $ref: '#/components/schemas/Identifier'
+      responses:
+        '200':
+          description: Bounded resource page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourcePage'
+        '400': &id028
+          $ref: '#/components/responses/400'
+        '401': &id029
+          $ref: '#/components/responses/401'
+        '403': &id030
+          $ref: '#/components/responses/403'
+        '404': &id031
+          $ref: '#/components/responses/404'
+        '409': &id032
+          $ref: '#/components/responses/409'
+        '422': &id033
+          $ref: '#/components/responses/422'
+        '503': &id034
+          $ref: '#/components/responses/503'
+        '507': &id035
+          $ref: '#/components/responses/507'
+    post:
+      summary: Create key-rings metadata; manage or admin scope required
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateResource'
+      responses:
+        '201':
+          description: Durably created resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Resource'
+        '400': *id028
+        '401': *id029
+        '403': *id030
+        '404': *id031
+        '409': *id032
+        '422': *id033
+        '503': *id034
+        '507': *id035
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}:
+    parameters:
+    - *id036
+    - *id037
+    - *id038
+    - name: ring
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Identifier'
+    get:
+      summary: Read key-rings metadata; read or admin scope required
+      responses:
+        '200':
+          description: Current resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Resource'
+        '400': *id028
+        '401': *id029
+        '403': *id030
+        '404': *id031
+        '409': *id032
+        '422': *id033
+        '503': *id034
+        '507': *id035
+    patch:
+      summary: Replace labels using an expected revision; manage or admin scope required
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchResource'
+      responses:
+        '200':
+          description: Updated resource with incremented revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Resource'
+        '400': *id028
+        '401': *id029
+        '403': *id030
+        '404': *id031
+        '409': *id032
+        '422': *id033
+        '503': *id034
+        '507': *id035
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    Identifier:
+      type: string
+      pattern: ^[a-z0-9][a-z0-9_-]{0,62}$
+    Labels:
+      type: object
+      maxProperties: 32
+      propertyNames:
+        $ref: '#/components/schemas/Identifier'
+      additionalProperties:
+        type: string
+        maxLength: 256
+        description: At most 256 UTF-8 bytes per value.
+    CreateResource:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      properties:
+        id:
+          $ref: '#/components/schemas/Identifier'
+        labels:
+          $ref: '#/components/schemas/Labels'
+    PatchResource:
+      type: object
+      additionalProperties: false
+      required:
+      - expected_revision
+      - labels
+      properties:
+        expected_revision:
+          type: integer
+          minimum: 1
+          maximum: 18446744073709551615
+        labels:
+          $ref: '#/components/schemas/Labels'
+    Resource:
+      type: object
+      additionalProperties: false
+      required:
+      - name
+      - id
+      - tenant_id
+      - kind
+      - parent
+      - labels
+      - revision
+      properties:
+        name:
+          type: string
+        id:
+          $ref: '#/components/schemas/Identifier'
+        tenant_id:
+          type: string
+          description: Existing active Domain key ID binding this tenant.
+        kind:
+          type: string
+          enum:
+          - tenants
+          - projects
+          - locations
+          - key-rings
+        parent:
+          type:
+          - string
+          - 'null'
+        labels:
+          $ref: '#/components/schemas/Labels'
+        revision:
+          type: integer
+          minimum: 1
+    ResourcePage:
+      type: object
+      required:
+      - resources
+      - next_page_token
+      properties:
+        resources:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Resource'
+        next_page_token:
+          type:
+          - string
+          - 'null'
+          description: Pass on the same collection; ordering is ascending resource
+            ID.
+    Error:
+      type: object
+      required:
+      - error
+      properties:
+        error:
+          type: string
+  responses:
+    '400':
+      description: Invalid identifier, label or paging request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    '401':
+      description: Missing or revoked credential
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    '403':
+      description: Scope or tenant access denied
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    '404':
+      description: Resource, parent or active Domain missing
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    '409':
+      description: Resource exists or revision conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    '503':
+      description: Catalog, audit or credential authority unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    '507':
+      description: Catalog resource bound reached
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    '422':
+      description: Malformed or unknown JSON request field (framework text response)
+      content:
+        text/plain:
+          schema:
+            type: string

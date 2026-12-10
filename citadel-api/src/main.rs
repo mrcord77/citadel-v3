@@ -106,6 +106,9 @@ fn required_scope(path: &str, method: &str) -> Option<Scope> {
     if path == "/api/auth/whoami" {
         return Some(Scope::Read);
     }
+    if path.starts_with("/api/v2/kms/tenants") {
+        return Some(if method == "POST" || method == "PATCH" { Scope::Manage } else { Scope::Read });
+    }
     if path.starts_with("/api/v1/revocations/") {
         return Some(Scope::Admin);
     }
@@ -617,8 +620,10 @@ mod record_inspector;
 
 mod device_enrollment;
 mod device_root;
+mod collections;
 
 struct AppState {
+    collections: collections::Store,
     #[cfg(target_os = "linux")]
     _store_directory_lease: std::fs::File,
     device_root: Option<Arc<DeviceRootProvider>>,
@@ -4243,6 +4248,7 @@ pub async fn build_app() -> Router {
         panic!("provider records require Linux kem-records without fips");
     }
     let state: Shared = Arc::new(AppState {
+        collections: collections::Store::open(std::path::Path::new(&data_dir)).expect("invalid resource collections"),
         #[cfg(target_os = "linux")]
         _store_directory_lease: store_directory_lease,
         #[cfg(all(target_os = "linux", feature = "kem-records"))]
@@ -4350,6 +4356,7 @@ pub async fn build_app() -> Router {
         app
     };
     let app = app
+        .merge(collections::routes())
         .route("/", get(dashboard))
         .route("/health", get(health))
         .route("/api/status", get(get_status))
