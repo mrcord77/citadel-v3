@@ -1341,6 +1341,38 @@ impl Keystore {
         parent_id: Option<KeyId>,
         record_suite: Option<RecordSuite>,
     ) -> Result<KeyId, GenerateError> {
+        self.generate_with_parameters(name, key_type, policy_id, parent_id, record_suite, None)
+            .await
+    }
+
+    /// Generate a MAC key with an immutable digest choice and a native parent KEK.
+    pub async fn generate_mac(
+        &self,
+        name: impl Into<String>,
+        policy_id: Option<PolicyId>,
+        parent_id: KeyId,
+        algorithm: MacAlgorithm,
+    ) -> Result<KeyId, GenerateError> {
+        self.generate_with_parameters(
+            name,
+            KeyType::Mac,
+            policy_id,
+            Some(parent_id),
+            None,
+            Some(algorithm),
+        )
+        .await
+    }
+
+    async fn generate_with_parameters(
+        &self,
+        name: impl Into<String>,
+        key_type: KeyType,
+        policy_id: Option<PolicyId>,
+        parent_id: Option<KeyId>,
+        record_suite: Option<RecordSuite>,
+        mac_algorithm: Option<MacAlgorithm>,
+    ) -> Result<KeyId, GenerateError> {
         self.check_custody_inventory().map_err(GenerateError)?;
         if matches!(record_suite, Some(RecordSuite::DualProvider))
             && key_type != KeyType::DataEncrypting
@@ -1475,7 +1507,10 @@ impl Keystore {
         let now = Timestamp::now();
 
         let (public_key_hex, sk_bytes) = if key_type == KeyType::Mac {
-            (String::new(), Self::mac_key_bytes().map_err(GenerateError)?)
+            (
+                String::new(),
+                Self::mac_key_bytes(mac_algorithm.unwrap_or_default()).map_err(GenerateError)?,
+            )
         } else {
             self.encryption_keypair(record_suite)
         };
@@ -1490,6 +1525,7 @@ impl Keystore {
         let wrapping_mode = self.device_wrapping_mode(&material);
 
         let version = KeyVersion {
+            mac_algorithm: (key_type == KeyType::Mac).then_some(mac_algorithm.unwrap_or_default()),
             disabled: false,
             version: 1,
             created_at: now,
@@ -1616,38 +1652,60 @@ impl Keystore {
             return Err(KeystoreError::NotActive(id.clone()));
         }
         if meta.primary_revision != expected_revision {
-            return Err(KeystoreError::PolicyViolation("primary revision conflict".into()));
+            return Err(KeystoreError::PolicyViolation(
+                "primary revision conflict".into(),
+            ));
         }
         let mut ids = std::collections::HashSet::new();
-        if meta.versions.iter().any(|v| v.version == 0 || !ids.insert(v.version))
+        if meta
+            .versions
+            .iter()
+            .any(|v| v.version == 0 || !ids.insert(v.version))
             || !ids.contains(&meta.current_version)
         {
-            return Err(KeystoreError::StorageError("invalid version history".into()));
+            return Err(KeystoreError::StorageError(
+                "invalid version history".into(),
+            ));
         }
-        let selected = meta.get_version(version)
+        let selected = meta
+            .get_version(version)
             .ok_or_else(|| KeystoreError::PolicyViolation("primary version unavailable".into()))?;
-        if selected.disabled || selected.secret_key_material.is_destroyed()
+        if selected.disabled
+            || selected.secret_key_material.is_destroyed()
             || selected.native_inventory(meta.key_type)
-                != meta.current_key_version().unwrap().native_inventory(meta.key_type)
+                != meta
+                    .current_key_version()
+                    .unwrap()
+                    .native_inventory(meta.key_type)
         {
-            return Err(KeystoreError::PolicyViolation("primary version unavailable".into()));
+            return Err(KeystoreError::PolicyViolation(
+                "primary version unavailable".into(),
+            ));
         }
         // Matching retries are no-ops only at the current revision. Stale retries
         // conflict even if an intervening change restored the same primary.
         if meta.current_version == version {
             return Ok(meta.primary_revision);
         }
-        let revision = meta.primary_revision.checked_add(1)
+        let revision = meta
+            .primary_revision
+            .checked_add(1)
             .ok_or_else(|| KeystoreError::StorageError("primary revision exhausted".into()))?;
         let previous_version = meta.current_version;
         meta.current_version = version;
         meta.primary_revision = revision;
         meta.updated_at = Timestamp::now();
         self.storage.put(&meta)?;
-        self.audit.record(AuditEvent::key_event(id, meta.key_type, meta.state,
+        self.audit.record(AuditEvent::key_event(
+            id,
+            meta.key_type,
+            meta.state,
             AuditAction::PrimarySelected {
-                previous_version, selected_version: version, primary_revision: revision,
-            }));
+                previous_version,
+                selected_version: version,
+                primary_revision: revision,
+            },
+        ));
         Ok(revision)
     }
 
@@ -1655,7 +1713,11 @@ impl Keystore {
     /// primary revision and single-instance mutation lock with selection/rotation.
     /// Disabling the primary leaves its pointer intact and denies new use.
     pub async fn set_version_disabled(
-        &self, id: &KeyId, version: u32, disabled: bool, expected_revision: u64,
+        &self,
+        id: &KeyId,
+        version: u32,
+        disabled: bool,
+        expected_revision: u64,
     ) -> Result<u64, KeystoreError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await?;
@@ -1663,20 +1725,37 @@ impl Keystore {
             return Err(KeystoreError::NotActive(id.clone()));
         }
         if meta.primary_revision != expected_revision {
-            return Err(KeystoreError::PolicyViolation("primary revision conflict".into()));
+            return Err(KeystoreError::PolicyViolation(
+                "primary revision conflict".into(),
+            ));
         }
         let mut ids = std::collections::HashSet::new();
-        if meta.versions.iter().any(|v| v.version == 0 || !ids.insert(v.version))
+        if meta
+            .versions
+            .iter()
+            .any(|v| v.version == 0 || !ids.insert(v.version))
             || !ids.contains(&meta.current_version)
         {
-            return Err(KeystoreError::StorageError("invalid version history".into()));
+            return Err(KeystoreError::StorageError(
+                "invalid version history".into(),
+            ));
         }
-        if !disabled && meta.destruction_schedules.get(&version).is_some_and(|job| {
-            matches!(job.status, VersionDestructionStatus::AwaitingApproval | VersionDestructionStatus::Approved)
-        }) {
-            return Err(KeystoreError::PolicyViolation("version has pending destruction".into()));
+        if !disabled
+            && meta.destruction_schedules.get(&version).is_some_and(|job| {
+                matches!(
+                    job.status,
+                    VersionDestructionStatus::AwaitingApproval | VersionDestructionStatus::Approved
+                )
+            })
+        {
+            return Err(KeystoreError::PolicyViolation(
+                "version has pending destruction".into(),
+            ));
         }
-        let selected = meta.versions.iter_mut().find(|v| v.version == version)
+        let selected = meta
+            .versions
+            .iter_mut()
+            .find(|v| v.version == version)
             .ok_or_else(|| KeystoreError::PolicyViolation("version unavailable".into()))?;
         if selected.is_destroyed() {
             return Err(KeystoreError::PolicyViolation("version unavailable".into()));
@@ -1684,14 +1763,24 @@ impl Keystore {
         if selected.disabled == disabled {
             return Ok(meta.primary_revision);
         }
-        let revision = meta.primary_revision.checked_add(1)
+        let revision = meta
+            .primary_revision
+            .checked_add(1)
             .ok_or_else(|| KeystoreError::StorageError("primary revision exhausted".into()))?;
         selected.disabled = disabled;
         meta.primary_revision = revision;
         meta.updated_at = Timestamp::now();
         self.storage.put(&meta)?;
-        self.audit.record(AuditEvent::key_event(id, meta.key_type, meta.state,
-            AuditAction::VersionEnablementChanged { version, disabled, primary_revision: revision }));
+        self.audit.record(AuditEvent::key_event(
+            id,
+            meta.key_type,
+            meta.state,
+            AuditAction::VersionEnablementChanged {
+                version,
+                disabled,
+                primary_revision: revision,
+            },
+        ));
         Ok(revision)
     }
 
@@ -1705,7 +1794,9 @@ impl Keystore {
     /// including after reopen; it never generates a second version. This is not a
     /// durable scheduler or a replayable operation-result ledger.
     pub async fn rotate_if_revision(
-        &self, id: &KeyId, expected_revision: u64,
+        &self,
+        id: &KeyId,
+        expected_revision: u64,
     ) -> Result<(u32, u64), RotateError> {
         self.rotate_at_revision(id, Some(expected_revision)).await
     }
@@ -1809,7 +1900,11 @@ impl Keystore {
                 .map_err(|e| RotateError(KeystoreError::StorageError(e.to_string())))?;
             (hex::encode(pk), Zeroizing::new(seed.to_vec()))
         } else if meta.key_type == KeyType::Mac {
-            (String::new(), Self::mac_key_bytes().map_err(RotateError)?)
+            let algorithm = Self::mac_algorithm_for(&meta).map_err(RotateError)?;
+            (
+                String::new(),
+                Self::mac_key_bytes(algorithm).map_err(RotateError)?,
+            )
         } else {
             self.encryption_keypair(record_suite)
         };
@@ -1825,6 +1920,7 @@ impl Keystore {
         let wrapping_mode = self.device_wrapping_mode(&new_material);
 
         let new_version = KeyVersion {
+            mac_algorithm: meta.current_key_version().unwrap().mac_algorithm,
             disabled: false,
             version: new_version_num,
             created_at: now,
@@ -2270,9 +2366,14 @@ impl Keystore {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(LifecycleError)?;
         if meta.destruction_schedules.values().any(|job| {
-            matches!(job.status, VersionDestructionStatus::AwaitingApproval | VersionDestructionStatus::Approved)
+            matches!(
+                job.status,
+                VersionDestructionStatus::AwaitingApproval | VersionDestructionStatus::Approved
+            )
         }) {
-            return Err(LifecycleError(KeystoreError::PolicyViolation("version destruction is pending".into())));
+            return Err(LifecycleError(KeystoreError::PolicyViolation(
+                "version destruction is pending".into(),
+            )));
         }
 
         if !meta.state.can_transition_to(KeyState::Destroyed) {
@@ -3289,6 +3390,7 @@ impl Keystore {
         // `seed_zeroizing` wipes the seed on every return path.
 
         let version = KeyVersion {
+            mac_algorithm: None,
             disabled: false,
             version: 1,
             created_at: now,

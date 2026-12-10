@@ -105,7 +105,7 @@ pub enum KeyType {
     /// NOT subject to the replay store. Signatures are not one-time-use.
     /// Applications that need one-time assertion semantics track assertion IDs themselves.
     Signing,
-    /// HMAC-SHA256 key with 32 random secret bytes, wrapped under a KEK.
+    /// HMAC SHA-2 key with an immutable digest, wrapped under a KEK.
     Mac,
 }
 
@@ -408,6 +408,41 @@ pub enum RecordSuite {
     DualProvider,
 }
 
+/// Fixed HMAC parameter set. The selected value is preserved across versions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MacAlgorithm {
+    #[serde(rename = "hmac-sha224")]
+    Sha224,
+    #[default]
+    #[serde(rename = "hmac-sha256")]
+    Sha256,
+    #[serde(rename = "hmac-sha384")]
+    Sha384,
+    #[serde(rename = "hmac-sha512")]
+    Sha512,
+}
+
+impl MacAlgorithm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sha224 => "hmac-sha224",
+            Self::Sha256 => "hmac-sha256",
+            Self::Sha384 => "hmac-sha384",
+            Self::Sha512 => "hmac-sha512",
+        }
+    }
+
+    /// This profile generates one digest-width key and emits full-length tags.
+    pub fn bytes(self) -> usize {
+        match self {
+            Self::Sha224 => 28,
+            Self::Sha256 => 32,
+            Self::Sha384 => 48,
+            Self::Sha512 => 64,
+        }
+    }
+}
+
 /// A specific version of a key (created on generation or rotation).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeyVersion {
@@ -417,6 +452,9 @@ pub struct KeyVersion {
     pub disabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_suite: Option<RecordSuite>,
+    /// Absent on legacy MAC keys means HMAC-SHA256. Other purposes omit this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_algorithm: Option<MacAlgorithm>,
     /// Version number (1, 2, 3, ...).
     pub version: u32,
     /// When this version was created.

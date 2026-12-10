@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import subprocess
 import tempfile
 import time
 
@@ -117,13 +118,47 @@ def run(binary, store, tenant_admission):
                       issue("consumer","record-read",header={"kid":"dec","typ":"JWT"}),
                       issue("consumer","record-read",header={"kid":"unknown","typ":"at+jwt"})]:
             call("POST",decrypt,token,read_body,401)
+    def jwk(kid, private):
+        n = private.public_key().public_numbers().n
+        return dict(kty="RSA", kid=kid, alg="RS256", use="sig", e="AQAB",
+                    n=base64.urlsafe_b64encode(n.to_bytes(256, "big")).decode().rstrip("="))
+    replacement = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    replacement_reader = issue("consumer", "record-read", signer_key=replacement,
+                               header={"kid":"jan", "typ":"at+jwt"})
+    trusted = {k: conf[k] for k in ("issuer", "audience", "workloads")}
+    old_jwk, new_jwk = jwk("dec", signer), jwk("jan", replacement)
+    for label, invalid in (
+        ("duplicate-id", dict(trusted, jwks={"keys":[old_jwk, dict(new_jwk, kid="dec")]})),
+        ("duplicate-key", dict(trusted, jwks={"keys":[old_jwk, dict(old_jwk, kid="alias")]})),
+        ("wrong-use", dict(trusted, jwks={"keys":[dict(new_jwk, use="enc")]})),
+        ("mixed-config", dict(conf, jwks={"keys":[new_jwk]})),
+        ("empty-key-set", dict(trusted, jwks={"keys":[]})),
+    ):
+        rejected = subprocess.run([binary], env=dict(env,CITADEL_DATA_DIR=str(store),CITADEL_PORT="0",
+                                  CITADEL_WORKLOAD_TRUST_JSON=json.dumps(invalid)),
+                                  capture_output=True, timeout=8)
+        assert rejected.returncode != 0 and b"invalid workload trust" in rejected.stderr, label
+        checks.append(("startup", label, "refused"))
+    env["CITADEL_WORKLOAD_TRUST_JSON"] = json.dumps(dict(trusted, jwks={"keys":[old_jwk, new_jwk]}))
     with server(binary, store, env) as port:
-        assert call("POST",decrypt,reader,read_body)["plaintext"] == invoice
-        call("DELETE","/api/auth/keys/"+bindings[1]["credential_id"],admin)
+        for token in (reader, replacement_reader):
+            assert call("POST",decrypt,token,read_body)["plaintext"] == invoice
+        mismatched = issue("consumer", "record-read", signer_key=signer, header={"kid":"jan","typ":"at+jwt"})
+        call("POST",decrypt,mismatched,read_body,401)
+    env["CITADEL_WORKLOAD_TRUST_JSON"] = json.dumps(dict(trusted, jwks={"keys":[new_jwk]}))
+    with server(binary, store, env) as port:
         call("POST",decrypt,reader,read_body,401)
-        call("POST",encrypt,writer,dict(fields,plaintext=invoice))
+        assert call("POST",decrypt,replacement_reader,read_body)["plaintext"] == invoice
+    replacement_writer = issue("publisher", "record-write", signer_key=replacement,
+                               header={"kid":"jan", "typ":"at+jwt"})
     with server(binary, store, env) as port:
-        call("POST",decrypt,issue("consumer","record-read"),read_body,401)
+        assert call("POST",decrypt,replacement_reader,read_body)["plaintext"] == invoice
+        call("DELETE","/api/auth/keys/"+bindings[1]["credential_id"],admin)
+        call("POST",decrypt,replacement_reader,read_body,401)
+        call("POST",encrypt,replacement_writer,dict(fields,plaintext=invoice))
+    with server(binary, store, env) as port:
+        call("POST",decrypt,replacement_reader,read_body,401)
+        call("POST",encrypt,writer,dict(fields,plaintext=invoice),401)
     print(json.dumps(dict(result="PASS", checks=len(checks), observations=checks,
                           api_sha256=hashlib.sha256(Path(binary).read_bytes()).hexdigest()),indent=2))
 

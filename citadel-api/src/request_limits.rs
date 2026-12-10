@@ -31,7 +31,10 @@ pub(super) async fn request_body_middleware(req: Request, next: Next) -> Respons
     }
     let (parts, body) = req.into_parts();
     match axum::body::to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
-        Ok(bytes) => next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await,
+        Ok(bytes) => {
+            next.run(Request::from_parts(parts, axum::body::Body::from(bytes)))
+                .await
+        }
         Err(error) => {
             use std::error::Error;
             let mut cause: Option<&(dyn Error + 'static)> = Some(&error);
@@ -44,12 +47,22 @@ pub(super) async fn request_body_middleware(req: Request, next: Next) -> Respons
                 cause = error.source();
             }
             (
-                if oversized { StatusCode::PAYLOAD_TOO_LARGE } else { StatusCode::BAD_REQUEST },
+                if oversized {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::BAD_REQUEST
+                },
                 Json(ApiError {
-                    error: if oversized { "request body exceeds 2097152 bytes" } else { "request body could not be read" }.into(),
+                    error: if oversized {
+                        "request body exceeds 2097152 bytes"
+                    } else {
+                        "request body could not be read"
+                    }
+                    .into(),
                     request_id: Some(new_request_id()),
                 }),
-            ).into_response()
+            )
+                .into_response()
         }
     }
 }
@@ -73,7 +86,8 @@ pub(super) async fn admission_middleware(
                     error: "request capacity exhausted".into(),
                     request_id: Some(new_request_id()),
                 }),
-            ).into_response();
+            )
+                .into_response();
         }
     };
     // Cooperative deadline includes body extraction and downstream middleware.
@@ -87,7 +101,8 @@ pub(super) async fn admission_middleware(
                 error: "request deadline exceeded; operation outcome may be unknown".into(),
                 request_id: Some(new_request_id()),
             }),
-        ).into_response(),
+        )
+            .into_response(),
     }
 }
 
@@ -124,4 +139,3 @@ pub(super) async fn rate_limit_middleware(
 
     next.run(req).await.into_response()
 }
-

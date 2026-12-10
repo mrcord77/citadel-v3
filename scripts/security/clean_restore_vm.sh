@@ -53,6 +53,11 @@ if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
         cp -a "$RELEASE_CANDIDATE" "$g/release-candidate"
     fi
     cp "$RELEASE_PUBLIC_KEY" "$g/release-public.pem"
+    : "${RELEASE_SIGNER_POLICY:?supply the independent current signer policy}"
+    case "$(realpath "$RELEASE_SIGNER_POLICY")" in
+        "$(realpath "$RELEASE_CANDIDATE")"/*) echo "Signer policy must be external to the candidate" >&2; exit 2;;
+    esac
+    cp "$RELEASE_SIGNER_POLICY" "$g/release-signer-policy.json"
     cp "$source_root/scripts/release/candidate.py" "$g/verify_candidate.py"
     printf '%s\n' "$RELEASE_COMMIT" >"$g/release-commit"
     touch "$g/release-enabled"
@@ -108,7 +113,7 @@ rekey = Path('/rekey-enabled').read_text().strip() == '1'
 if Path('/release-enabled').exists():
     assert Path('/release-candidate').is_dir(), 'requested release candidate is missing'
     run('python3', '/verify_candidate.py', 'verify', '--candidate', '/release-candidate',
-        '--public-key', '/release-public.pem', '--source-commit', Path('/release-commit').read_text().strip())
+        '--public-key', '/release-public.pem', '--signer-policy', '/release-signer-policy.json', '--source-commit', Path('/release-commit').read_text().strip())
     for name in ('citadel-api', 'citadel', 'citadel-rekey-artifact'):
         assert Path('/bin', name).read_bytes() == Path('/release-candidate/bin', name).read_bytes(), name
     assert Path('/offline_master_rekey.py').read_bytes() == Path('/release-candidate/tools/offline_master_rekey.py').read_bytes()

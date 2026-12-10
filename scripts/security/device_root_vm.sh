@@ -35,6 +35,11 @@ if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
  : "${RELEASE_COMMIT:?supply expected source commit}"
  cp -a "$RELEASE_CANDIDATE" "$g/release-candidate"
  cp "$RELEASE_PUBLIC_KEY" "$g/release-public.pem"
+ : "${RELEASE_SIGNER_POLICY:?supply the independent current signer policy}"
+ case "$(realpath "$RELEASE_SIGNER_POLICY")" in
+  "$(realpath "$RELEASE_CANDIDATE")"/*) echo "Signer policy must be external to the candidate" >&2; exit 2;;
+ esac
+ cp "$RELEASE_SIGNER_POLICY" "$g/release-signer-policy.json"
  cp "$source_root/scripts/release/candidate.py" "$g/verify_candidate.py"
  printf '%s\n' "$RELEASE_COMMIT" >"$g/release-commit"
  touch "$g/release-enabled"
@@ -71,7 +76,7 @@ mkdir -p /app /device
 mount -t ext4 /dev/vda /app && mount -t ext4 /dev/vdb /device || poweroff -f
 chmod 0700 /app /device
 if [ -f /release-enabled ]; then
- python3 /verify_candidate.py verify --candidate /release-candidate --public-key /release-public.pem --source-commit "$(cat /release-commit)" || poweroff -f
+ python3 /verify_candidate.py verify --candidate /release-candidate --public-key /release-public.pem --signer-policy /release-signer-policy.json --source-commit "$(cat /release-commit)" || poweroff -f
  cmp /bin/citadel-api /release-candidate/bin/citadel-api && cmp /bin/citadel /release-candidate/bin/citadel && cmp /bin/hash-apikey /release-candidate/bin/hash-apikey && cmp /device_root_provider.py /release-candidate/tools/device_root_provider.py || poweroff -f
  echo DEVICE_RELEASE_VERIFIED phase=$(cat /phase) source=$(cat /release-commit)
 fi

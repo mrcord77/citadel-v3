@@ -57,19 +57,7 @@ pub(super) struct Store {
 
 impl Store {
     pub fn open(directory: &FsPath) -> Result<Self, String> {
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(false).read(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let lease = options
-            .open(directory.join("resource-collections.lock"))
-            .map_err(|e| e.to_string())?;
-        lease
-            .try_lock()
-            .map_err(|_| "resource catalog already has a writer")?;
+        let lease = citadel_keystore::storage::acquire_store_writer(directory)?;
         let path = directory.join("resource-collections.json");
         let mode = match std::env::var("CITADEL_METADATA_STORE") {
             Ok(mode) => mode,
@@ -457,7 +445,7 @@ async fn authorize(
     let entry = snapshot
         .keys
         .iter()
-        .find(|entry| entry.id == previous.key_id && entry.active)
+        .find(|entry| entry.id == previous.key_id && entry.usable_at(jiff::Timestamp::now()))
         .ok_or_else(|| failure(StatusCode::UNAUTHORIZED, "credential inactive"))?;
     if !has_scope(
         &entry.scopes,
@@ -483,6 +471,7 @@ async fn authorize(
         }
     }
     Ok(AuthContext {
+        validity: entry.validity,
         key_id: entry.id.clone(),
         key_name: entry.name.clone(),
         scopes: entry.scopes.clone(),

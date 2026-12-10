@@ -134,12 +134,13 @@ fn current_context(
     let entry = snapshot
         .keys
         .iter()
-        .find(|entry| entry.id == key_id && entry.active)
+        .find(|entry| entry.id == key_id && entry.usable_at(jiff::Timestamp::now()))
         .ok_or_else(|| failure(StatusCode::UNAUTHORIZED, "credential inactive"))?;
     if !has_scope(&entry.scopes, &scope) {
         return Err(failure(StatusCode::FORBIDDEN, "insufficient scope"));
     }
     Ok(AuthContext {
+        validity: entry.validity,
         key_id: entry.id.clone(),
         key_name: entry.name.clone(),
         scopes: entry.scopes.clone(),
@@ -284,7 +285,9 @@ pub(super) struct CancelRequest {
 }
 
 pub(super) async fn cancel(
-    State(state): State<Shared>, Extension(auth): Extension<AuthContext>, Path(key): Path<String>,
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path(key): Path<String>,
     request: Result<Json<CancelRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let (id, current) = match request_access(&state, &auth, &key, true).await {
@@ -294,14 +297,24 @@ pub(super) async fn cancel(
     let Ok(Json(request)) = request else {
         return failure(StatusCode::BAD_REQUEST, "invalid cancellation request");
     };
-    match state.keystore.cancel_scheduled_rotation(&id, &request.operation_id,
-            request.scheduled_revision, &current.key_id).await {
+    match state
+        .keystore
+        .cancel_scheduled_rotation(
+            &id,
+            &request.operation_id,
+            request.scheduled_revision,
+            &current.key_id,
+        )
+        .await
+    {
         Ok(schedule) => {
             state.rotation_scheduler.track(&key, &schedule);
             Json(serde_json::json!({"key_id":key,"schedule":schedule})).into_response()
         }
         Err(KeystoreError::KeyNotFound(_)) => failure(StatusCode::NOT_FOUND, "key unavailable"),
-        Err(KeystoreError::PolicyViolation(_)) => failure(StatusCode::CONFLICT, "schedule cancellation rejected"),
+        Err(KeystoreError::PolicyViolation(_)) => {
+            failure(StatusCode::CONFLICT, "schedule cancellation rejected")
+        }
         Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE, "schedule unavailable"),
     }
 }

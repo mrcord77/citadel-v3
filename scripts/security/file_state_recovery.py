@@ -17,7 +17,7 @@ import threading
 from replica_revocation import request, server_process
 
 
-def exercise(api, root, results):
+def exercise(api, root, results, cli=None):
     checks = results["checks"]
 
     def check(name, condition):
@@ -68,6 +68,20 @@ def exercise(api, root, results):
             parent = body["key_id"]
             check("activate " + kind, request(port, "POST", f"/api/keys/{parent}/activate", admin, {})[0] == 200)
         plaintext = base64.b64encode(b"Original managed invoice " + secrets.token_bytes(32)).decode()
+        if cli:
+            def run_cli(*args):
+                return subprocess.run([str(cli), "--data-dir", str(data), *args], env=env,
+                                      capture_output=True, text=True, timeout=15)
+            before = (data / "citadel-audit.jsonl").read_bytes()
+            busy = run_cli("key", "rotate", parent)
+            check("offline CLI refuses a store owned by the API",
+                  busy.returncode != 0 and "writer lease" in busy.stderr)
+            check("refused CLI leaves audit bytes unchanged", (data / "citadel-audit.jsonl").read_bytes() == before)
+            check("online read-only CLI inspection works", run_cli("key", "inspect", parent).returncode == 0)
+            record_path = f"/api/v1/keys/{parent}/records/invoice/encrypt"
+            fields = dict(aad="account", context="offline-rotation")
+            status, record = request(port, "POST", record_path, admin, dict(fields, plaintext=plaintext))
+            check("record stored before offline CLI rotation", status == 200)
         associated = dict(aad="file-state", context="recovery")
         status, blob = request(port, "POST", f"/api/keys/{parent}/encrypt", admin,
                                dict(associated, plaintext=plaintext))
@@ -91,12 +105,20 @@ def exercise(api, root, results):
         process.kill()
         process.wait(timeout=5)
 
+    if cli:
+        rotated = run_cli("key", "rotate", parent)
+        check("offline CLI rotates after API exit", rotated.returncode == 0)
     replay = data / "replay.json"
     original_replay = replay.read_bytes()
     check("successful claim persisted before hard process kill", len(json.loads(original_replay)) == 1)
     with server_process(str(api), data, env) as (port, _):
         status, body = request(port, "POST", "/api/decrypt", admin, payload)
         check("claimed ciphertext denied after restart", 400 <= status < 500 and "plaintext" not in body)
+        if cli:
+            status, old = request(port, "POST", "/api/v1/records/invoice/decrypt", admin, dict(fields, blob=record))
+            check("rotated store still reads exact historical record", status == 200 and old.get("plaintext") == plaintext)
+            status, version = request(port, "GET", f"/api/v2/kms/keys/{parent}/versions/2", admin)
+            check("API observes new CLI-created primary", status == 200 and version.get("current") is True)
         status, fresh = request(port, "POST", f"/api/keys/{parent}/encrypt", admin,
                                 dict(associated, plaintext=plaintext))
         check("restart can create a fresh managed message", status == 200)
@@ -125,6 +147,7 @@ def exercise(api, root, results):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("api", type=Path)
+    parser.add_argument("--cli", type=Path, help="also verify offline writer exclusion and recovery")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     api = args.api.resolve()
@@ -137,7 +160,10 @@ if __name__ == "__main__":
     try:
         with tempfile.TemporaryDirectory(prefix="citadel-file-state-") as temporary:
             try:
-                exercise(api, Path(temporary), results)
+                cli = args.cli.resolve() if args.cli else None
+                if cli:
+                    results["cli_sha256"] = hashlib.sha256(cli.read_bytes()).hexdigest()
+                exercise(api, Path(temporary), results, cli)
             except Exception:
                 audit = Path(temporary) / "data" / "citadel-audit.jsonl"
                 if audit.exists():

@@ -501,39 +501,63 @@ mod tests {
         let mut missing = key.clone();
         missing.id = KeyId::new("missing-policy-fixture");
         missing.policy_id = Some(PolicyId::new("unregistered"));
-        let report = check_no_expired_keys(
-            &[key, missing], &[(policy.id.as_str().to_string(), policy)]);
+        let report =
+            check_no_expired_keys(&[key, missing], &[(policy.id.as_str().to_string(), policy)]);
         assert_eq!(report.status, CheckStatus::Fail);
-        assert!(report.detail.contains("1 active key(s) reference unavailable policies"));
-        assert!(report.detail.contains("1 key(s) exceed enforced cryptoperiods"));
+        assert!(report
+            .detail
+            .contains("1 active key(s) reference unavailable policies"));
+        assert!(report
+            .detail
+            .contains("1 key(s) exceed enforced cryptoperiods"));
         assert!(report.remediation.unwrap().contains("registrations"));
     }
 
     #[tokio::test]
     async fn doctor_policy_registration_reconciles_missing_reference() {
-        use crate::{InMemoryAuditSink, InMemoryBackend, Keystore, StorageBackend};
         use crate::doctor::{check_no_expired_keys, CheckStatus};
+        use crate::{InMemoryAuditSink, InMemoryBackend, Keystore, StorageBackend};
         use std::sync::Arc;
         let storage = Arc::new(InMemoryBackend::new());
-        let mut ks = Keystore::with_master_key(storage.clone(),
-            Arc::new(InMemoryAuditSink::new()), [0xA7; 32]);
+        let mut ks = Keystore::with_master_key(
+            storage.clone(),
+            Arc::new(InMemoryAuditSink::new()),
+            [0xA7; 32],
+        );
         let (mut policy, mut key, _) = fixture();
         policy.max_usage_count = None;
         storage.put(&key).unwrap();
-        assert!(matches!(ks.evaluate_policy(&key.id).await,
-            Err(crate::KeystoreError::PolicyNotFound(_))));
-        assert_eq!(check_no_expired_keys(&[key.clone()], &[]).status, CheckStatus::Fail);
+        assert!(matches!(
+            ks.evaluate_policy(&key.id).await,
+            Err(crate::KeystoreError::PolicyNotFound(_))
+        ));
+        assert_eq!(
+            check_no_expired_keys(&[key.clone()], &[]).status,
+            CheckStatus::Fail
+        );
         ks.register_policy(policy.clone());
-        assert!(matches!(ks.evaluate_policy(&key.id).await.unwrap(), PolicyVerdict::Compliant));
-        assert_eq!(check_no_expired_keys(&[key.clone()],
-            &[(policy.id.as_str().to_string(), policy)]).status, CheckStatus::Pass);
+        assert!(matches!(
+            ks.evaluate_policy(&key.id).await.unwrap(),
+            PolicyVerdict::Compliant
+        ));
+        assert_eq!(
+            check_no_expired_keys(&[key.clone()], &[(policy.id.as_str().to_string(), policy)])
+                .status,
+            CheckStatus::Pass
+        );
         // No policy is an allowed configuration; inactive references are not evaluated.
         key.policy_id = None;
-        assert_eq!(check_no_expired_keys(&[key.clone()], &[]).status, CheckStatus::Pass);
+        assert_eq!(
+            check_no_expired_keys(&[key.clone()], &[]).status,
+            CheckStatus::Pass
+        );
         key.policy_id = Some(PolicyId::new("unregistered"));
         for state in [KeyState::Pending, KeyState::Revoked, KeyState::Destroyed] {
             key.state = state;
-            assert_eq!(check_no_expired_keys(&[key.clone()], &[]).status, CheckStatus::Pass);
+            assert_eq!(
+                check_no_expired_keys(&[key.clone()], &[]).status,
+                CheckStatus::Pass
+            );
         }
     }
 
@@ -545,7 +569,10 @@ mod tests {
         policy.max_lifetime = Some(Duration::from_secs(60));
         policy.enforce_cryptoperiod = true;
         let check = |p: &KeyPolicy, k: &KeyMetadata| {
-            check_no_expired_keys(std::slice::from_ref(k), &[(p.id.as_str().to_string(), p.clone())])
+            check_no_expired_keys(
+                std::slice::from_ref(k),
+                &[(p.id.as_str().to_string(), p.clone())],
+            )
         };
         assert_eq!(check(&policy, &key).status, CheckStatus::Fail);
         policy.enforce_cryptoperiod = false;

@@ -31,10 +31,19 @@ local credential's permissions. Revoke that credential to withdraw access
 immediately through the existing authority. Caller-supplied JWKS addresses,
 key material and critical extensions are refused.
 
-The operator loads issuer configuration at startup. For emergency signer
-withdrawal revoke the mapped credentials and install a new trust configuration
-on every instance. Discovery, overlapping JWKS rollover, per-token revocation
-and identity-provider availability are outside this pinned-key profile.
+For planned rollover, replace the three single-key fields with an operator-pinned
+`"jwks":{"keys":[...]}` object. Each public JWK requires `kty=RSA`, `kid`,
+`n` and `e=AQAB`. If supplied, `alg` must be `RS256`, `use` must be `sig`,
+and `key_ops` must contain only `verify`. Use distinct key IDs and moduli.
+Install the old and new public keys and restart every verifier before the issuer
+starts using the new signer. After outstanding tokens expire, remove the old
+key and restart every verifier. Verify an authorized read on the new key and
+a denial on the retired key. The issuer key ID selects the exact verification
+key. [RFC 7517, sections 4.5 and 5](https://www.rfc-editor.org/rfc/rfc7517.html#section-4.5)
+
+For emergency withdrawal, revoke the mapped Citadel credentials while replacing
+trust on every instance. Remote discovery, automatic key refresh, per-token
+revocation and identity-provider availability remain outside this profile.
 The local rehearsal generates short-lived test keys and tokens. It does not
 contact a hosted identity provider. The record API still requires TLS in
 deployment, and credentials, raw tokens and signing keys stay out of logs.

@@ -71,6 +71,8 @@ pub struct AuthorizedContext {
     lifecycle_state: LifecycleState,
     /// Authorization timestamp
     timestamp_ms: u64,
+    not_before_ms: Option<u64>,
+    expires_at_ms: Option<u64>,
     /// Operation-specific validated parameters
     operation_params: OperationParams,
 }
@@ -161,7 +163,10 @@ impl AuthorizedContext {
         }
         match self.operation_params {
             OperationParams::Mac { request_hash }
-                if request_hash == mac_request_hash(message, verification) => Ok(()),
+                if request_hash == mac_request_hash(message, verification) =>
+            {
+                Ok(())
+            }
             _ => Err("MAC authorization does not match request".into()),
         }
     }
@@ -187,7 +192,26 @@ impl AuthorizedContext {
                 .unwrap()
                 .as_millis() as u64,
             operation_params,
+            not_before_ms: None,
+            expires_at_ms: None,
         }
+    }
+
+    /// Restrict a capability to an external credential or token time window.
+    /// Repeated calls only narrow its validity. Issuance, lifecycle, capability
+    /// identity and the enforcer's shorter TTL remain independently enforced.
+    pub fn restrict_time_window(
+        mut self,
+        not_before_ms: Option<u64>,
+        expires_at_ms: Option<u64>,
+    ) -> Self {
+        if let Some(start) = not_before_ms {
+            self.not_before_ms = Some(self.not_before_ms.map_or(start, |prior| prior.max(start)));
+        }
+        if let Some(end) = expires_at_ms {
+            self.expires_at_ms = Some(self.expires_at_ms.map_or(end, |prior| prior.min(end)));
+        }
+        self
     }
 
     /// Get validated key ID (read-only access)
@@ -244,6 +268,11 @@ impl AuthorizedContext {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
+        if self.not_before_ms.is_some_and(|start| now_ms < start)
+            || self.expires_at_ms.is_some_and(|end| now_ms >= end)
+        {
+            return Err("StateEnforcer denied: external validity window closed".into());
+        }
         let age_ms = now_ms.saturating_sub(self.timestamp_ms);
         let effective_ttl = enforcer.ttl_ms + enforcer.clock_skew_ms;
 
@@ -1653,5 +1682,54 @@ mod enforcer_authority_tests {
             sign_ctx.require_sign_for("other-key").is_err(),
             "context key binding must be exact"
         );
+    }
+}
+#[cfg(test)]
+mod external_time_window_tests {
+    use super::*;
+
+    fn context() -> (StateEnforcer, AuthorizedContext) {
+        let mut enforcer = StateEnforcer::new();
+        enforcer.register_key("window-key".into(), None);
+        let context = enforcer
+            .authorize_encrypt("window-key", None, None)
+            .unwrap();
+        (enforcer, context)
+    }
+
+    fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    }
+
+    #[test]
+    fn external_window_denies_future_and_expired_capabilities() {
+        let (enforcer, context) = context();
+        assert!(context
+            .restrict_time_window(Some(now() + 60_000), None)
+            .validate(&enforcer)
+            .is_err());
+        let (enforcer, context) = self::context();
+        assert!(context
+            .restrict_time_window(None, Some(now()))
+            .validate(&enforcer)
+            .is_err());
+    }
+
+    #[test]
+    fn external_window_cannot_be_widened_by_later_callers() {
+        let (enforcer, context) = context();
+        let moment = now();
+        let context = context
+            .restrict_time_window(Some(moment + 60_000), Some(moment + 120_000))
+            .restrict_time_window(Some(0), Some(u64::MAX));
+        assert!(context.validate(&enforcer).is_err());
+        let (enforcer, context) = self::context();
+        assert!(context
+            .restrict_time_window(Some(moment.saturating_sub(1_000)), Some(moment + 60_000))
+            .validate(&enforcer)
+            .is_ok());
     }
 }

@@ -13,7 +13,8 @@ import tempfile
 from replica_revocation import request, server
 
 
-def exercise(api, root):
+def exercise(api, root, algorithm):
+    tag_bytes = {"hmac-sha224": 28, "hmac-sha256": 32, "hmac-sha384": 48, "hmac-sha512": 64}[algorithm]
     master, admin = secrets.token_bytes(32), secrets.token_hex(24)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
     env.update(CITADEL_ENV="production", CITADEL_REPLAY_STORE="file", CITADEL_MASTER_KEY=master.hex(),
@@ -32,6 +33,8 @@ def exercise(api, root):
 
     def key(kind, parent=None):
         data = {"name": "mac-rehearsal", "key_type": kind}
+        if kind == "Mac":
+            data["algorithm"] = algorithm
         if parent:
             data["parent_id"] = parent
         kid = call("POST", "/api/keys", data=data, status=201)["key_id"]
@@ -46,15 +49,15 @@ def exercise(api, root):
         body = call("POST", base + "/mac-sign", signer if token is None else token,
                     {"payload_hex": message.hex()})
         assert set(body) == {"key_id", "key_version", "algorithm", "mac_hex"}
-        assert body["key_id"] == kid and body["algorithm"] == "hmac-sha256"
-        assert len(bytes.fromhex(body["mac_hex"])) == 32
+        assert body["key_id"] == kid and body["algorithm"] == algorithm
+        assert len(bytes.fromhex(body["mac_hex"])) == tag_bytes
         return body
 
     def verify(message, signed, valid=True):
         body = call("POST", base + "/mac-verify", verifier,
                     {"payload_hex": message.hex(), "key_version": signed["key_version"], "mac_hex": signed["mac_hex"]})
         assert body == {"key_id": kid, "key_version": signed["key_version"],
-                        "algorithm": "hmac-sha256", "valid": valid}
+                        "algorithm": algorithm, "valid": valid}
         return body
 
     directory = root / "store"
@@ -63,6 +66,8 @@ def exercise(api, root):
         domain = key("Domain", key("Root"))
         other = key("Domain", key("Root"))
         kek = key("KeyEncrypting", domain)
+        call("POST", "/api/keys", data={"name": "wrong-purpose", "key_type": "DataEncrypting",
+             "parent_id": kek, "algorithm": algorithm}, status=400)
         kid = key("Mac", kek)
         dek = key("DataEncrypting", kek)
         signing = key("Signing", kek)
@@ -73,8 +78,9 @@ def exercise(api, root):
         assert sign(message) == one
         samples["verification"] = verify(message, one)
         verify(message + b"0", one, False)
-        bad = dict(one, mac_hex="00" * 32)
+        bad = dict(one, mac_hex="00" * tag_bytes)
         verify(message, bad, False)
+        verify(message, dict(one, mac_hex="00" * (48 if tag_bytes == 32 else 32)), False)
         assert sign(b"")["mac_hex"] != one["mac_hex"]
         for role in ("read", "sign", "data-encrypt", "encrypt", "mac-verify"):
             call("POST", base + "/mac-sign", identity(role, domain), {"payload_hex": message.hex()}, 403)
@@ -95,6 +101,11 @@ def exercise(api, root):
         for tag, version in (("00", 1), (one["mac_hex"], 0)):
             call("POST", base + "/mac-verify", verifier,
                  {"payload_hex": message.hex(), "key_version": version, "mac_hex": tag}, 400)
+        largest = bytes(range(256)) * 2048
+        boundary_tag = sign(largest)
+        verify(largest, boundary_tag)
+        verify(largest[:-1] + b"\x00", boundary_tag, False)
+        call("POST", base + "/mac-sign", signer, {"payload_hex": (largest + b"\x00").hex()}, 413)
         with ThreadPoolExecutor(max_workers=8) as pool:
             assert all(value == one for value in pool.map(sign, [message] * 20))
         call("POST", base + "/rotate", data={"expected_revision": 0})
@@ -106,9 +117,9 @@ def exercise(api, root):
         verify(message, one)
         verify(message, two)
         verify(message, dict(one, key_version=2), False)
-        assert call("GET", base + "/versions/2")["inventory"] == {"purpose": "mac", "algorithm": "hmac-sha256"}
+        assert call("GET", base + "/versions/2")["inventory"] == {"purpose": "mac", "algorithm": algorithm}
         metadata = json.loads((directory / "keys" / f"{kid}.json").read_text())
-        assert all(v["public_key_hex"] == "" and v["secret_key_hex"].startswith("ckw:")
+        assert all(v["public_key_hex"] == "" and v["secret_key_hex"].startswith("ckw:") and v["mac_algorithm"] == algorithm
                    and v["wrapping_key_id"] == kek for v in metadata["versions"])
         checks.append("Every generated MAC version has empty public bytes and KEK-wrapped secret material")
         parent = directory / "keys" / f"{kek}.json"
@@ -133,14 +144,17 @@ def exercise(api, root):
         call("POST", base + "/mac-sign", signer, {"payload_hex": message.hex()}, 404)
         call("POST", base + "/mac-verify", verifier,
              {"payload_hex": message.hex(), "key_version": 1, "mac_hex": one["mac_hex"]}, 404)
-    return {"result": "PASS", "checks": checks, "samples": samples,
+    return {"result": "PASS", "algorithm": algorithm, "checks": checks, "samples": samples,
             "scope": "One Linux software keystore. Native KAT test covers RFC 4231 vectors separately.",
             "api_sha256": hashlib.sha256(Path(api).read_bytes()).hexdigest()}
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="citadel-mac-") as directory:
-        receipt = exercise(str(Path(sys.argv[1]).resolve()), Path(directory))
+        results = [exercise(str(Path(sys.argv[1]).resolve()), Path(directory) / algorithm, algorithm)
+                   for algorithm in ("hmac-sha224", "hmac-sha256", "hmac-sha384", "hmac-sha512")]
+    receipt = {"result": "PASS", "algorithms": results,
+               "checks": [result["algorithm"] + " " + check for result in results for check in result["checks"]]}
     text = json.dumps(receipt, indent=2)
     print(text)
     if len(sys.argv) > 2:

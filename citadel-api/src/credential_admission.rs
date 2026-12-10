@@ -3,7 +3,10 @@
 //! Process-local active-request accounting keyed by authenticated credential ID.
 //! No queue, rate-budget refund, persistence, or tenant identity inference.
 
-use std::{collections::HashMap, sync::{Arc, Mutex}};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 pub(super) const MAX_ACTIVE_PER_CREDENTIAL: usize = 16;
 
@@ -15,7 +18,11 @@ pub(super) struct CredentialAdmission {
 
 impl CredentialAdmission {
     pub(super) fn new(per_credential: usize, max_identities: usize) -> Self {
-        Self { active: Arc::new(Mutex::new(HashMap::new())), per_credential, max_identities }
+        Self {
+            active: Arc::new(Mutex::new(HashMap::new())),
+            per_credential,
+            max_identities,
+        }
     }
 
     /// The short synchronous lock makes acquisition and Drop cancellation-safe.
@@ -32,7 +39,10 @@ impl CredentialAdmission {
             return None;
         }
         *count += 1;
-        Some(CredentialPermit { active: self.active.clone(), id: id.to_owned() })
+        Some(CredentialPermit {
+            active: self.active.clone(),
+            id: id.to_owned(),
+        })
     }
 }
 
@@ -78,16 +88,21 @@ mod tests {
     fn concurrent_contenders_share_one_exact_budget() {
         let limiter = Arc::new(CredentialAdmission::new(4, 2));
         let barrier = Arc::new(std::sync::Barrier::new(17));
-        let handles: Vec<_> = (0..16).map(|_| {
-            let (limiter, barrier) = (limiter.clone(), barrier.clone());
-            std::thread::spawn(move || {
-                let permit = limiter.try_acquire("a");
-                barrier.wait();
-                permit
+        let handles: Vec<_> = (0..16)
+            .map(|_| {
+                let (limiter, barrier) = (limiter.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    let permit = limiter.try_acquire("a");
+                    barrier.wait();
+                    permit
+                })
             })
-        }).collect();
+            .collect();
         barrier.wait();
-        let permits: Vec<_> = handles.into_iter().filter_map(|h| h.join().unwrap()).collect();
+        let permits: Vec<_> = handles
+            .into_iter()
+            .filter_map(|h| h.join().unwrap())
+            .collect();
         assert_eq!(permits.len(), 4);
         assert!(limiter.try_acquire("b").is_some());
         drop(permits);

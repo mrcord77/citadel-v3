@@ -371,6 +371,45 @@ def activate(root, operation_id, envelope):
         return result
 
 
+def status(root, operation_id):
+    """Inspect committed import state without resuming, publishing or cleaning the job."""
+    valid_id(operation_id)
+    if os.geteuid() != 0:
+        raise ValueError("import administration requires the trusted root operator")
+    root = Path(os.path.abspath(root))
+    managed.managed_directory(root, create=False)
+    with managed.namespace_lock(root):
+        imports = root / "imports"
+        job = imports / operation_id
+        managed.managed_directory(imports, create=False)
+        managed.managed_directory(job, create=False)
+        state = validate_job(root, job)
+        validate_import_operation(root / "operations" / operation_id, state)
+        packet = job / "imported"
+        if os.path.lexists(packet):
+            managed.managed_directory(packet, create=False)
+            with managed.private_file(packet / "receipt.json") as source:
+                digest = json.load(source)["envelope_sha256"]
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("invalid retained packet receipt")
+            if state.get("envelope_sha256") not in (None, digest):
+                raise ValueError("import packet conflicts with committed intent")
+        elif state.get("envelope_sha256"):
+            raise ValueError("missing retained packet receipt")
+        if state.get("cancelled"):
+            phase = "cancelled"
+        elif state.get("consumed"):
+            phase = "consumed"
+        elif os.path.lexists(packet):
+            phase = "packet-received"
+        else:
+            phase = "created"
+        return dict(operation_id=operation_id, algorithm=state["algorithm"],
+                    customer_version=state["customer_version"], receipt_state=phase,
+                    currently_published=current(root) == state["customer_version"],
+                    expires=state["expires"], deadline_elapsed=time.time() >= state["expires"])
+
+
 def cancel(root, operation_id):
     valid_id(operation_id)
     with recipient_lock(root) as (root, imports):
@@ -455,8 +494,11 @@ def main():
     abort = sub.add_parser("cancel")
     abort.add_argument("root", type=Path)
     abort.add_argument("operation_id")
+    inspect = sub.add_parser("status", help="inspect the retained job receipt and current publication")
+    inspect.add_argument("root", type=Path)
+    inspect.add_argument("operation_id")
     values = vars(parser.parse_args())
-    function = {"create": create, "activate": activate, "cancel": cancel}[values.pop("command")]
+    function = {"create": create, "activate": activate, "cancel": cancel, "status": status}[values.pop("command")]
     print(json.dumps(function(**values), sort_keys=True))
 
 

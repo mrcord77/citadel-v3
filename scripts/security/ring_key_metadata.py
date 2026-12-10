@@ -78,6 +78,13 @@ def exercise(binary, root):
                 call(port, "POST", rings, token, {"id": ring}, 201)
             ring_paths.append(rings)
             assert tenant["tenant_id"] == domain
+        for name in ("mac-sign", "mac-verify"):
+            ring = call(port, "POST", ring_paths[0], credential, {"id": name}, 201)
+            path = ring_paths[0] + "/" + name
+            assert call(port, "GET", path, reader["api_key"])["name"] == ring["name"]
+            updated_ring = call(port, "PATCH", path, credential,
+                                {"expected_revision": ring["revision"], "labels": {"owner": "finance"}})
+            assert updated_ring["labels"] == {"owner": "finance"}
         first = ring_paths[0] + "/invoices/keys"
         second = ring_paths[0] + "/archive/keys"
         foreign_ring = ring_paths[1] + "/invoices/keys"
