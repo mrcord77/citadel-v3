@@ -1,0 +1,40 @@
+# G12 import methods, target material and protection
+
+Research snapshot: December 10, 2026. Baseline af3f011b51baa4c192555381443a348eb25fb622. Candidate branch stage1/import-rsa-oaep. This inventory distinguishes an import wrapping method from the algorithm of the imported key and the protection of its destination. It is not a certification or Google client compatibility claim.
+
+Google documents these RSA wrapping methods: RSA_OAEP_3072_SHA1_AES_256, RSA_OAEP_4096_SHA1_AES_256, RSA_OAEP_3072_SHA256_AES_256, RSA_OAEP_4096_SHA256_AES_256, RSA_OAEP_3072_SHA256, RSA_OAEP_4096_SHA256. The AES variants use OAEP to wrap an AES key and AES-KWP for the target material. The direct methods wrap the material in OAEP. Source: https://docs.cloud.google.com/kms/docs/key-wrapping and https://docs.cloud.google.com/sdk/gcloud/reference/kms/import-jobs/create .
+
+The preview quantum-safe methods use X-Wing, ML-KEM-768 or ML-KEM-1024 with HKDF-SHA256 and AES-256-GCM. Google restricts these methods to SOFTWARE protection. Source: https://docs.cloud.google.com/kms/docs/quantum-safe-key-import .
+
+General import destinations can be SOFTWARE, HSM or HSM_SINGLE_TENANT subject to the algorithm/protection compatibility matrix. External keys cannot be imported into Cloud KMS. Public-key asymmetric import material uses PKCS8 DER; symmetric material uses raw bytes. Source: https://docs.cloud.google.com/kms/docs/key-import .
+
+## Citadel inventory and selected extension
+
+| Wrapping method | Imported material | Software single | Software guarded/release | HSM / external |
+| --- | --- | --- | --- | --- |
+| Existing HPKE X-Wing | X-Wing seed32 | Existing qualified | Existing qualified | Unsupported |
+| Existing HPKE ML-KEM-768 | ML-KEM-768 seed64 d||z | Existing qualified | Existing qualified | Unsupported |
+| Existing HPKE ML-KEM-1024 | ML-KEM-1024 seed64 d||z | Existing qualified | Existing qualified | Unsupported |
+| Existing HPKE X-Wing | Experimental opt-in HQC seed32 | Existing experimental | Existing experimental | Unsupported |
+| Candidate RSA3072/OAEP-SHA256 | Each of the three standard seed targets above | Qualified bounded extension | Rejected explicitly | Unsupported |
+| RSA4096/direct SHA256 | Any material | Unimplemented | Unimplemented | Unsupported |
+| RSA3072/4096 plus AES-KWP, SHA1/SHA256 | Any material | Unimplemented | Unimplemented | Unsupported |
+| Any import method | Native managed AES/HMAC/RSA/EC/Ed25519 key material | Unimplemented by this provider import path | Unimplemented | Unsupported |
+
+Guarded/release are software custody profiles, not HSM protection levels. Existing software signing or native AES functionality does not imply import support. Citadel seed formats are not claimed to be Google's asymmetric import encoding. Native KMS material import and transport/target decoupling remain separate work.
+
+The smallest extension uses the maintained standard library crypto/rsa and crypto/x509 in the repository-pinned Go1.26.11 toolchain. There is no custom OAEP padding implementation or additional dependency. Exact provider version/build receipts are retained with the candidate; independent OpenSSL checks verify the bytes. Provider API source: https://pkg.go.dev/crypto/rsa@go1.26.11 .
+
+The original HPKE method remains default. RSA requires explicit selection. Existing job authorization, recipient identity, resource context, approved customer version, expiry, operation receipts and publication verification remain mandatory. RSA import rejects the guarded/release and HQC combinations rather than downgrading their custody.
+
+The existing public descriptor and envelope retain their v1 formats. Suite identifies RSA-OAEP-3072-SHA256-Citadel-context-v1. The OAEP label is SHA256 of the existing importInfo(job): the ASCII domain separator `Citadel customer seed import v1`, a NUL byte, then canonical Go JSON of the descriptor. That authenticates job ID, target algorithm/version, destination context and recipient SPKI together. Ciphertext is the standard fixed384-byte RSA encoding, MGF1/SHA256 and OAEP/SHA256. An independent sender must verify the descriptor fingerprint, reconstruct the canonical descriptor bytes, hash the domain-prefixed bytes, and pass the resulting32-byte label to OAEP. The independent Python/OpenSSL helper reads the authenticated canonical file directly to reproduce those exact bytes.
+
+Google's direct RSA import uses its own packet/label contract. Citadel's context-bound seed packet is not claimed to be directly acceptable to Google, nor a Google packet acceptable to Citadel. RSA transport is classical, so an explicit RSA import does not have the quantum-safe transport assurance of the default HPKE path.
+
+## Next extensions, in order
+
+1. Qualify this bounded transport through independent OpenSSL, existing custody rejection, restart/cancellation/expiry and two-boot exact-message recovery.
+2. Add RSA4096/SHA256 only if an actual deployment needs it, retaining the same job binding and independent checks.
+3. Design native managed AES material import as a separate immutable key-purpose operation, including required audit and native backup; avoid treating a KEM seed as a symmetric data key.
+4. Consider standardized RSA+AES-KWP for larger material using a maintained library and independent official importer. No custom padding or key-wrap construction.
+5. Hardware/external protection requires a real provider and custody rehearsal; software tests cannot supply that capability.
