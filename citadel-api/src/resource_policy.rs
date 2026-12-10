@@ -42,11 +42,17 @@ enum Effect {
 pub(super) struct Policy {
     path: PathBuf,
     observed: Mutex<(u64, String)>,
+    checkpoint: Option<PathBuf>,
 }
 impl Policy {
     pub fn configured(directory: &Path) -> Result<Option<Self>, String> {
+        let checkpoint = std::env::var_os("CITADEL_RESOURCE_POLICY_CHECKPOINT").map(PathBuf::from);
         let Some(path) = std::env::var_os("CITADEL_RESOURCE_POLICY_PATH") else {
-            return Ok(None);
+            return if checkpoint.is_some() {
+                Err("resource policy checkpoint requires a configured policy".into())
+            } else {
+                Ok(None)
+            };
         };
         let path = PathBuf::from(path);
         if !path.is_absolute() {
@@ -58,47 +64,38 @@ impl Policy {
         let data = directory
             .canonicalize()
             .map_err(|_| "resource store unavailable")?;
-        if actual.starts_with(data) {
+        if actual.starts_with(&data) {
             return Err("resource policy must be independently retained outside the store".into());
+        }
+        if let Some(checkpoint) = &checkpoint {
+            if !checkpoint.is_absolute() {
+                return Err("resource policy checkpoint path must be absolute".into());
+            }
+            let retained = checkpoint
+                .canonicalize()
+                .map_err(|_| "resource policy checkpoint unavailable")?;
+            if checkpoint.ancestors().any(|prefix| {
+                prefix
+                    .canonicalize()
+                    .is_ok_and(|resolved| resolved.starts_with(&data))
+            }) || retained == actual
+            {
+                return Err(
+                    "resource policy checkpoint must be independently retained outside the store"
+                        .into(),
+                );
+            }
         }
         let policy = Self {
             path,
             observed: Mutex::new((0, String::new())),
+            checkpoint,
         };
         policy.load()?;
         Ok(Some(policy))
     }
     fn load(&self) -> Result<Snapshot, String> {
-        use std::io::Read;
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-        }
-        let file = options
-            .open(&self.path)
-            .map_err(|_| "resource policy unavailable")?;
-        let metadata = file.metadata().map_err(|_| "resource policy unavailable")?;
-        const MAX_POLICY_BYTES: u64 = 1024 * 1024;
-        if !metadata.is_file() || metadata.len() > MAX_POLICY_BYTES {
-            return Err("invalid resource policy file".into());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if metadata.permissions().mode() & 0o022 != 0 {
-                return Err("resource policy writable by another user".into());
-            }
-        }
-        let mut bytes = Vec::new();
-        file.take(MAX_POLICY_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "resource policy unavailable")?;
-        if bytes.len() as u64 > MAX_POLICY_BYTES {
-            return Err("resource policy exceeds byte limit".into());
-        }
+        let bytes = read_policy_file(&self.path, 1024 * 1024)?;
         let mut value: Snapshot =
             serde_json::from_slice(&bytes).map_err(|_| "invalid resource policy")?;
         if value.revision == 0 || value.rules.len() > 1000 {
@@ -115,6 +112,20 @@ impl Policy {
             }
         }
         value.digest = hex::encode(Sha256::digest(&bytes));
+        if let Some(path) = &self.checkpoint {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Checkpoint {
+                revision: u64,
+                sha256: String,
+            }
+            let checkpoint: Checkpoint = serde_json::from_slice(&read_policy_file(path, 1024)?)
+                .map_err(|_| "invalid resource policy checkpoint")?;
+            if checkpoint.revision != value.revision || checkpoint.sha256 != value.digest {
+                return Err("resource policy does not match current operator checkpoint".into());
+            }
+        }
+
         let mut previous = self
             .observed
             .lock()
@@ -127,6 +138,48 @@ impl Policy {
         *previous = (value.revision, value.digest.clone());
         Ok(value)
     }
+}
+pub(super) fn validate_candidate(path: &Path) -> Result<serde_json::Value, String> {
+    let policy = Policy {
+        path: path.to_owned(),
+        observed: Mutex::new((0, String::new())),
+        checkpoint: None,
+    };
+    let snapshot = policy.load()?;
+    Ok(serde_json::json!({"revision": snapshot.revision, "sha256": snapshot.digest}))
+}
+
+fn read_policy_file(path: &Path, maximum: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options
+        .open(path)
+        .map_err(|_| "resource policy unavailable")?;
+    let metadata = file.metadata().map_err(|_| "resource policy unavailable")?;
+    if !metadata.is_file() || metadata.len() > maximum {
+        return Err("invalid resource policy file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o022 != 0 {
+            return Err("resource policy writable by another user".into());
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take(maximum + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "resource policy unavailable")?;
+    if bytes.len() as u64 > maximum {
+        return Err("resource policy exceeds byte limit".into());
+    }
+    Ok(bytes)
 }
 fn valid_resource(name: &str) -> bool {
     let parts: Vec<_> = name.split('/').collect();
@@ -284,6 +337,7 @@ mod tests {
         let p = Policy {
             path: path.clone(),
             observed: Mutex::new((0, String::new())),
+            checkpoint: None,
         };
         let write = |revision, effect| {
             std::fs::write(&path,serde_json::to_vec(&serde_json::json!({"revision":revision,"rules":[{"resource":"tenants/t","principal":"alice","effect":effect}]})).unwrap()).unwrap()
@@ -319,5 +373,36 @@ mod tests {
         ] {
             assert!(!valid_resource(n))
         }
+    }
+    #[test]
+    fn independently_retained_checkpoint_refuses_stale_policy_after_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("policy.json");
+        let checkpoint = directory.path().join("current.json");
+        let old = br#"{"revision":1,"rules":[]}"#;
+        let current = br#"{"revision":2,"rules":[{"resource":"tenants/t","principal":"alice","effect":"deny"}]}"#;
+        std::fs::write(&path, current).unwrap();
+        std::fs::write(
+            &checkpoint,
+            serde_json::to_vec(
+                &serde_json::json!({"revision":2,"sha256":hex::encode(Sha256::digest(current))}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let restart = || Policy {
+            path: path.clone(),
+            checkpoint: Some(checkpoint.clone()),
+            observed: Mutex::new((0, String::new())),
+        };
+        assert!(restart().load().is_ok());
+        std::fs::write(&path, old).unwrap();
+        assert!(restart().load().is_err());
+        std::fs::write(&path, current).unwrap();
+        assert!(restart().load().is_ok());
+        std::fs::write(&checkpoint, br#"{"revision":2,"sha256":"00"}"#).unwrap();
+        assert!(restart().load().is_err());
+        std::fs::remove_file(&checkpoint).unwrap();
+        assert!(restart().load().is_err());
     }
 }
