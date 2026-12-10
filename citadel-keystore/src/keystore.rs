@@ -2874,18 +2874,14 @@ impl Keystore {
             nonce_bytes,
             aead_tag,
         );
-        // P319: Atomic claim — check-and-insert in one locked operation.
-        // claim() returns Ok(false) if slot already taken (replay), Ok(true) if claimed.
-        // We hold the replay key as a local to pass to release() on decrypt failure.
+        // Keep the backend's ownership receipt until decryption completes.
+        // A failed attempt releases only its own claim on fenced backends.
         let replay_protected = matches!(purpose, CiphertextPurpose::ReplayProtected);
-        if replay_protected {
+        let replay_claim = if replay_protected {
             let cache = self.replay_cache.lock().unwrap();
-            match cache.claim(&cache_key, Duration::from_secs(86400)) {
-                Ok(true) => {
-                    // Slot claimed — proceed with decrypt. release() will be called
-                    // if decryption fails (see below).
-                }
-                Ok(false) => {
+            match cache.claim_owned(&cache_key, Duration::from_secs(86400)) {
+                Ok(Some(claim)) => Some(claim),
+                Ok(None) => {
                     // Slot already exists — this is a replay.
                     tracing::warn!(
                         key_id = %key_id,
@@ -2920,12 +2916,14 @@ impl Keystore {
                     return Err(DecryptError("operation failed".into()));
                 }
             }
-        }
+        } else {
+            None
+        };
 
         let release_claim = || {
-            if replay_protected {
+            if let Some(claim) = &replay_claim {
                 if let Ok(cache) = self.replay_cache.lock() {
-                    if let Err(e) = cache.release(&cache_key) {
+                    if let Err(e) = cache.release_owned(&cache_key, claim) {
                         tracing::warn!(err = %e, key_id = %key_id, "failed to release replay claim");
                     }
                 }

@@ -15,10 +15,15 @@ default = []
 # Requires CITADEL_REDIS_URL env var at runtime.
 # Activate with: cargo build --features redis-backend
 redis-backend = ["dep:redis"]
+postgres-backend = ["dep:postgres"]
 
 [lib]
 name = "citadel_keystore"
 path = "src/lib.rs"
+
+[[example]]
+name = "postgres_replay_probe"
+required-features = ["postgres-backend"]
 
 [dependencies]
 tempfile = "3"
@@ -44,6 +49,7 @@ tracing = "0.1"
 libc = "0.2"
 # Optional: Redis-backed distributed replay store (P078)
 redis = { version = "0.25", optional = true }
+postgres = { version = "=0.19.15", optional = true }
 # ML-DSA (NIST FIPS 204) — post-quantum digital signatures (P361/P364)
 # Pin exact — same philosophy as ml-kem pin. Any upgrade is an explicit reviewed decision.
 # Not yet independently audited; same experimental status as ml-kem at integration time.

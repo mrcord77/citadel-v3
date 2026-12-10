@@ -51,6 +51,8 @@ pub mod rekey_fence;
 )]
 pub mod replay;
 pub mod replay_store;
+#[cfg(feature = "postgres-backend")]
+pub mod postgres_replay;
 pub mod revocations;
 pub mod root_key_provider;
 pub mod sharded_replay_cache; // P006

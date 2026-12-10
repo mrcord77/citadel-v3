@@ -26,6 +26,7 @@ default = []
 # Must match the feature enabled in citadel-keystore.
 # Build: cargo build --features redis-backend
 redis-backend = ["citadel-keystore/redis-backend"]
+postgres-backend = ["citadel-keystore/postgres-backend"]
 # FIPS backend (packet 047): forwarding only — the API performs no crypto itself.
 # Selects the AWS-LC FIPS module inside citadel-envelope and makes /health report
 # the crypto backend, module identity and operating mode.

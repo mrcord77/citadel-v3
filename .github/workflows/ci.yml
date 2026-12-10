@@ -8,6 +8,20 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  postgres-replay:
+    name: PostgreSQL replay recovery
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the optional adapter and ownership probe
+        run: cargo build --locked -p citadel-api -p citadel-keystore --features postgres-backend --bins --example postgres_replay_probe
+      - name: Prepare disposable database image
+        run: docker pull postgres:16-alpine
+      - name: Verify shared claims and retained replay history
+        run: python3 scripts/security/postgres_replay_recovery.py target/debug/citadel-api target/debug/examples/postgres_replay_probe --output "$RUNNER_TEMP/postgres-replay.json"
+
   # ── Fast gate: format, lint, compile, unit tests ──────────────────────
   test:
     name: Test Suite

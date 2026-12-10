@@ -91,9 +91,15 @@ impl ReplayError {
 // ReplayStore trait
 // ---------------------------------------------------------------------------
 
+/// Receipt used to fence release of one claim from later claims of the same key.
+#[derive(Debug)]
+pub struct ReplayClaim {
+    #[cfg_attr(not(feature = "postgres-backend"), allow(dead_code))]
+    pub(crate) owner: Option<[u8; 16]>,
+}
+
 /// Backend for nonce replay protection.
-///
-/// All implementations must be `Send + Sync` to be held in a `Mutex<Box<dyn ReplayStore>>`.
+/// All implementations must be Send + Sync for use by the keystore.
 pub trait ReplayStore: Send + Sync {
     /// P319: Atomic claim — check-and-insert in one locked operation.
     ///
@@ -111,6 +117,17 @@ pub trait ReplayStore: Send + Sync {
     /// decryption does not permanently block the legitimate ciphertext.
     /// Successful decryption must NOT call release — the claim stays until TTL.
     fn release(&self, key: &[u8]) -> Result<(), ReplayError>;
+
+    /// Claim with an ownership receipt, for backends that fence late releases.
+    fn claim_owned(&self, key: &[u8], ttl: Duration) -> Result<Option<ReplayClaim>, ReplayError> {
+        self.claim(key, ttl)
+            .map(|claimed| claimed.then_some(ReplayClaim { owner: None }))
+    }
+
+    /// Release only the supplied claim. Existing backends retain their behavior.
+    fn release_owned(&self, key: &[u8], _claim: &ReplayClaim) -> Result<(), ReplayError> {
+        self.release(key)
+    }
 
     /// Optional: return number of entries currently tracked.
     fn entry_count(&self) -> usize {
@@ -314,9 +331,7 @@ impl FileReplayStore {
                     }
                     match std::fs::metadata(ancestor) {
                         Ok(metadata) if metadata.is_dir() => break,
-                        Ok(_) => {
-                            return Err(ReplayError::new("replay parent is not a directory"))
-                        }
+                        Ok(_) => return Err(ReplayError::new("replay parent is not a directory")),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                         Err(error) => {
                             return Err(ReplayError::new(format!(
@@ -1040,9 +1055,9 @@ mod file_replay_tests {
         assert!(FileReplayStore::new(path.join("child"), ttl, true).is_err());
         assert!(FileReplayStore::new(path.join("missing").join("child"), ttl, true).is_err());
         assert!(FileReplayStore::new(dir.path(), ttl, true).is_err());
-        assert!(FileReplayStore::new(
-            dir.path().join("missing").join("replay.json"), ttl, true
-        ).is_ok());
+        assert!(
+            FileReplayStore::new(dir.path().join("missing").join("replay.json"), ttl, true).is_ok()
+        );
     }
 
     #[cfg(unix)]

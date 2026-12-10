@@ -3452,6 +3452,19 @@ async fn whoami(req: Request) -> impl IntoResponse {
 // ---------------------------------------------------------------------------
 
 fn create_keystore(data_dir: &str, device: Option<Arc<DeviceRootProvider>>) -> Keystore {
+    let replay_binding = std::path::Path::new(data_dir).join("postgres-replay-binding.json");
+    let postgres_bound = match std::fs::symlink_metadata(replay_binding) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => {
+            eprintln!("[FATAL] Cannot inspect retained PostgreSQL replay binding");
+            std::process::exit(1);
+        }
+    };
+    if postgres_bound && std::env::var("CITADEL_REPLAY_STORE").as_deref() != Ok("postgres") {
+        eprintln!("[FATAL] Enrolled PostgreSQL replay store cannot switch replay providers");
+        std::process::exit(1);
+    }
     // P151 — This function IS the consolidated production preflight gate.
     // All startup safety checks live here in one place:
     //   1. CITADEL_MASTER_KEY: validated (hex, 32 bytes) or explicit dev override
@@ -3582,6 +3595,27 @@ fn create_keystore(data_dir: &str, device: Option<Arc<DeviceRootProvider>>) -> K
                 }
             }
         }
+        Ok("postgres") => {
+            #[cfg(not(feature = "postgres-backend"))]
+            {
+                eprintln!("[FATAL] PostgreSQL replay requires the postgres-backend feature");
+                std::process::exit(1);
+            }
+            #[cfg(feature = "postgres-backend")]
+            match citadel_keystore::postgres_replay::PostgresReplayStore::from_env() {
+                Ok(store) => {
+                    if let Err(error) = store.bind_data_directory(std::path::Path::new(data_dir)) {
+                        eprintln!("[FATAL] PostgreSQL replay startup failed: {error}");
+                        std::process::exit(1);
+                    }
+                    ks.set_replay_store(Box::new(store));
+                }
+                Err(error) => {
+                    eprintln!("[FATAL] PostgreSQL replay startup failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Ok("redis") => {
             // P090 — Fail immediately if binary was not compiled with Redis support.
             #[cfg(not(feature = "redis-backend"))]
@@ -3611,7 +3645,7 @@ fn create_keystore(data_dir: &str, device: Option<Arc<DeviceRootProvider>>) -> K
         }
         Ok(other) => {
             eprintln!(
-                "[FATAL] Unknown CITADEL_REPLAY_STORE value: '{}'. Use 'file' or 'redis'.",
+                "[FATAL] Unknown CITADEL_REPLAY_STORE value: '{}'. Use 'file', 'redis' or 'postgres'.",
                 other
             );
             std::process::exit(1);
@@ -4161,6 +4195,31 @@ async fn main() {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "citadel_api=info,tower_http=info".into());
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--init-postgres-replay") {
+        #[cfg(not(feature = "postgres-backend"))]
+        {
+            eprintln!("[FATAL] PostgreSQL replay requires the postgres-backend feature");
+            std::process::exit(1);
+        }
+        #[cfg(feature = "postgres-backend")]
+        {
+            let result = std::env::var("CITADEL_POSTGRES_URL")
+                .map_err(|_| "CITADEL_POSTGRES_URL is required".to_string())
+                .and_then(|connection| {
+                    let namespace = std::env::var("CITADEL_POSTGRES_REPLAY_NAMESPACE")
+                        .map_err(|_| "CITADEL_POSTGRES_REPLAY_NAMESPACE is required".to_string())?;
+                    citadel_keystore::postgres_replay::PostgresReplayStore::initialize(&connection, &namespace)
+                        .map_err(|error| error.to_string())
+                });
+            match result {
+                Ok(()) => return,
+                Err(error) => {
+                    eprintln!("[FATAL] PostgreSQL replay initialization failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
     let machine_output = matches!(
         args.first().map(String::as_str),
         Some("--inspect-record" | "--prepare-live-kek" | "--commit-live-kek")
