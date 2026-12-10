@@ -59,6 +59,14 @@ impl History {
             *key = tombstone.clone();
             return;
         }
+        self.apply_destroyed_versions(key);
+        if self.requests.contains(key.id.as_str()) && key.state != KeyState::Destroyed {
+            key.state = KeyState::Revoked;
+        }
+    }
+
+    /// Apply only permanent per-version denials, preserving whole-key exclusion rules.
+    pub(crate) fn apply_destroyed_versions(&self, key: &mut KeyMetadata) {
         if let Some(versions) = self.destroyed_versions.get(key.id.as_str()) {
             for version in &mut key.versions {
                 if versions.contains(&version.version) {
@@ -71,9 +79,6 @@ impl History {
                     }
                 }
             }
-        }
-        if self.requests.contains(key.id.as_str()) && key.state != KeyState::Destroyed {
-            key.state = KeyState::Revoked;
         }
     }
 
@@ -791,3 +796,74 @@ mod conditional_credential_tests {
 
 #[path = "revocations_retirement.rs"]
 mod retirement;
+
+#[cfg(test)]
+mod archive_version_overlay_tests {
+    use super::*;
+    use crate::{InMemoryAuditSink, InMemoryBackend, KeyType, Keystore};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn archive_overlay_preserves_sibling_and_whole_key_exclusions() {
+        let ks = Keystore::with_master_key(
+            Arc::new(InMemoryBackend::new()),
+            Arc::new(InMemoryAuditSink::new()),
+            [0x42; 32],
+        );
+        let mut parent = None;
+        for kind in [
+            KeyType::Root,
+            KeyType::Domain,
+            KeyType::KeyEncrypting,
+            KeyType::DataEncrypting,
+        ] {
+            let id = ks
+                .generate("archive overlay", kind, None, parent)
+                .await
+                .unwrap();
+            ks.activate(&id).await.unwrap();
+            parent = Some(id);
+        }
+        let id = parent.unwrap();
+        ks.rotate(&id).await.unwrap();
+        let key = ks.get(&id).await.unwrap();
+        let sibling = serde_json::to_value(&key.versions[1]).unwrap();
+        let mut history = History {
+            deployment: "test".into(),
+            terminal: BTreeMap::new(),
+            destroyed_versions: BTreeMap::from([(id.to_string(), BTreeSet::from([1]))]),
+            requests: BTreeSet::new(),
+            retirements: BTreeMap::new(),
+        };
+        let restored = crate::backup::recover_standalone_keys(vec![key.clone()], Some(&history));
+        assert_eq!(restored.len(), 1);
+        assert!(restored[0].versions[0].is_destroyed());
+        assert!(restored[0].versions[0].disabled);
+        assert_eq!(restored[0].versions[0].public_key_hex, "DESTROYED");
+        assert!(restored[0].versions[0].wrap_nonce_hex.is_none());
+        assert_eq!(
+            serde_json::to_value(&restored[0].versions[1]).unwrap(),
+            sibling
+        );
+        assert!(!history.blocks(&restored[0]));
+        for terminal in [KeyState::Revoked, KeyState::Destroyed] {
+            history.terminal.insert(id.to_string(), terminal);
+            assert!(
+                crate::backup::recover_standalone_keys(vec![key.clone()], Some(&history))
+                    .is_empty()
+            );
+        }
+        history.terminal.clear();
+        history.requests.insert(id.to_string());
+        assert!(
+            crate::backup::recover_standalone_keys(vec![key.clone()], Some(&history)).is_empty()
+        );
+        history.requests.clear();
+        let mut tombstone = key.clone();
+        tombstone.name = "retired".into();
+        tombstone.state = KeyState::Destroyed;
+        tombstone.versions.clear();
+        history.retirements.insert(id.to_string(), tombstone);
+        assert!(crate::backup::recover_standalone_keys(vec![key], Some(&history)).is_empty());
+    }
+}

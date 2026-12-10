@@ -43,6 +43,10 @@ fi
 if [[ ${CITADEL_VM_ECDSA_RETIREMENT:-0} == 1 ]]; then
     touch "$g/ecdsa-retirement-enabled"
 fi
+if [[ ${CITADEL_VM_DESTRUCTION_CLOCK:-0} == 1 ]]; then
+    cp "$here/destruction_wall_clock.py" "$g/"
+    touch "$g/destruction-clock-guest-enabled"
+fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     cp "$here/ecdsa_signing.py" "$g/"
 fi
@@ -246,6 +250,8 @@ if phase == 'prepare':
         print('RAW_GCM_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/rsa_oaep_recovery.py').exists():
         run('python3', '/rsa_oaep_recovery.py', 'prepare')
+    if Path('/destruction_wall_clock.py').exists():
+        run('python3','/destruction_wall_clock.py','/bin/citadel-api','/bin/citadel','guest-prepare','/source/destruction-clock')
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
         os.environ.update(CITADEL_REVOCATION_DIR='/source/state/journal',
@@ -324,6 +330,8 @@ else:
         assert record['result'] == 'PASS' and record['source_disk_absent']
         print('RAW_GCM_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'restore')
+    if Path('/destruction_wall_clock.py').exists():
+        run('python3','/destruction_wall_clock.py','/bin/citadel-api','/bin/citadel','guest-recover','/tmp/destruction-recovered')
     if Path('/rsa_oaep_recovery.py').exists():
         run('python3', '/rsa_oaep_recovery.py', 'restore')
     if Path('/release-enabled').exists():
@@ -436,6 +444,11 @@ if [[ ${CITADEL_VM_RAW_GCM:-0} == 1 ]]; then
     grep '^RAW_GCM_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^RAW_GCM_RESTORE_RESULT //' > "$results/raw-gcm-restore.json"
 fi
 
+if [[ ${CITADEL_VM_DESTRUCTION_CLOCK:-0} == 1 ]]; then
+    grep '^DESTRUCTION_CLOCK_RESULT ' "$results/restore.serial.log" | sed 's/^DESTRUCTION_CLOCK_RESULT //' > "$results/destruction-clock.json"
+    grep -q 'PASS_SECONDARY_CLOCK_ONLY' "$results/destruction-clock.json"
+fi
+
 grep -q '^CLEAN_RESTORE_PASS archive=0 ' "$results/restore.serial.log"
 grep -q '^CLEAN_RESTORE_PASS archive=1 ' "$results/restore.serial.log"
 if [[ ${CITADEL_VM_NATIVE_PACKAGE:-0} == 1 ]]; then
@@ -456,7 +469,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in file-lifecycle.json native-retirement.json ecdsa.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json; do
+    for receipt in destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"
