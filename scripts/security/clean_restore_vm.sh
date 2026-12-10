@@ -29,6 +29,9 @@ g="$results/overlay"
 cp "$api" "$g/bin/citadel-api"
 cp "$cli" "$g/bin/citadel"
 cp "$here/clean_restore_guest.py" "$here/replica_revocation.py" "$g/"
+if [[ ${CITADEL_VM_LOCATION:-0} == 1 ]]; then
+    cp "$here/location_admission.py" "$g/"
+fi
 if [[ ${CITADEL_VM_RING_MONITOR:-0} == 1 ]]; then
     mkdir -p "$g/monitor/scripts/security" "$g/monitor/examples"
     cp "$here/ring_key_metadata.py" "$here/resource_collections.py" "$here/replica_revocation.py" "$g/monitor/scripts/security/"
@@ -279,6 +282,11 @@ if phase == 'prepare':
         print('CONDITIONAL_REKEY_RESULT ' + Path('/tmp/conditional-rekey.json').read_text().replace('\n', ''), flush=True)
     if Path('/destruction_wall_clock.py').exists():
         run('python3','/destruction_wall_clock.py','/bin/citadel-api','/bin/citadel','guest-prepare','/source/destruction-clock')
+    if Path('/location_admission.py').exists():
+        run('python3', '/location_admission.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-primary.json', '--prepare-package', '/package/location')
+        record = json.loads(Path('/tmp/location-primary.json').read_text())
+        assert record['result'] == 'PASS'
+        print('LOCATION_PRIMARY_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
         os.environ.update(CITADEL_REVOCATION_DIR='/source/state/journal',
@@ -351,6 +359,11 @@ elif phase == 'resume':
     run('python3', '/clean_restore_guest.py', 'export')
     print('REKEY_RESUMED verified=true', flush=True)
 else:
+    if Path('/location_admission.py').exists():
+        run('python3', '/location_admission.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-fallback.json', '--restore-package', '/package/location', '--require-distinct-boot')
+        record = json.loads(Path('/tmp/location-fallback.json').read_text())
+        assert record['result'] == 'PASS' and record['distinct_boots'] and record['source_disk_absent']
+        print('LOCATION_FALLBACK_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/ecdsa_signing.py').exists():
         run('python3', '/ecdsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ecdsa-restore.json', '--restore-package', '/package/ecdsa')
         record = json.loads(Path('/tmp/ecdsa-restore.json').read_text())
@@ -442,6 +455,10 @@ for phase in "${phases[@]}"; do
         grep -q "^RELEASE_GUEST_VERIFIED phase=$phase source=$RELEASE_COMMIT signature=true executed_bytes_match=true" "$results/$phase.serial.log"
     fi
 done
+if [[ ${CITADEL_VM_LOCATION:-0} == 1 ]]; then
+    grep '^LOCATION_PRIMARY_RESULT ' "$results/prepare.serial.log" | sed 's/^LOCATION_PRIMARY_RESULT //' > "$results/location-primary.json"
+    grep '^LOCATION_FALLBACK_RESULT ' "$results/restore.serial.log" | sed 's/^LOCATION_FALLBACK_RESULT //' > "$results/location-fallback.json"
+fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     grep '^ECDSA_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ECDSA_GUEST_RESULT //' > "$results/ecdsa.json"
     grep '^ECDSA_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^ECDSA_RESTORE_RESULT //' > "$results/ecdsa-restore.json"

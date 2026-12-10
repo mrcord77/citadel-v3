@@ -67,6 +67,7 @@ hyper = { version = "1", features = ["client", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 
 [dev-dependencies]
+tempfile = "=3.27.0"
 http-body = "1"
 # In-process HTTP testing via tower::ServiceExt
 tower = { version = "0.4", features = ["util"] }
