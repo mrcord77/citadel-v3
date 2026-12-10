@@ -6,6 +6,8 @@ The recovery guest receives the package disk read-only and never receives the
 source disk. Networking is disabled. Synthetic key material and credentials stay
 inside the private disk images.
 
+With `CITADEL_VM_G40=1`, the guest writes its permissions result to the source disk and emits a short SHA-256 digest on the console. After the guests stop, the harness reads the result with `debugfs`, compares its digest, and includes the file in the manifest. A long serial message was once interrupted by a kernel diagnostic. The harness now parses extracted JSON and JSONL before reporting success. Keep the raw serial logs when an evidence check fails.
+
 Set `CITADEL_VM_NATIVE_PACKAGE=1` to exercise the supported native keys-and-catalog
 workflow. The source guest uses `backup create-native` for both retained
 archives and records a workload handle's encrypted binary invoice. The fresh
