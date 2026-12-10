@@ -33,7 +33,7 @@ def exercise(api, cli, root, export=None):
     (data / "api-keys.json").rename(credentials)
     env["CITADEL_API_KEYS_PATH"] = str(credentials)
     message = b"invoice 306\0USD\xff"
-    checks, cases, samples, signature_samples, canaries = [], [], [], [], []
+    checks, cases, samples, signature_samples, canaries, revoked_credentials = [], [], [], [], [], []
     def call(method, path, body=None, credential=admin, expected=(200,)):
         code, result = request(port, method, path, credential, body)
         if code not in expected:
@@ -143,6 +143,11 @@ def exercise(api, cli, root, export=None):
             recovered = call("POST", base + "/sign-digest", digest, signer)
             assert recovered["key_version"] == 2
             validate(signatures[-1][0], recovered, name)
+            temporary = call("POST", "/api/auth/keys", {"name":"credential-revocation", "scopes":["sign"], "allowed_domains":[domain]}, expected=(201,))
+            validate(signatures[-1][0], call("POST", base+"/sign-digest", digest, temporary["api_key"]), name)
+            call("DELETE", "/api/auth/keys/"+temporary["key_id"])
+            call("POST", base+"/sign-digest", digest, temporary["api_key"], (401,))
+            revoked_credentials.append(temporary["api_key"])
             call("POST", f"/api/keys/{kid}/revoke", {"reason": "test complete"})
             call("POST", base + "/sign-digest", digest, signer, (400,403))
     if export is not None:
@@ -154,8 +159,8 @@ def exercise(api, cli, root, export=None):
         (export / "custody.json").write_text(json.dumps(dict(master=master.hex(), admin=admin)))
         (export / "cases.json").write_text(json.dumps(dict(canaries=canaries,
              revoked=[dict(key_id=kid, digest=digest) for kid, _, digest, _ in cases],
-             message_hex=message.hex())))
-    return dict(result="PASS", http=checks, public_samples=samples, signature_samples=signature_samples, cli_generated_profiles=["EcdsaSecp256k1","ec-sign-secp256k1-sha256"], archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(), openssl=subprocess.check_output(["openssl","version"],text=True).strip(),
+             message_hex=message.hex(), revoked_credentials=revoked_credentials)))
+    return dict(result="PASS", http=checks, public_samples=samples, signature_samples=signature_samples, credential_revocation_checks=len(revoked_credentials), cli_generated_profiles=["EcdsaSecp256k1","ec-sign-secp256k1-sha256"], archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(), openssl=subprocess.check_output(["openssl","version"],text=True).strip(),
                 api_sha256=hashlib.sha256(Path(api).read_bytes()).hexdigest())
 
 
@@ -184,6 +189,11 @@ def restore_package(api, cli, root, package):
             code,result = request(port,"POST",f'/api/v2/kms/keys/{case["key_id"]}/sign-digest',custody["admin"],case["digest"])
             assert code in (400,403) and "signature_hex" not in result
             checked.append(dict(key_id=case["key_id"], result="revocation-denied"))
+        active = cases["canaries"][-1]
+        for token in cases["revoked_credentials"]:
+            code,result = request(port,"POST",f'/api/v2/kms/keys/{active["key_id"]}/sign-digest',token,{"digest_hex":active["digest_hex"]})
+            assert code == 401 and "signature_hex" not in result
+            checked.append(dict(result="revoked-credential-denied"))
     return dict(result="PASS", source_disk_absent=True, checks=checked,
                 api_sha256=hashlib.sha256(Path(api).read_bytes()).hexdigest())
 
