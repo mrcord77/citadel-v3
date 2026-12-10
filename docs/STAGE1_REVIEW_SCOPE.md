@@ -1,6 +1,8 @@
 # Stage 1 default review scope
 
-Reviewers can start with the native file-backed service. Code revision `1786805` includes the HTTP admission changes, managed AES, retained metadata retirement and ECDSA signing described below. The PostgreSQL, external provider and alternate cryptographic builds have separate scope and evidence. The project tracks independently assessed assurance separately from local test results.
+Reviewers can start with the native file-backed service. The early baseline at `1786805` includes the HTTP admission changes, managed AES, retained metadata retirement and ECDSA signing described below. The PostgreSQL, external provider and alternate cryptographic builds have separate scope and evidence. The project tracks independently assessed assurance separately from local test results.
+
+The local branch now also includes raw AES-GCM, RSA-OAEP-3072/SHA-256 and native recovery of the key catalog. The release notes identify the exact candidate and restore behavior tested for each. [Local results](releases/stage1-local.md)
 
 ## Where to review the current native operations
 
