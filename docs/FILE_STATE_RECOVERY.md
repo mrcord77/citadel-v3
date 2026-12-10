@@ -34,5 +34,4 @@ before admitting the recovered service. It verifies the complete log, including
 entries written after the observation. An empty or shorter log, a different
 digest at the recorded count, or malformed later records cause a nonzero exit.
 An operator can detect deletion through the retained observation. The interval
-after that observation remains exposed to removal of a valid suffix. Collection,
-retention and the decision to admit the service are operator-managed.
+after that observation remains exposed to removal of a valid suffix. Set `CITADEL_AUDIT_CHECKPOINT_PATH` to the independently retained JSON file to require this check on every API startup. The process reads it once before opening the listener. A missing observation or a missing or inconsistent log prevents startup. Publish updated observations atomically on the trusted store. The operator controls checkpoint frequency and storage permissions.

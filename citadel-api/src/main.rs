@@ -36,6 +36,7 @@ mod credential_management;
 #[cfg(test)]
 use credential_management::{authorize_api_key_admin_action, ApiKeyAction};
 use credential_management::{create_api_key, list_api_keys, revoke_api_key, whoami};
+mod audit_recovery;
 mod credential_conditions;
 mod ecdsa_operations;
 mod ed25519_operations;
@@ -3070,7 +3071,11 @@ fn create_keystore(data_dir: &str, device: Option<Arc<DeviceRootProvider>>) -> K
     std::fs::create_dir_all(&keys_dir).expect("failed to create data directory");
     let storage = Arc::new(FileBackend::new(&keys_dir).expect("failed to init file storage"));
     let audit: Arc<dyn AuditSinkSync> = Arc::new(
-        IntegrityChainSink::open_file(&audit_path).unwrap_or_else(|error| {
+        audit_recovery::open(
+            &audit_path,
+            std::env::var_os("CITADEL_AUDIT_CHECKPOINT_PATH"),
+        )
+        .unwrap_or_else(|error| {
             eprintln!("[FATAL] Audit chain recovery failed: {error}");
             std::process::exit(1);
         }),

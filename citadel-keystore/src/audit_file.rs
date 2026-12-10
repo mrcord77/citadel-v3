@@ -22,12 +22,7 @@ impl IntegrityChainSink {
         count: u64,
         digest: &str,
     ) -> io::Result<(u64, String)> {
-        if count == 0 || digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected a positive record count and a SHA-256 hex digest",
-            ));
-        }
+        validate_checkpoint(count, digest)?;
         read_chain(&std::fs::File::open(path)?, Some((count, digest)))
     }
 
@@ -40,9 +35,22 @@ impl IntegrityChainSink {
     /// A local hash chain cannot detect replacement of the entire log or tail deletion
     /// without an independently trusted checkpoint.
     pub fn open_file(path: impl AsRef<Path>) -> io::Result<Self> {
-        let path = path.as_ref();
+        Self::open_from_checkpoint(path.as_ref(), None)
+    }
+
+    /// Resume only if the log contains the trusted prefix. Missing logs fail closed.
+    pub fn open_file_with_checkpoint(
+        path: impl AsRef<Path>,
+        count: u64,
+        digest: &str,
+    ) -> io::Result<Self> {
+        validate_checkpoint(count, digest)?;
+        Self::open_from_checkpoint(path.as_ref(), Some((count, digest)))
+    }
+
+    fn open_from_checkpoint(path: &Path, checkpoint: Option<(u64, &str)>) -> io::Result<Self> {
         let mut opts = std::fs::OpenOptions::new();
-        opts.read(true).append(true).create(true);
+        opts.read(true).append(true).create(checkpoint.is_none());
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -50,7 +58,7 @@ impl IntegrityChainSink {
                 .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
         }
         let file = opts.open(path)?;
-        let (sequence, prev_hash) = read_chain(&file, None)?;
+        let (sequence, prev_hash) = read_chain(&file, checkpoint)?;
         file.sync_all()?;
         #[cfg(unix)]
         {
@@ -71,6 +79,16 @@ impl IntegrityChainSink {
             anchor_interval: 1000,
         })
     }
+}
+
+fn validate_checkpoint(count: u64, digest: &str) -> io::Result<()> {
+    if count == 0 || digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a positive record count and a SHA-256 hex digest",
+        ));
+    }
+    Ok(())
 }
 
 fn read_chain(file: &std::fs::File, checkpoint: Option<(u64, &str)>) -> io::Result<(u64, String)> {
