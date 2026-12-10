@@ -35,3 +35,9 @@ entries written after the observation. An empty or shorter log, a different
 digest at the recorded count, or malformed later records cause a nonzero exit.
 An operator can detect deletion through the retained observation. The interval
 after that observation remains exposed to removal of a valid suffix. Set `CITADEL_AUDIT_CHECKPOINT_PATH` to the independently retained JSON file to require this check on every API startup. The process reads it once before opening the listener. A missing observation or a missing or inconsistent log prevents startup. Publish updated observations atomically on the trusted store. The operator controls checkpoint frequency and storage permissions.
+
+### Publishing observations from a trusted Linux operator host
+
+Mount a consistent snapshot of the service data read-only. Give the operator a separate writable checkpoint directory on a filesystem supporting file locks, atomic replacement and fsync. Give the API read-only access to the published file. Restrict both the selected CLI executable and the checkpoint configuration to trusted operators.
+
+Use `python3 scripts/security/publish_audit_checkpoint.py init --cli /opt/citadel/bin/citadel --snapshot /mnt/service-snapshot --checkpoint /mnt/witness/service-a.json` once, after establishing the snapshot's origin. For later snapshots run the same command with `advance`. A successful advance verifies the previously observed prefix and the rest of the snapshot before publishing. Concurrent publishers serialize, retries accept the same history, and a missing prior observation stops an advance. Schedule advances at the interval your recovery policy allows and alert on a nonzero exit. Keep an independently retained copy of the checkpoint storage. Production durability depends on that storage and its operator permissions.
