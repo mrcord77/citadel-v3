@@ -118,10 +118,16 @@ jobs:
       - name: Verify historical key version metadata and tenant isolation
         run: python3 scripts/security/version_metadata.py target/debug/citadel-api
 
-      - name: Verify historical public keys with a separate signature verifier
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: citadel-kem/go.mod
+          cache-dependency-path: citadel-kem/go.sum
+
+      - name: Verify historical public keys with Rust and independent Go signatures checks
         run: |
           cargo build --locked -p citadel-signer --example verify_public
-          python3 scripts/security/version_public_keys.py target/debug/citadel-api target/debug/examples/verify_public
+          (cd citadel-kem && go build -mod=readonly -o "$RUNNER_TEMP/verify-mldsa65" ./interop/verify-mldsa65)
+          python3 scripts/security/version_public_keys.py target/debug/citadel-api target/debug/examples/verify_public "$RUNNER_TEMP/public-keys.json" "$RUNNER_TEMP/verify-mldsa65"
 
       - name: Verify version authority across service processes
         run: python3 scripts/security/version_authority.py target/debug/citadel-api

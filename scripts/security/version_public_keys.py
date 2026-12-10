@@ -12,7 +12,7 @@ import tempfile
 from replica_revocation import request, server
 
 
-def exercise(api, verifier, root):
+def exercise(api, verifier, root, circl=None):
     master, admin = secrets.token_bytes(32), secrets.token_hex(24)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
     env.update(CITADEL_ENV="production", CITADEL_REPLAY_STORE="file", CITADEL_MASTER_KEY=master.hex(),
@@ -47,7 +47,10 @@ def exercise(api, verifier, root):
         target = root / "verify.json"
         target.write_text(json.dumps(fixture))
         subprocess.run([verifier, str(target)], check=True)
-        checks.append(f"Separate verifier expected valid={valid}")
+        checks.append(f"Rust verifier expected valid={valid}")
+        if circl:
+            subprocess.run([circl, str(target)], check=True)
+            checks.append(f"Independent Go CIRCL verifier expected valid={valid}")
 
     def public(version):
         result = call("GET", f"{base}/{version}/public-key", reader)
@@ -108,14 +111,17 @@ def exercise(api, verifier, root):
         call("GET", base + "/1/public-key", reader, status=404)
         call("GET", base + "/2/public-key", reader, status=404)
     return {"result": "PASS", "checks": checks, "public_samples": evidence, "algorithm_catalog": catalog,
-            "verification_scope": "Separate executable uses the same pinned ML-DSA library; no independent implementation claim",
+            "verification_scope": ("Rust and independent Go CIRCL pure ML-DSA-65 verification" if circl else
+                                   "Separate executable using the same pinned Rust primitive"),
+            "circl_verifier_sha256": hashlib.sha256(Path(circl).read_bytes()).hexdigest() if circl else None,
             "api_sha256": hashlib.sha256(Path(api).read_bytes()).hexdigest(),
             "verifier_sha256": hashlib.sha256(Path(verifier).read_bytes()).hexdigest()}
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="citadel-public-key-") as directory:
-        receipt = exercise(str(Path(sys.argv[1]).resolve()), str(Path(sys.argv[2]).resolve()), Path(directory))
+        receipt = exercise(str(Path(sys.argv[1]).resolve()), str(Path(sys.argv[2]).resolve()), Path(directory),
+                           str(Path(sys.argv[4]).resolve()) if len(sys.argv) > 4 else None)
     text = json.dumps(receipt, indent=2)
     print(text)
     if len(sys.argv) > 3:
