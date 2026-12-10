@@ -10,7 +10,7 @@ test -x "$CITADEL_VM_JAVA_RUNTIME/bin/keytool"
 test -f "$CITADEL_VM_JAVA_CLASSES/org/citadel/examples/RecordDemo.class"
 (cd "$CITADEL_VM_JAVA_DEPS" && sha256sum -c "$repo/examples/java/DEPENDENCIES.sha256")
 dest="$guest/java-test"
-mkdir -p "$dest/scripts/security" "$dest/examples" "$guest/usr/lib/ssl"
+mkdir -p "$dest/scripts/security" "$dest/examples" "$guest/usr/lib/ssl" "$guest/etc"
 cp -a "$CITADEL_VM_JAVA_RUNTIME" "$dest/runtime"
 cp -a "$CITADEL_VM_JAVA_CLASSES" "$dest/classes"
 cp "$CITADEL_VM_JAVA_DEPS/gson-2.15.0.jar" "$dest/gson.jar"
