@@ -327,6 +327,13 @@ m.activate(Path(root), 'accepted', Path(envelope))
                              "--application-uid", str(check.APPLICATION), "--expected", version], capture_output=True)
     assert result.returncode != 0
     (root / "expected.json").write_text(json.dumps([old, version, digest]))
+    first = json.loads(invoke([sys.executable, MANAGER, "list", root, "--page-size", "1"]).stdout)
+    assert len(first["operation_ids"]) == 1 and first["next_page_token"]
+    invoke([sys.executable, MANAGER, "list", wrong_root, "--page-token", first["next_page_token"]], False)
+    invoke([sys.executable, MANAGER, "list", root, "--page-size", "101"], False)
+    invoke([sys.executable, MANAGER, "list", root, "--page-token", "!"], False)
+    (root / "import-page.json").write_text(json.dumps(first))
+    print("IMPORT_LIST_PREPARED", algorithm, "foreign_recipient_denied=true", flush=True)
     print("IMPORT_PREPARED", algorithm, "preimport_exact=true tamper_denied=true wrong_job_denied=true retry_same=true", flush=True)
 
 
@@ -335,6 +342,18 @@ def restore(root):
     invoke([sys.executable, PROVISION, "--recover", root])
     assert open_message(root, "accepted", root / "customer") == version
     assert hashlib.sha256((root / "operations/accepted/credential").read_bytes()).hexdigest() == digest
+    page = json.loads((root / "import-page.json").read_bytes())
+    names = list(page["operation_ids"])
+    while page["next_page_token"] is not None:
+        page = json.loads(invoke([sys.executable, MANAGER, "list", root, "--page-size", "2",
+                                  "--page-token", page["next_page_token"]]).stdout)
+        ids = page["operation_ids"]
+        assert 1 <= len(ids) <= 2 and ids == sorted(ids) and names[-1] < ids[0]
+        names.extend(ids)
+    expected = sorted(p.name for p in (root / "imports").iterdir() if p.is_dir() and not p.name.startswith("."))
+    assert names == expected
+    assert {"accepted", "cancelled", "expired"} <= set(names)
+    print("IMPORT_LIST_RESTORED", root.name, "all_jobs_once=true", flush=True)
     inspect_job(root, "accepted", "consumed", True)
     activate(root, "accepted", root / "customer/wrapped")
     assert open_message(root, "accepted", root / "customer") == version

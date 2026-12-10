@@ -42,6 +42,8 @@ sudo python3 managed_provision.py --recover /var/lib/citadel-recipient
 
 Run `sudo python3 managed_import.py status /var/lib/citadel-recipient customer-key-001` to inspect the retained job. The response reports the committed receipt state, whether the customer version is currently published, and whether its deadline has elapsed. Publication may already have committed when an interrupted activation still reports `packet-received`. Checking status leaves the job in place for an explicit retry. The response contains public identifiers and dates.
 
+List retained job IDs with `sudo python3 managed_import.py list /var/lib/citadel-recipient --page-size 50`. Use the returned `next_page_token` with `--page-token` for the next page. The local operator must already have access to the selected recipient. Tokens resume in lexical ID order across a restart. Each page observes the current inventory, so a new job inserted before the last ID appears on a fresh listing. Use `status` for the validated detail on any job.
+
 The operator checks the deadline when activation begins. A check started before expiry can finish after the deadline. An expired job cannot start a new activation for an unpublished key. If publication committed before an interrupted response, retry can finish acknowledgement after expiry. The current published operation remains subject to normal provider lifecycle and recovery. Cancel an unused job explicitly.
 
 ```sh

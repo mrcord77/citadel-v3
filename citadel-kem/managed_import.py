@@ -1,8 +1,10 @@
 """Create a recipient-bound quantum-safe import job and activate its wrapped key."""
 import argparse
+import base64
 from contextlib import contextmanager
 import fcntl
 import hashlib
+import heapq
 import json
 import os
 from pathlib import Path
@@ -371,6 +373,49 @@ def activate(root, operation_id, envelope):
         return result
 
 
+def list_jobs(root, page_size=50, page_token=None):
+    """List committed import job IDs for the selected local recipient in lexical order."""
+    if os.geteuid() != 0:
+        raise ValueError("import administration requires the trusted root operator")
+    if not 1 <= page_size <= 100:
+        raise ValueError("page size must be between 1 and 100")
+    root = Path(os.path.abspath(root))
+    managed.managed_directory(root, create=False)
+    with managed.namespace_lock(root):
+        imports = root / "imports"
+        if not os.path.lexists(imports) and page_token is None:
+            return dict(operation_ids=[], next_page_token=None)
+        managed.managed_directory(imports, create=False)
+        with managed.private_file(imports / "recipient.json") as source:
+            recipient = json.load(source)["recipient"]
+        after = ""
+        if page_token is not None:
+            if len(page_token) > 256 or not re.fullmatch(r"[A-Za-z0-9_-]+", page_token):
+                raise ValueError("invalid import page token")
+            raw = base64.b64decode(page_token + "=" * (-len(page_token) % 4), altchars=b"-_", validate=True)
+            owner, after = raw.decode("ascii").split(":", 1)
+            valid_id(after)
+            if owner != recipient:
+                raise ValueError("import page token belongs to another recipient")
+        def names(entries):
+            for entry in entries:
+                if entry.name in ("recipient.json", "imports.lock") or entry.name.startswith(".preparing-"):
+                    continue
+                valid_id(entry.name)
+                if not entry.is_dir(follow_symlinks=False):
+                    raise ValueError("invalid import job directory")
+                if entry.name > after:
+                    yield entry.name
+        with os.scandir(imports) as entries:
+            selected = heapq.nsmallest(page_size + 1, names(entries))
+        token = None
+        if len(selected) > page_size:
+            selected.pop()
+            raw = (recipient + ":" + selected[-1]).encode("ascii")
+            token = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+        return dict(operation_ids=selected, next_page_token=token)
+
+
 def status(root, operation_id):
     """Inspect committed import state without resuming, publishing or cleaning the job."""
     valid_id(operation_id)
@@ -497,8 +542,12 @@ def main():
     inspect = sub.add_parser("status", help="inspect the retained job receipt and current publication")
     inspect.add_argument("root", type=Path)
     inspect.add_argument("operation_id")
+    listing = sub.add_parser("list", help="list import job IDs for one recipient")
+    listing.add_argument("root", type=Path)
+    listing.add_argument("--page-size", type=int, default=50)
+    listing.add_argument("--page-token")
     values = vars(parser.parse_args())
-    function = {"create": create, "activate": activate, "cancel": cancel, "status": status}[values.pop("command")]
+    function = {"create": create, "activate": activate, "cancel": cancel, "status": status, "list": list_jobs}[values.pop("command")]
     print(json.dumps(function(**values), sort_keys=True))
 
 
