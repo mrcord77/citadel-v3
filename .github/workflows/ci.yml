@@ -146,6 +146,9 @@ jobs:
       - name: Exercise stored-record reads, rotation and recovery
         run: python3 scripts/security/stored_records.py target/debug/citadel-api target/debug/citadel
 
+      - name: Verify credential denials survive internal and shared table restores
+        run: python3 scripts/security/retained_internal_credentials.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/retained-credential-restore.json"
+
   # ── Volume and stress tests ──────────────────────────────────────────
   stress-tests:
     name: Stress Tests

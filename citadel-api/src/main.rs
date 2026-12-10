@@ -194,14 +194,9 @@ type CredentialRevocations = Option<(citadel_keystore::revocations::Revocations,
 
 fn credential_revocations(state: &AppState) -> CredentialRevocations {
     state
-        .external_credentials
-        .then(|| {
-            state
-                .revocations
-                .clone()
-                .zip(state.authority_deployment.clone())
-        })
-        .flatten()
+        .revocations
+        .clone()
+        .zip(state.authority_deployment.clone())
 }
 
 #[derive(Serialize)]
@@ -648,7 +643,6 @@ struct AppState {
     #[cfg(all(target_os = "linux", feature = "kem-records"))]
     kem_bindings: kem_records::Bindings,
     authority_deployment: Option<String>,
-    external_credentials: bool,
     revocations: Option<citadel_keystore::revocations::Revocations>,
     keystore: Keystore,
     api_keys_path: String,
@@ -1570,8 +1564,9 @@ async fn auth_middleware(
     // Revocation handlers enforce authority-specific requirements during an outage.
     let key_revoke =
         method == "POST" && path.starts_with("/api/keys/") && path.ends_with("/revoke");
-    let credential_revoke =
-        method == "DELETE" && path.starts_with("/api/auth/keys/") && state.external_credentials;
+    let credential_revoke = method == "DELETE"
+        && path.starts_with("/api/auth/keys/")
+        && credential_revocations(&state).is_some();
     if !path.starts_with("/api/v1/revocations/")
         && !key_revoke
         && !credential_revoke
@@ -2507,7 +2502,7 @@ async fn retained_credential_request(
     if let Err(r) = require_global_admin(&auth) {
         return r;
     }
-    if !state.external_credentials {
+    if credential_revocations(&state).is_none() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     if method == axum::http::Method::PUT {
@@ -4347,8 +4342,10 @@ pub async fn build_app() -> Router {
     let authority_deployment = revocations
         .as_ref()
         .map(|r| r.deployment().expect("invalid revocation authority"));
-    let credential_authority = std::env::var_os("CITADEL_API_KEYS_PATH")
-        .and_then(|_| revocations.clone().zip(authority_deployment.clone()));
+    // The checkpoint is authoritative for both the internal and shared credential
+    // tables. Its configured enrollment, rather than the table path, enables
+    // retained denials across restoration of either mutable table.
+    let credential_authority = revocations.clone().zip(authority_deployment.clone());
     if let Some((history, deployment)) = &credential_authority {
         let _guard = ApiKeyStore::writer_lock(&api_keys_path)
             .expect("cannot lock credential store for retained-denial enrollment");
@@ -4378,7 +4375,6 @@ pub async fn build_app() -> Router {
         kem_bindings: proposal.bindings(0).expect("invalid CITADEL_KEM_BINDINGS"),
         authority_deployment,
         device_root,
-        external_credentials: std::env::var_os("CITADEL_API_KEYS_PATH").is_some(),
         revocations,
         keystore: ks,
         usage_writer: ApiKeyStore::usage_writer(api_keys_path.clone(), credential_authority),
