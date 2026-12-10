@@ -536,7 +536,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
+    for receipt in g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"
