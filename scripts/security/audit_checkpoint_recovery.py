@@ -82,6 +82,13 @@ def exercise(api, cli, root):
         refused(label)
     anchor.unlink()
     refused("missing checkpoint")
+    anchor.mkdir()
+    refused("directory used as checkpoint")
+    anchor.rmdir()
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(anchor)
+        refused("FIFO with no writer used as checkpoint")
+        anchor.unlink()
     anchor.write_text(json.dumps(receipt))
     exact()
     checks.append("exact invoice after valid files restored")
