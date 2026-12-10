@@ -82,9 +82,11 @@ def prepare(api,cli,root,package):
         blob=t.call('POST',handle+'/encrypt',body,worker['api_key'])
         read=dict(blob=blob,aad_hex='10');assert t.call('POST',handle+'/decrypt',read,worker['api_key'])['plaintext_hex']==plaintext.hex()
         original=policy.read_bytes()
-        for label,action in [('changed',lambda:policy.write_bytes(b'{}')),('missing',lambda:policy.unlink()),('directory',lambda:(policy.unlink(),policy.mkdir()))]:
+        original_file=root/'original-policy.json';original_file.write_bytes(original)
+        for label,action in [('changed',lambda:policy.write_bytes(b'{}')),('missing',lambda:policy.unlink()),('directory',lambda:(policy.unlink(),policy.mkdir())),('symlink',lambda:(policy.unlink(),policy.symlink_to(original_file))),('fifo-without-writer',lambda:(policy.unlink(),os.mkfifo(policy)))]:
             action();denials.append(t.denied('policy-'+label,handle+'/encrypt',body,worker['api_key'],(503,)))
             if policy.is_dir():policy.rmdir()
+            elif policy.is_symlink() or (policy.exists() and not policy.is_file()):policy.unlink()
             policy.write_bytes(original)
             assert t.call('POST',handle+'/decrypt',read,worker['api_key'])['plaintext_hex']==plaintext.hex()
         denials.append(t.denied('workload-cannot-bypass-named-route',f'/api/v2/kms/keys/{kid}/symmetric-decrypt',read,worker['api_key']))
