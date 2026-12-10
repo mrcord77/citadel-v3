@@ -38,6 +38,9 @@ fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     cp "$here/ecdsa_signing.py" "$g/"
 fi
+if [[ ${CITADEL_VM_ED25519:-0} == 1 ]]; then
+    cp "$here/ed25519_signing.py" "$g/"
+fi
 cp "$inputs/inputs/virtio_blk.ko" "$g/"
 cp /usr/bin/openssl "$g/bin/"
 ldd "$api" "$cli" /usr/bin/openssl | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
@@ -145,6 +148,11 @@ if phase == 'prepare':
         record = json.loads(Path('/tmp/ecdsa.json').read_text())
         assert record['result'] == 'PASS'
         print('ECDSA_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/ed25519_signing.py').exists():
+        run('python3', '/ed25519_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ed25519.json')
+        record = json.loads(Path('/tmp/ed25519.json').read_text())
+        assert record['result'] == 'PASS'
+        print('ED25519_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
         import secrets
@@ -288,6 +296,9 @@ done
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     grep '^ECDSA_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ECDSA_GUEST_RESULT //' > "$results/ecdsa.json"
 fi
+if [[ ${CITADEL_VM_ED25519:-0} == 1 ]]; then
+    grep '^ED25519_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ED25519_GUEST_RESULT //' > "$results/ed25519.json"
+fi
 if [[ ${CITADEL_VM_NATIVE_RETIREMENT:-0} == 1 ]]; then
     grep '^NATIVE_RETIREMENT_RESULT ' "$results/prepare.serial.log" | sed 's/^NATIVE_RETIREMENT_RESULT //' > "$results/native-retirement.json"
 fi
@@ -301,5 +312,5 @@ boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -
 if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
     grep -q '^RELEASE_CLEAN_VM_PASS ' "$results/restore.serial.log"
 fi
-(cd "$results"; find overlay -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum *.serial.log *.host-exit *.raw environment.txt; if [[ -f file-lifecycle.json ]]; then sha256sum file-lifecycle.json; fi; if [[ -f native-retirement.json ]]; then sha256sum native-retirement.json; fi; if [[ -f ecdsa.json ]]; then sha256sum ecdsa.json; fi) >"$results/SHA256SUMS"
+(cd "$results"; find overlay -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum *.serial.log *.host-exit *.raw environment.txt; if [[ -f file-lifecycle.json ]]; then sha256sum file-lifecycle.json; fi; if [[ -f native-retirement.json ]]; then sha256sum native-retirement.json; fi; if [[ -f ecdsa.json ]]; then sha256sum ecdsa.json; fi; if [[ -f ed25519.json ]]; then sha256sum ed25519.json; fi) >"$results/SHA256SUMS"
 echo "CLEAN_RESTORE_VM_PASS distinct_boots=$boots source_disk_detached=true"

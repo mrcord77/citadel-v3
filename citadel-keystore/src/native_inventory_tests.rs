@@ -765,6 +765,7 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
         KeyType::Signing,
         KeyType::EcdsaP256,
         KeyType::EcdsaP384,
+        KeyType::Ed25519,
         KeyType::Symmetric,
         KeyType::Mac,
     ] {
@@ -856,6 +857,8 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 NativeAlgorithm::EcdsaP256
             } else if kind == KeyType::EcdsaP384 {
                 NativeAlgorithm::EcdsaP384
+            } else if kind == KeyType::Ed25519 {
+                NativeAlgorithm::Ed25519
             } else if kind == KeyType::Symmetric {
                 NativeAlgorithm::Aes256Gcm
             } else if kind == KeyType::Mac {
@@ -866,7 +869,7 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 NativeAlgorithm::X25519MlKem768
             };
             let expected_purpose = match kind {
-                KeyType::Signing | KeyType::EcdsaP256 | KeyType::EcdsaP384 => {
+                KeyType::Signing | KeyType::EcdsaP256 | KeyType::EcdsaP384 | KeyType::Ed25519 => {
                     NativePurpose::AsymmetricSign
                 }
                 KeyType::Symmetric => NativePurpose::ManagedSymmetricEncryption,
@@ -914,6 +917,13 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                         assert!(algorithm.valid_public_der(&public));
                         assert_eq!(algorithm.public_key_der(&secret).unwrap(), public);
                     }
+                    NativeAlgorithm::Ed25519 => {
+                        assert!(citadel_signer::ed25519::raw_public_key(&public).is_ok());
+                        assert_eq!(
+                            citadel_signer::ed25519::public_key_der(&secret).unwrap(),
+                            public
+                        );
+                    }
                     NativeAlgorithm::Aes256Gcm => {
                         assert!(public.is_empty());
                         assert_eq!(secret.len(), 32);
@@ -959,5 +969,5 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             cases += 1;
         }
     }
-    assert_eq!(cases, 17);
+    assert_eq!(cases, 18);
 }

@@ -58,6 +58,8 @@ pub mod assertion;
 #[cfg(feature = "classical-signing")]
 pub mod classical;
 pub mod dsa;
+#[cfg(feature = "classical-signing")]
+pub mod ed25519;
 pub mod error;
 pub mod wire;
 

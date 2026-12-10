@@ -107,6 +107,8 @@ pub enum KeyType {
     Signing,
     EcdsaP256,
     EcdsaP384,
+    /// Pure Ed25519 message-signing key, wrapped under a KEK.
+    Ed25519,
     /// HMAC SHA-2 key with an immutable digest, wrapped under a KEK.
     Mac,
     /// Managed AES-256-GCM key, wrapped under a KEK. The service owns nonces.
@@ -124,6 +126,7 @@ impl fmt::Display for KeyType {
             KeyType::Signing => write!(f, "SIGNING"),
             KeyType::EcdsaP256 => write!(f, "ECDSA-P256"),
             KeyType::EcdsaP384 => write!(f, "ECDSA-P384"),
+            KeyType::Ed25519 => write!(f, "ED25519"),
             KeyType::Mac => write!(f, "MAC"),
             KeyType::Symmetric => write!(f, "SYMMETRIC"),
         }

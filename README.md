@@ -28,6 +28,10 @@ Managed AES-256-GCM keys encrypt application bytes with a fresh service nonce an
 
 Separate HMAC keys authenticate application messages with independent permissions for creating and verifying tags. [MAC operations](docs/HMAC_KEYS.md)
 
+Native Ed25519 keys sign original message bytes through a bounded, domain-scoped
+operation. Applications can export historical raw or SPKI public keys for
+independent signature verification. [Ed25519 signing](docs/ED25519_SIGNING.md)
+
 Domain-scoped record credentials can have immutable validity windows backed by an independently retained policy digest. Pinned workload tokens also expire at the native operation boundary. [Conditional credentials](docs/CONDITIONAL_CREDENTIALS.md)
 
 The single-writer Linux profile supports delayed destruction of native leaf versions with separate credential approval, a 24-hour review window, explicit due execution and retained version denial during stale recovery. [Version destruction](docs/VERSION_DESTRUCTION.md)

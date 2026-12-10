@@ -14,9 +14,10 @@ name = "citadel_signer"
 path = "src/lib.rs"
 
 [features]
-classical-signing = ["dep:p256", "dep:p384"]
+classical-signing = ["dep:p256", "dep:p384", "dep:ed25519-dalek"]
 
 [dependencies]
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "fast", "pkcs8", "zeroize"], optional = true }
 p256 = { version = "=0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8", "getrandom"], optional = true }
 p384 = { version = "=0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8", "getrandom"], optional = true }
 

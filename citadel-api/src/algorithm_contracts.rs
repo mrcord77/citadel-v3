@@ -8,6 +8,10 @@ pub(super) async fn algorithms() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "scope": "native-keystore",
         "algorithms": [
+            {"id":"ec-sign-ed25519","purposes":["asymmetric-sign"],"format":"RFC-8032-raw",
+             "operations":["sign-message","public-key"],"message_semantics":"pure Ed25519 of exact message bytes, no prehash",
+             "max_message_bytes":65536,"signature_bytes":64,"public_key_bytes":32,
+             "public_key_formats":["RFC-8032-raw","SubjectPublicKeyInfo-DER","SubjectPublicKeyInfo-PEM"],"generation":true},
             {"id":"ec-sign-p256-sha256","purposes":["asymmetric-sign"],"format":"ASN.1-DER","operations":["sign-digest","public-key"],"digest_bytes":32,"generation":true},
             {"id":"ec-sign-p384-sha384","purposes":["asymmetric-sign"],"format":"ASN.1-DER","operations":["sign-digest","public-key"],"digest_bytes":48,"generation":true},
             {"id":"aes256-gcm", "purposes":["managed-symmetric-encryption"], "format":"citadel-managed-aes256gcm-v1",
@@ -92,7 +96,8 @@ pub(super) async fn public_key(
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     let classical = meta.key_type.ecdsa_algorithm();
-    if (meta.key_type != citadel_keystore::KeyType::Signing && classical.is_none())
+    let ed25519 = meta.key_type == citadel_keystore::KeyType::Ed25519;
+    if (meta.key_type != citadel_keystore::KeyType::Signing && classical.is_none() && !ed25519)
         || !matches!(meta.state, KeyState::Active | KeyState::Rotated)
     {
         return unavailable();
@@ -120,14 +125,15 @@ pub(super) async fn public_key(
     let bytes = match hex::decode(&key.public_key_hex) {
         Ok(bytes)
             if classical.is_some_and(|algorithm| algorithm.valid_public_der(&bytes))
-                || (classical.is_none() && bytes.len() == 1952) =>
+                || (ed25519 && citadel_signer::ed25519::raw_public_key(&bytes).is_ok())
+                || (meta.key_type == citadel_keystore::KeyType::Signing && bytes.len() == 1952) =>
         {
             bytes
         }
         _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     let mut response = serde_json::json!({
-        "key_id":key_id, "version":version, "purpose":"asymmetric-sign", "algorithm":classical.map_or("ml-dsa-65", |alg| alg.id())
+        "key_id":key_id, "version":version, "purpose":"asymmetric-sign", "algorithm":if ed25519 { "ec-sign-ed25519" } else { classical.map_or("ml-dsa-65", |alg| alg.id()) }
     });
     let requested = query.format.unwrap_or(if classical.is_some() {
         Format::SpkiDer
@@ -136,9 +142,15 @@ pub(super) async fn public_key(
     });
     let (format, payload) = match requested {
         Format::Raw if classical.is_some() => return StatusCode::BAD_REQUEST.into_response(),
+        Format::Raw if ed25519 => {
+            let Ok(raw) = citadel_signer::ed25519::raw_public_key(&bytes) else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
+            ("RFC-8032-raw", raw.to_vec())
+        }
         Format::Raw => ("FIPS-204-raw", bytes),
         Format::SpkiDer | Format::SpkiPem => {
-            let der = if classical.is_some() {
+            let der = if classical.is_some() || ed25519 {
                 bytes
             } else {
                 let Ok(der) = citadel_signer::dsa::public_key_spki_der(&bytes) else {
