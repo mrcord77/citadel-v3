@@ -47,7 +47,7 @@ def request(port, method, path, token, payload=None, operation=None):
         return response.status, body
 
 
-def run(api, output, cli=None):
+def run(api, output, cli=None, retained_checkpoint=False):
     results = dict(
         result="FAIL",
         started_utc=datetime.now(timezone.utc).isoformat(),
@@ -59,6 +59,7 @@ def run(api, output, cli=None):
             "Shared PostgreSQL resource metadata and outbox",
             "Native key metadata and audit files remain per-replica",
             "Shared file credential authority",
+            "Catalog checkpoint excludes replay claims and outbox lease state",
         ],
     )
     name, password = "citadel-catalog-" + secrets.token_hex(5), secrets.token_hex(24)
@@ -254,6 +255,10 @@ def run(api, output, cli=None):
                 reader = identity("reader-a", ["read"], domains[0])
             credentials = root / "credentials.json"
             credentials.write_bytes((first / "api-keys.json").read_bytes())
+            if retained_checkpoint:
+                retained = root / "retained"
+                retained.mkdir(mode=0o700)
+                env["CITADEL_POSTGRES_CATALOG_CHECKPOINT"] = str(retained / "catalog.json")
             env.update(
                 CITADEL_API_KEYS_PATH=str(credentials),
                 CITADEL_METADATA_STORE="postgres",
@@ -265,12 +270,28 @@ def run(api, output, cli=None):
                 timeout=12,
             )
             check("missing catalog schema refuses startup", failed.returncode != 0)
+            pre_enrollment_backup = None
+            if retained_checkpoint:
+                unprotected_env = dict(env)
+                unprotected_env.pop("CITADEL_POSTGRES_CATALOG_CHECKPOINT")
+                unprotected_initialization = initialize_component("--init-postgres-catalog", unprotected_env)
+                check("unprotected catalog explicitly initializes before checkpoint enrollment", unprotected_initialization.returncode == 0)
+                with server_process(str(api), first, unprotected_env):
+                    legacy_marker = json.loads((first / "resource-collections.json").read_text())
+                    check("existing PostgreSQL replica initially has an unprotected local marker", "checkpoint_path" not in legacy_marker)
+                sql("ALTER TABLE citadel_state.catalog_enrollments DROP COLUMN checkpoint_id; UPDATE citadel_state.catalog_schema SET version=1 WHERE singleton=true")
+                pre_enrollment_backup = subprocess.check_output(["docker", "exec", name, "pg_dump", "-U", "postgres", "--schema=citadel_state", "--clean", "--if-exists"])
+                destination = output.parent / (output.stem + "-pre-enrollment.sql")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(pre_enrollment_backup)
+                results["pre_enrollment_snapshot"] = dict(file=destination.name, sha256=hashlib.sha256(pre_enrollment_backup).hexdigest())
             for _ in range(2):
                 initialized = initialize_component("--init-postgres-catalog", env)
                 check(
                     "catalog initialization and retry succeed",
                     initialized.returncode == 0,
                 )
+            owner_url = env["CITADEL_POSTGRES_URL"]
             runtime_password = secrets.token_hex(24)
             grants = (
                 "CREATE ROLE citadel_catalog_runtime LOGIN PASSWORD '"
@@ -1027,7 +1048,7 @@ def run(api, output, cli=None):
                 )
                 ack(a, survivor["api_key"], ta, "surviving-worker", surviving_delivery)
                 sql(
-                    "UPDATE citadel_state.catalog_schema SET version=2 WHERE singleton=true"
+                    "UPDATE citadel_state.catalog_schema SET version=999 WHERE singleton=true"
                 )
                 call(a, "GET", project, token_a, expected=503)
                 call(
@@ -1039,7 +1060,7 @@ def run(api, output, cli=None):
                     expected=503,
                 )
                 sql(
-                    "UPDATE citadel_state.catalog_schema SET version=1 WHERE singleton=true"
+                    "UPDATE citadel_state.catalog_schema SET version=2 WHERE singleton=true"
                 )
                 check(
                     "supported schema restoration recovers exact committed metadata",
@@ -1117,6 +1138,74 @@ def run(api, output, cli=None):
                     "restored metadata and outbox tables recover exact original state",
                     call(restored, "GET", project, token_a) == current,
                 )
+            if retained_checkpoint:
+                checkpoint = Path(env["CITADEL_POSTGRES_CATALOG_CHECKPOINT"])
+                def snapshot(label):
+                    raw = subprocess.check_output(["docker", "exec", name, "pg_dump", "-U", "postgres", "--schema=citadel_state", "--clean", "--if-exists"])
+                    destination = output.parent / (output.stem + "-" + label + ".sql")
+                    destination.write_bytes(raw)
+                    results.setdefault("snapshots", []).append(dict(file=destination.name, sha256=hashlib.sha256(raw).hexdigest()))
+                    return raw
+
+                def restore(raw):
+                    subprocess.run(["docker", "exec", "-i", name, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1"], input=raw, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
+
+                older = snapshot("before")
+                with server_process(str(api), second, env) as (protected, _):
+                    import fcntl
+                    with Path(str(checkpoint) + ".lock").open("r+b") as held:
+                        fcntl.flock(held, fcntl.LOCK_EX)
+                        before_wait = time.monotonic()
+                        call(protected, "GET", project, token_a, expected=503)
+                        check("external checkpoint contention returns bounded denial", time.monotonic() - before_wait < 6)
+                    check("releasing checkpoint lease recovers exact original metadata", call(protected, "GET", project, token_a) == current)
+                    retained.chmod(0o500)
+                    try:
+                        uncertain = dict(expected_revision=current["revision"], labels={"checkpoint": "recovered"})
+                        call(protected, "PATCH", project, token_a, uncertain, "checkpoint-publication", expected=503)
+                        check("failed checkpoint publication does commit the unacknowledged database operation", sql("SELECT count(*) FROM citadel_state.catalog_operations WHERE operation_id='checkpoint-publication'") == "1")
+                        call(protected, "GET", project, token_a, expected=503)
+                    finally:
+                        retained.chmod(0o700)
+                    current = call(protected, "PATCH", project, token_a, uncertain, "checkpoint-publication")
+                    check("retry publishes the retained floor and returns the original operation", current["labels"] == {"checkpoint": "recovered"} and sql("SELECT count(*) FROM citadel_state.catalog_operations WHERE operation_id='checkpoint-publication'") == "1")
+                    latest = snapshot("after")
+                    retained_bytes = checkpoint.read_bytes()
+                    restore(older)
+                    call(protected, "GET", project, token_a, expected=503)
+                    call(protected, "GET", ta + "/operations/checkpoint-publication", token_a, expected=503)
+                    call(protected, "PATCH", project, token_a, uncertain, "checkpoint-publication", expected=503)
+                    check("stale restore remains unchanged after denied retry", sql("SELECT count(*) FROM citadel_state.catalog_operations WHERE operation_id='checkpoint-publication'") == "0")
+                refused([], env, "older complete database snapshot refuses service startup")
+                privileged = dict(env, CITADEL_POSTGRES_URL=owner_url)
+                refused(["--init-postgres-catalog"], privileged, "administrator initialization cannot reset an enrolled floor to stale state")
+                check("denied stale restore preserves independent checkpoint bytes", checkpoint.read_bytes() == retained_bytes)
+                restore(pre_enrollment_backup)
+                refused([], env, "pre-enrollment schema-v1 snapshot refuses service startup")
+                refused(["--init-postgres-catalog"], privileged, "initialization refuses lowering retained floor through schema-v1 reenrollment")
+                check("failed stale migration rolls back schema upgrade", sql("SELECT version FROM citadel_state.catalog_schema WHERE singleton=true") == "1")
+                restore(latest)
+                with server_process(str(api), second, env) as (protected, _):
+                    check("qualified database snapshot recovers exact post-checkpoint metadata", call(protected, "GET", project, token_a) == current)
+                    checkpoint.rename(checkpoint.with_suffix(".saved"))
+                    call(protected, "GET", project, token_a, expected=503)
+                    refused([], env, "missing checkpoint refuses service startup")
+                    refused(["--init-postgres-catalog"], privileged, "initialization cannot recreate a lost enrolled checkpoint")
+                    checkpoint.with_suffix(".saved").rename(checkpoint)
+                    missing = dict(env)
+                    missing.pop("CITADEL_POSTGRES_CATALOG_CHECKPOINT")
+                    refused([], missing, "enrolled database refuses a replica without checkpoint configuration")
+                    sql("UPDATE citadel_state.catalogs SET payload=convert_to((convert_from(payload,'UTF8')::jsonb)::text,'UTF8')")
+                    check("canonical catalog digest accepts reordered equivalent JSON", call(protected, "GET", project, token_a) == current)
+                    sql("UPDATE citadel_state.catalogs SET payload=convert_to(jsonb_set(convert_from(payload,'UTF8')::jsonb, ARRAY['resources','" + project.removeprefix('/api/v2/kms/') + "','labels'], '{\"checkpoint\":\"altered\"}'::jsonb)::text,'UTF8')")
+                    call(protected, "GET", project, token_a, expected=503)
+                    restore(latest)
+                    check("same-generation payload replacement is detected and exact retained data recovers", call(protected, "GET", project, token_a) == current)
+                    call(protected, "PATCH", project, token_a, uncertain, "checkpoint-publication")
+                    check("recovery retry preserves one original receipt", sql("SELECT count(*) FROM citadel_state.catalog_operations WHERE operation_id='checkpoint-publication'") == "1")
+                results["retained_checkpoint"] = json.loads(checkpoint.read_text())
+            if retained_checkpoint:
+                check("validated enrollment upgrades the original replica marker", json.loads((first / "resource-collections.json").read_text())["checkpoint_path"] == str(checkpoint))
             results["ledger_count"] = int(
                 sql("SELECT count(*) FROM citadel_state.catalog_operations")
             )
@@ -1149,5 +1238,6 @@ if __name__ == "__main__":
     parser.add_argument("api", type=Path)
     parser.add_argument("--cli", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--retained-checkpoint", action="store_true")
     args = parser.parse_args()
-    run(args.api.resolve(), args.output, args.cli.resolve() if args.cli else None)
+    run(args.api.resolve(), args.output, args.cli.resolve() if args.cli else None, args.retained_checkpoint)
