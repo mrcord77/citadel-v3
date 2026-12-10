@@ -152,7 +152,7 @@ def prepare(api, cli, source):
     print("RESTORE_PREPARED exact_records=4 retained_backups=2 credential_revoked=true", flush=True)
 
 
-def export_package(source, package, api):
+def export_package(source, package, api, cli):
     fixture = json.loads((source / "fixture.json").read_text())
     env = environment(source / "root.key", source / "api-keys.json",
                       source / "journal", source / "checkpoint")
@@ -164,6 +164,14 @@ def export_package(source, package, api):
                                dict(blob=fixture["probes"]["live"]["blob"], aad="archive", context="clean-restore"))
         assert status == 200 and body["plaintext"] == fixture["probes"]["live"]["plaintext"], status
     print("LIVE_CUTOVER_PASS exact=true revoked_credential_denied=true", flush=True)
+    if Path("/audit-witness-enabled").exists():
+        witness = Path("/witness/observation")
+        witness.mkdir(mode=0o700)
+        log = "citadel-audit.jsonl"
+        shutil.copy2(source / "data" / log, witness / log)
+        subprocess.run(["python3", "/publish_audit_checkpoint.py", "init", "--cli", cli,
+                        "--snapshot", str(source / "data"), "--checkpoint", str(witness / "checkpoint.json")],
+                       check=True)
     package.mkdir(mode=0o700)
     for name in ("root.key", "api-keys.json", "fixture.json", "journal", "checkpoint",
                  "retained-0.ctdlbak", "retained-1.ctdlbak"):
@@ -208,6 +216,23 @@ def restore(api, cli, package):
         restore_action = "restore-native" if native_handle else "restore"
         backup_command(cli, data, env, restore_action, package / f"retained-{index}.ctdlbak")
         shutil.copy2(package / "replay.json", data / "replay.json")
+        witness = Path("/witness/observation")
+        if Path("/audit-witness-enabled").exists():
+            assert os.statvfs(witness).f_flag & os.ST_RDONLY
+            env["CITADEL_AUDIT_CHECKPOINT_PATH"] = str(witness / "checkpoint.json")
+            log = data / "citadel-audit.jsonl"
+            current = (witness / log.name).read_bytes()
+            lines = current.splitlines(keepends=True)
+            assert len(lines) > 1
+            log.unlink(missing_ok=True)
+            for prefix in (None, b"".join(lines[:-1])):
+                if prefix is not None:
+                    log.write_bytes(prefix)
+                attempt = subprocess.run([api], env=dict(env, CITADEL_DATA_DIR=str(data), CITADEL_PORT="0"),
+                                         capture_output=True, timeout=10)
+                assert attempt.returncode == 1 and b"audit chain recovery failed" in attempt.stderr, attempt.stderr
+                assert (log.read_bytes() if log.exists() else None) == prefix
+            log.write_bytes(current)
         with server(api, data, env) as port:
             if native_handle:
                 status, handle = request(port, "POST", native_handle["path"], native_handle["token"], {})
@@ -234,6 +259,8 @@ def restore(api, cli, package):
                     assert status == 200 and body["plaintext"].encode() == record["plaintext"].encode(), status
                 else:
                     assert status in (400, 403, 404) and "plaintext" not in body, status
+        if Path("/audit-witness-enabled").exists():
+            print(f"AUDIT_WITNESS_RESTORE archive={index} missing=denied stale=denied current=accepted", flush=True)
         # Credentials must remain denied after reopening the service too.
         with server(api, data, env) as port:
             assert request(port, "GET", "/api/auth/keys", fixture["revoked"])[0] == 401
@@ -267,6 +294,6 @@ if __name__ == "__main__":
     if args.phase == "prepare":
         prepare(args.api, args.cli, args.source)
     elif args.phase == "export":
-        export_package(args.source, args.package, args.api)
+        export_package(args.source, args.package, args.api, args.cli)
     else:
         restore(args.api, args.cli, args.package)

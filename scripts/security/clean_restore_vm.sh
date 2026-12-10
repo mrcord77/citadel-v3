@@ -79,6 +79,11 @@ ldd "$api" "$cli" /usr/bin/openssl | awk '/=> \//{print $3}' | sort -u | while r
     mkdir -p "$g$(dirname "$lib")"
     cp -L "$lib" "$g$lib"
 done
+witness=${CITADEL_VM_AUDIT_WITNESS:-0}
+if [[ $witness == 1 ]]; then
+    touch "$g/audit-witness-enabled"
+    cp "$here/publish_audit_checkpoint.py" "$g/"
+fi
 rekey=0
 if [[ -n ${REKEY_HELPER:-} ]]; then
     rekey=1
@@ -129,9 +134,18 @@ else
     mkdir -p /source
     mount -t ext4 /dev/vda /source && mount -t ext4 /dev/vdb /package || poweroff -f
 fi
+if [ -f /audit-witness-enabled ]; then
+    mkdir -p /witness
+    if [ "$phase" = restore ]; then
+        mount -t ext4 -o ro /dev/vdb /witness || poweroff -f
+    else
+        mount -t ext4 /dev/vdc /witness || poweroff -f
+    fi
+fi
 python3 /run_phase.py "$phase"
 result=$?
 sync
+if [ -f /audit-witness-enabled ]; then umount /witness || result=1; fi
 umount /package || result=1
 if [ "$phase" != restore ]; then umount /source || result=1; fi
 echo CLEAN_RESTORE_GUEST_EXIT=$result
@@ -308,7 +322,9 @@ else:
         print('RELEASE_CLEAN_VM_PASS signature=true source=true cli_executed=true helper_executed=true', flush=True)
 PY
 chmod 755 "$g/init"
-for disk in source package; do
+disk_names=(source package)
+if [[ $witness == 1 ]]; then disk_names+=(witness); fi
+for disk in "${disk_names[@]}"; do
     truncate -s 128M "$results/$disk.raw"
     mkfs.ext4 -q -F "$results/$disk.raw"
 done
@@ -330,6 +346,11 @@ for phase in "${phases[@]}"; do
     if [[ "$phase" != restore ]]; then
         disks=(-drive "file=$results/source.raw,format=raw,if=virtio,cache=none" \
                -drive "file=$results/package.raw,format=raw,if=virtio,cache=none")
+    fi
+    if [[ $witness == 1 ]]; then
+        access=off
+        if [[ "$phase" == restore ]]; then access=on; fi
+        disks+=(-drive "file=$results/witness.raw,format=raw,if=virtio,cache=none,readonly=$access")
     fi
     "$inputs/tools/qemu-system-x86_64" -L "$inputs/tools/bios" \
         -machine "pc,accel=$accel" -cpu "$cpu" -smp 2 -m 1024M \
@@ -403,6 +424,11 @@ grep -q '^CLEAN_RESTORE_PASS archive=1 ' "$results/restore.serial.log"
 if [[ ${CITADEL_VM_NATIVE_PACKAGE:-0} == 1 ]]; then
     grep -q '^NATIVE_HANDLE_CLEAN_RESTORE_PASS archive=0 exact=true source_disk_absent=true' "$results/restore.serial.log"
     grep -q '^NATIVE_HANDLE_CLEAN_RESTORE_PASS archive=1 exact=true source_disk_absent=true' "$results/restore.serial.log"
+fi
+if [[ $witness == 1 ]]; then
+    for index in 0 1; do
+        grep -q "^AUDIT_WITNESS_RESTORE archive=$index missing=denied stale=denied current=accepted" "$results/restore.serial.log"
+    done
 fi
 boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -u | wc -l)
 [[ "$boots" == "${#phases[@]}" ]]
