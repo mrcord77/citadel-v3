@@ -12,7 +12,23 @@ impl IntegrityChainSink {
     /// Verify a stored audit chain without opening it for writing.
     /// Returns the number of verified records and the final hash.
     pub fn verify_file(path: impl AsRef<Path>) -> io::Result<(u64, String)> {
-        read_chain(&std::fs::File::open(path)?)
+        read_chain(&std::fs::File::open(path)?, None)
+    }
+
+    /// Verify the whole chain and require its prefix to match a trusted external observation.
+    /// The count is the number of complete records present when the digest was retained.
+    pub fn verify_file_with_checkpoint(
+        path: impl AsRef<Path>,
+        count: u64,
+        digest: &str,
+    ) -> io::Result<(u64, String)> {
+        if count == 0 || digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a positive record count and a SHA-256 hex digest",
+            ));
+        }
+        read_chain(&std::fs::File::open(path)?, Some((count, digest)))
     }
 
     /// Validate the existing log, recover its tail, and continue appending.
@@ -34,7 +50,7 @@ impl IntegrityChainSink {
                 .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
         }
         let file = opts.open(path)?;
-        let (sequence, prev_hash) = read_chain(&file)?;
+        let (sequence, prev_hash) = read_chain(&file, None)?;
         file.sync_all()?;
         #[cfg(unix)]
         {
@@ -57,7 +73,7 @@ impl IntegrityChainSink {
     }
 }
 
-fn read_chain(file: &std::fs::File) -> io::Result<(u64, String)> {
+fn read_chain(file: &std::fs::File, checkpoint: Option<(u64, &str)>) -> io::Result<(u64, String)> {
     let mut reader = BufReader::new(file);
     let mut sequence = 0u64;
     let mut prev_hash = format!("{:x}", Sha256::digest(b"citadel-audit-genesis"));
@@ -84,6 +100,17 @@ fn read_chain(file: &std::fs::File) -> io::Result<(u64, String)> {
         sequence = sequence
             .checked_add(1)
             .ok_or_else(|| invalid(sequence, "sequence exhausted"))?;
+        if let Some((count, digest)) = checkpoint {
+            if count == sequence && !prev_hash.eq_ignore_ascii_case(digest) {
+                return Err(invalid(sequence, "retained checkpoint digest differs"));
+            }
+        }
+    }
+    if checkpoint.is_some_and(|(count, _)| sequence < count) {
+        return Err(invalid(
+            sequence,
+            "audit log ends before retained checkpoint",
+        ));
     }
     Ok((sequence, prev_hash))
 }

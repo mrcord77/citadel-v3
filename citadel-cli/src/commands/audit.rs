@@ -25,7 +25,14 @@ pub enum AuditAction {
     },
 
     /// Verify the SHA-256 integrity chain in the audit log.
-    VerifyChain,
+    VerifyChain {
+        /// Number of records in an independently retained observation.
+        #[arg(long, requires = "checkpoint_sha256")]
+        checkpoint_count: Option<u64>,
+        /// Full SHA-256 digest of the last record in that observation.
+        #[arg(long, requires = "checkpoint_count")]
+        checkpoint_sha256: Option<String>,
+    },
 }
 
 pub async fn run(ctx: &CliContext, action: AuditAction) -> i32 {
@@ -44,7 +51,10 @@ pub async fn run(ctx: &CliContext, action: AuditAction) -> i32 {
                     .unwrap_or(if ctx.output_json { "json" } else { "jsonl" });
             cmd_export(ctx, destination.map(std::path::Path::new), format, limit).await
         }
-        AuditAction::VerifyChain => cmd_verify_chain(ctx).await,
+        AuditAction::VerifyChain {
+            checkpoint_count,
+            checkpoint_sha256,
+        } => cmd_verify_chain(ctx, checkpoint_count.zip(checkpoint_sha256.as_deref())).await,
     }
 }
 
@@ -116,8 +126,22 @@ async fn cmd_export(
     0
 }
 
-async fn cmd_verify_chain(ctx: &CliContext) -> i32 {
-    match IntegrityChainSink::verify_file(ctx.audit_path()) {
+async fn cmd_verify_chain(ctx: &CliContext, checkpoint: Option<(u64, &str)>) -> i32 {
+    let path = ctx.audit_path();
+    let result = match checkpoint {
+        Some((count, digest)) => {
+            IntegrityChainSink::verify_file_with_checkpoint(path, count, digest)
+        }
+        None => IntegrityChainSink::verify_file(path),
+    };
+    match result {
+        Ok((count, digest)) if ctx.output_json => {
+            println!(
+                "{}",
+                serde_json::json!({"record_count": count, "sha256": digest})
+            );
+            0
+        }
         Ok((0, _)) => {
             println!("Audit log is empty. Nothing to verify.");
             0

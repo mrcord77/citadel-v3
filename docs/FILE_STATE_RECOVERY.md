@@ -20,3 +20,19 @@ The scenario qualifies the single-writer file profile. The optional PostgreSQL r
 ## Audit write failure on native data operations
 
 The native keystore checks audit health before envelope, managed AES, MAC and signing operations. It requires a successful event append before returning ciphertext, plaintext, a signature or a verification result. These checks also apply when an application calls the Rust keystore directly. File-backed audit chains latch a write failure until recovery. A completed usage reservation or replay claim can survive a withheld response. Preserve the audit file and retained replay state when recovering. A custom audit sink determines its durability guarantees through the fallible append interface.
+
+## Checking a recovered audit log against an earlier observation
+
+While the service is stopped or using a consistent snapshot, run
+`citadel --data-dir DIR --output json audit verify-chain`. Store the reported
+`record_count` and full `sha256` for each nonempty log under the service's
+identity on independently protected storage. Select the newest trusted
+observation for that service during recovery.
+
+Run `citadel --data-dir DIR audit verify-chain --checkpoint-count COUNT --checkpoint-sha256 HEX`
+before admitting the recovered service. It verifies the complete log, including
+entries written after the observation. An empty or shorter log, a different
+digest at the recorded count, or malformed later records cause a nonzero exit.
+An operator can detect deletion through the retained observation. The interval
+after that observation remains exposed to removal of a valid suffix. Collection,
+retention and the decision to admit the service are operator-managed.
