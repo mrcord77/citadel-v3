@@ -8,9 +8,18 @@ pub(super) async fn algorithms() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "scope": "native-keystore",
         "algorithms": [
+            {"id":"hmac-sha224", "purposes":["mac"], "format":"raw-28-byte-tag",
+             "operations":["mac-sign","mac-verify"], "key_bytes":28, "tag_bytes":28,
+             "message_semantics":"HMAC-SHA224 of exact message bytes", "generation":true},
             {"id":"hmac-sha256", "purposes":["mac"], "format":"raw-32-byte-tag",
              "operations":["mac-sign","mac-verify"], "key_bytes":32, "tag_bytes":32,
              "message_semantics":"HMAC-SHA256 of exact message bytes", "generation":true},
+            {"id":"hmac-sha384", "purposes":["mac"], "format":"raw-48-byte-tag",
+             "operations":["mac-sign","mac-verify"], "key_bytes":48, "tag_bytes":48,
+             "message_semantics":"HMAC-SHA384 of exact message bytes", "generation":true},
+            {"id":"hmac-sha512", "purposes":["mac"], "format":"raw-64-byte-tag",
+             "operations":["mac-sign","mac-verify"], "key_bytes":64, "tag_bytes":64,
+             "message_semantics":"HMAC-SHA512 of exact message bytes", "generation":true},
             {"id":"citadel-x25519-mlkem768", "purposes":["envelope-encryption","hierarchy-protection"],
              "format":"citadel-envelope", "operations":["encrypt","decrypt"],
              "nonce_owner":"server", "authentication":"AES-256-GCM", "generation":true},

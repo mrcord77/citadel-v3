@@ -65,11 +65,11 @@ async fn execute(
         Err(_) => return missing(),
     };
     match state.keystore.mac_authorized(&capability, message, verification).await {
-        Ok(MacOutput::Tag { version, tag }) => Json(serde_json::json!({
-            "key_id":key_id, "key_version":version, "algorithm":"hmac-sha256", "mac_hex":hex::encode(tag)
+        Ok(MacOutput::Tag { version, algorithm, tag }) => Json(serde_json::json!({
+            "key_id":key_id, "key_version":version, "algorithm":algorithm, "mac_hex":hex::encode(tag)
         })).into_response(),
-        Ok(MacOutput::Verification { version, valid }) => Json(serde_json::json!({
-            "key_id":key_id, "key_version":version, "algorithm":"hmac-sha256", "valid":valid
+        Ok(MacOutput::Verification { version, algorithm, valid }) => Json(serde_json::json!({
+            "key_id":key_id, "key_version":version, "algorithm":algorithm, "valid":valid
         })).into_response(),
         Err(KeystoreError::StorageError(_)) => failure(StatusCode::SERVICE_UNAVAILABLE, "MAC custody unavailable"),
         Err(_) => missing(),
@@ -102,7 +102,7 @@ pub(super) async fn verify(
         return failure(StatusCode::BAD_REQUEST, "invalid MAC request");
     };
     let tag = match hex::decode(&request.mac_hex) {
-        Ok(tag) if tag.len() == 32 && request.key_version > 0 => tag,
+        Ok(tag) if [28, 32, 48, 64].contains(&tag.len()) && request.key_version > 0 => tag,
         _ => return failure(StatusCode::BAD_REQUEST, "invalid MAC request"),
     };
     let message = match payload(&request.payload_hex) {

@@ -2,7 +2,7 @@
 
 Authenticated readers can query `GET /api/v2/kms/algorithms` for the native keystore algorithm IDs, supported purposes, formats and operation semantics. The catalog describes native operations available in this API. Permission to operate on any particular key is checked on that operation. Optional provider services publish their capabilities through their own service boundaries.
 
-The native IDs are `citadel-x25519-mlkem768`, `citadel-p384-mlkem1024`, `ml-dsa-65` and `hmac-sha256`. The two encryption IDs describe the complete Citadel hybrid envelope, including its authenticated context and server-generated AES-GCM nonce. A caller uses the existing envelope endpoints. Pure ML-DSA-65 signs the supplied message bytes with empty context and no prehash. HMAC-SHA256 authenticates exact message bytes under a separate `Mac` key purpose. [MAC operations](HMAC_KEYS.md)
+The native IDs include `citadel-x25519-mlkem768`, `citadel-p384-mlkem1024`, `ml-dsa-65` and the `hmac-sha224`, `hmac-sha256`, `hmac-sha384`, `hmac-sha512` MAC algorithms. The two encryption IDs describe the complete Citadel hybrid envelope, including its authenticated context and server-generated AES-GCM nonce. A caller uses the existing envelope endpoints. Pure ML-DSA-65 signs the supplied message bytes with empty context and no prehash. HMAC authenticates exact message bytes under a separate immutable `Mac` purpose and algorithm. [MAC operations](HMAC_KEYS.md)
 
 ## Retrieve a historical signing public key
 

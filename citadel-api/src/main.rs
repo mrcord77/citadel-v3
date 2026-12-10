@@ -1355,6 +1355,7 @@ async fn auth_middleware(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GenerateKeyReq {
+    algorithm: Option<citadel_keystore::types::MacAlgorithm>,
     wrapping_suite: Option<citadel_keystore::types::RecordSuite>,
     record_suite: Option<citadel_keystore::types::RecordSuite>,
     name: String,
@@ -1928,6 +1929,16 @@ async fn generate_key(
         && !matches!(kt, KeyType::KeyEncrypting | KeyType::Domain)
     {
         Err("wrapping_suite requires a KEK or Domain key".into())
+    } else if req.algorithm.is_some() && kt != KeyType::Mac {
+        Err("algorithm requires a MAC key".into())
+    } else if kt == KeyType::Mac {
+        match parent.clone() {
+            None => Err("MAC keys require a parent KEK".into()),
+            Some(parent) => state.keystore
+                .generate_mac(&req.name, policy, parent, req.algorithm.unwrap_or_default())
+                .await
+                .map_err(|e| e.to_string()),
+        }
     } else if kt == KeyType::Signing {
         // Signing keys require an explicit parent KEK.
         // generate_signing_key() uses ML-DSA-65; generate() uses X25519+ML-KEM-768.

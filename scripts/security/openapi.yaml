@@ -45,7 +45,7 @@ components:
       properties:
         payload_hex: {type: string, maxLength: 1048576, pattern: '^(?:[0-9a-fA-F]{2})*$'}
         key_version: {type: integer, minimum: 1, maximum: 4294967295}
-        mac_hex: {type: string, pattern: '^[0-9a-fA-F]{64}$'}
+        mac_hex: {type: string, pattern: '^(?:[0-9a-fA-F]{56}|[0-9a-fA-F]{64}|[0-9a-fA-F]{96}|[0-9a-fA-F]{128})$'}
     MacTag:
       type: object
       additionalProperties: false
@@ -53,8 +53,21 @@ components:
       properties:
         key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
         key_version: {type: integer, minimum: 1, maximum: 4294967295}
-        algorithm: {const: hmac-sha256}
-        mac_hex: {type: string, pattern: '^[0-9a-f]{64}$'}
+        algorithm: {enum: [hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512]}
+        mac_hex: {type: string, pattern: '^[0-9a-f]+$'}
+      oneOf:
+        - properties:
+            algorithm: {const: hmac-sha224}
+            mac_hex: {minLength: 56, maxLength: 56}
+        - properties:
+            algorithm: {const: hmac-sha256}
+            mac_hex: {minLength: 64, maxLength: 64}
+        - properties:
+            algorithm: {const: hmac-sha384}
+            mac_hex: {minLength: 96, maxLength: 96}
+        - properties:
+            algorithm: {const: hmac-sha512}
+            mac_hex: {minLength: 128, maxLength: 128}
     MacVerification:
       type: object
       additionalProperties: false
@@ -62,7 +75,7 @@ components:
       properties:
         key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
         key_version: {type: integer, minimum: 1, maximum: 4294967295}
-        algorithm: {const: hmac-sha256}
+        algorithm: {enum: [hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512]}
         valid: {type: boolean}
     VersionDestruction:
       type: object
@@ -131,10 +144,10 @@ components:
       properties:
         purpose:
           type: string
-          enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign]
+          enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign, mac]
         algorithm:
           type: string
-          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65]
+          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512]
 
     ApiError:
       type: object
@@ -147,7 +160,7 @@ components:
 
     KeyType:
       type: string
-      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing]
+      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, Mac]
 
     KeyState:
       type: string
@@ -155,14 +168,26 @@ components:
 
     Scope:
       type: string
-      enum: [read, encrypt, data-encrypt, data-decrypt, sign, record-read, record-write, manage, admin]
-      description: Native operations accept data-encrypt, data-decrypt or sign respectively. Legacy encrypt grants all three. Record scopes remain separate; manage does not grant cryptographic use.
+      enum: [read, encrypt, data-encrypt, data-decrypt, sign, mac-sign, mac-verify, record-read, record-write, manage, admin]
+      description: Native operations accept their separate scopes. Legacy encrypt grants data-encrypt, data-decrypt and sign. MAC and record scopes remain separate; manage does not grant cryptographic use.
 
     GenerateKeyReq:
       type: object
       required: [name, key_type]
       additionalProperties: false
+      allOf:
+        - if:
+            required: [algorithm]
+            properties:
+              algorithm: {type: string}
+          then:
+            properties:
+              key_type: {const: Mac}
       properties:
+        algorithm:
+          type: [string, 'null']
+          enum: [hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, null]
+          description: Immutable MAC algorithm. Allowed only for the Mac key type. Defaults to hmac-sha256.
         name:
           type: string
           minLength: 1
@@ -432,8 +457,8 @@ paths:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
     post:
-      summary: Compute a full HMAC-SHA256 tag using the current primary
-      description: Requires mac-sign scope and domain access. Keys have the immutable Mac purpose. Exact decoded message bytes are authenticated.
+      summary: Compute a full HMAC tag using the current primary
+      description: Requires mac-sign scope and domain access. Keys have the immutable Mac purpose and one fixed SHA-224, SHA-256, SHA-384 or SHA-512 algorithm. Exact decoded message bytes are authenticated.
       requestBody:
         required: true
         content:
@@ -456,7 +481,7 @@ paths:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
     post:
-      summary: Verify a full HMAC-SHA256 tag with its exact retained version
+      summary: Verify a full HMAC tag with its exact retained version
       description: Requires mac-verify scope and domain access. Verification uses secret key material. Invalid tags return valid false for an available version.
       requestBody:
         required: true

@@ -1341,6 +1341,32 @@ impl Keystore {
         parent_id: Option<KeyId>,
         record_suite: Option<RecordSuite>,
     ) -> Result<KeyId, GenerateError> {
+        self.generate_with_parameters(name, key_type, policy_id, parent_id, record_suite, None)
+            .await
+    }
+
+    /// Generate a MAC key with an immutable digest choice and a native parent KEK.
+    pub async fn generate_mac(
+        &self,
+        name: impl Into<String>,
+        policy_id: Option<PolicyId>,
+        parent_id: KeyId,
+        algorithm: MacAlgorithm,
+    ) -> Result<KeyId, GenerateError> {
+        self.generate_with_parameters(
+            name, KeyType::Mac, policy_id, Some(parent_id), None, Some(algorithm),
+        ).await
+    }
+
+    async fn generate_with_parameters(
+        &self,
+        name: impl Into<String>,
+        key_type: KeyType,
+        policy_id: Option<PolicyId>,
+        parent_id: Option<KeyId>,
+        record_suite: Option<RecordSuite>,
+        mac_algorithm: Option<MacAlgorithm>,
+    ) -> Result<KeyId, GenerateError> {
         self.check_custody_inventory().map_err(GenerateError)?;
         if matches!(record_suite, Some(RecordSuite::DualProvider))
             && key_type != KeyType::DataEncrypting
@@ -1475,7 +1501,10 @@ impl Keystore {
         let now = Timestamp::now();
 
         let (public_key_hex, sk_bytes) = if key_type == KeyType::Mac {
-            (String::new(), Self::mac_key_bytes().map_err(GenerateError)?)
+            (
+                String::new(),
+                Self::mac_key_bytes(mac_algorithm.unwrap_or_default()).map_err(GenerateError)?,
+            )
         } else {
             self.encryption_keypair(record_suite)
         };
@@ -1490,6 +1519,7 @@ impl Keystore {
         let wrapping_mode = self.device_wrapping_mode(&material);
 
         let version = KeyVersion {
+            mac_algorithm: (key_type == KeyType::Mac).then_some(mac_algorithm.unwrap_or_default()),
             disabled: false,
             version: 1,
             created_at: now,
@@ -1809,7 +1839,8 @@ impl Keystore {
                 .map_err(|e| RotateError(KeystoreError::StorageError(e.to_string())))?;
             (hex::encode(pk), Zeroizing::new(seed.to_vec()))
         } else if meta.key_type == KeyType::Mac {
-            (String::new(), Self::mac_key_bytes().map_err(RotateError)?)
+            let algorithm = Self::mac_algorithm_for(&meta).map_err(RotateError)?;
+            (String::new(), Self::mac_key_bytes(algorithm).map_err(RotateError)?)
         } else {
             self.encryption_keypair(record_suite)
         };
@@ -1825,6 +1856,7 @@ impl Keystore {
         let wrapping_mode = self.device_wrapping_mode(&new_material);
 
         let new_version = KeyVersion {
+            mac_algorithm: meta.current_key_version().unwrap().mac_algorithm,
             disabled: false,
             version: new_version_num,
             created_at: now,
@@ -3291,6 +3323,7 @@ impl Keystore {
         // `seed_zeroizing` wipes the seed on every return path.
 
         let version = KeyVersion {
+            mac_algorithm: None,
             disabled: false,
             version: 1,
             created_at: now,
