@@ -1,4 +1,4 @@
-﻿//! Versioned metadata collections. A tenant is explicitly bound to an existing Domain key.
+//! Versioned metadata collections. A tenant is explicitly bound to an existing Domain key.
 use super::*;
 use axum::extract::{OriginalUri, Query};
 use axum::http::HeaderMap;
@@ -56,11 +56,77 @@ pub(super) struct Store {
     catalog: Mutex<Catalog>,
     unavailable: AtomicBool,
     provisioning: Option<provisioning::Configuration>,
+    pub(super) policy: Option<super::resource_policy::Policy>,
     #[cfg(feature = "postgres-backend")]
     postgres: Option<postgres::Database>,
 }
 
 impl Store {
+    pub(super) async fn policy_names(
+        &self,
+        keystore: &Keystore,
+        id: &KeyId,
+    ) -> Result<Vec<String>, Response> {
+        let mut ids = Vec::new();
+        let mut current = Some(id.clone());
+        let mut tenant = None;
+        let mut requires_binding = false;
+        for _ in 0..10 {
+            let Some(id) = current.take() else { break };
+            let metadata = keystore.get(&id).await.map_err(|_| {
+                failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "resource policy target unavailable",
+                )
+            })?;
+            if ids.is_empty() {
+                requires_binding = !matches!(metadata.key_type, KeyType::Root | KeyType::Domain);
+            }
+            if metadata.key_type == KeyType::Domain {
+                tenant = Some(id.to_string());
+            }
+            ids.push(id.to_string());
+            current = metadata.parent_id;
+        }
+        if current.is_some() {
+            return Err(failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "resource policy hierarchy unavailable",
+            ));
+        }
+        let mut catalog = self.catalog.lock().await;
+        if self.unavailable.load(Ordering::SeqCst) {
+            return Err(failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "resource catalog unavailable",
+            ));
+        }
+        self.refresh(&mut catalog)?;
+        let mut names: Vec<String> = catalog
+            .resources
+            .values()
+            .filter(|r| r.kind == "keys" && ids.contains(&r.id))
+            .map(|r| r.name.clone())
+            .collect();
+        names.extend(
+            catalog
+                .handles
+                .iter()
+                .filter(|(_, h)| ids.contains(&h.key_id))
+                .map(|(name, _)| name.clone()),
+        );
+        if requires_binding && names.is_empty() {
+            return Err(failure(
+                StatusCode::FORBIDDEN,
+                "named resource binding required by policy profile",
+            ));
+        }
+        if let Some(tenant) = tenant {
+            names.push(format!("tenants/{tenant}"));
+        }
+        Ok(names)
+    }
+
     pub(super) async fn retire_unbound(
         &self,
         keystore: &Keystore,
@@ -103,6 +169,7 @@ impl Store {
     pub fn open(directory: &FsPath) -> Result<Self, String> {
         let lease = citadel_keystore::storage::acquire_store_writer(directory)?;
         let provisioning = provisioning::configured()?;
+        let policy = super::resource_policy::Policy::configured(directory)?;
         let path = directory.join("resource-collections.json");
         let mode = match std::env::var("CITADEL_METADATA_STORE") {
             Ok(mode) => mode,
@@ -112,7 +179,7 @@ impl Store {
         if mode != "file" && mode != "postgres" {
             return Err("unsupported metadata store".into());
         }
-        if mode == "postgres" && provisioning.is_some() {
+        if mode == "postgres" && (provisioning.is_some() || policy.is_some()) {
             return Err("key handles require native file metadata".into());
         }
         #[cfg(not(feature = "postgres-backend"))]
@@ -137,6 +204,7 @@ impl Store {
                 catalog: Mutex::new(catalog),
                 unavailable: AtomicBool::new(false),
                 provisioning,
+                policy,
                 postgres: Some(database),
             });
         } else {
@@ -165,6 +233,7 @@ impl Store {
             catalog: Mutex::new(catalog),
             unavailable: AtomicBool::new(false),
             provisioning,
+            policy,
             #[cfg(feature = "postgres-backend")]
             postgres,
         })
@@ -581,6 +650,11 @@ async fn create(
     if target.kind == "tenants" {
         target.tenant = target.id.clone();
     }
+    if let Err(error) =
+        super::resource_policy::check_named(&state, &auth, std::slice::from_ref(&target.name))
+    {
+        return error;
+    }
     let mut catalog = state.collections.catalog.lock().await;
     if let Err(e) = authorize(&state, &auth, Some(&target.tenant), Scope::Manage).await {
         return e;
@@ -678,6 +752,11 @@ async fn get_resource(
         Ok(t) => t,
         Err(e) => return e,
     };
+    if let Err(error) =
+        super::resource_policy::check_named(&state, &auth, std::slice::from_ref(&target.name))
+    {
+        return error;
+    }
     let mut catalog = state.collections.catalog.lock().await;
     if let Err(e) = authorize(&state, &auth, Some(&target.tenant), Scope::Read).await {
         return e;
@@ -707,6 +786,11 @@ async fn patch_resource(
     };
     if !labels_valid(&body.labels) {
         return failure(StatusCode::BAD_REQUEST, "invalid labels");
+    }
+    if let Err(error) =
+        super::resource_policy::check_named(&state, &auth, std::slice::from_ref(&target.name))
+    {
+        return error;
     }
     let mut catalog = state.collections.catalog.lock().await;
     if let Err(e) = authorize(&state, &auth, Some(&target.tenant), Scope::Manage).await {
@@ -803,6 +887,10 @@ async fn list(
     {
         return failure(StatusCode::NOT_FOUND, "parent resource missing");
     }
+    let policy = match super::resource_policy::snapshot(&state) {
+        Ok(policy) => policy,
+        Err(error) => return error,
+    };
     let mut resources = Vec::new();
     for resource in catalog.resources.values().filter(|resource| {
         resource.kind == target.kind
@@ -828,6 +916,14 @@ async fn list(
                     domain.key_type == KeyType::Domain && domain.state == KeyState::Active
                 })
         {
+            continue;
+        }
+        if !super::resource_policy::allowed(
+            &state,
+            &auth,
+            policy.as_ref(),
+            std::slice::from_ref(&resource.name),
+        ) {
             continue;
         }
         let value = match resource_view(&state, resource).await {

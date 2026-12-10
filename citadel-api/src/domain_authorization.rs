@@ -102,6 +102,21 @@ pub(super) async fn authorize_domain_access(
         )
             .into_response());
     }
+    if let Some(id) = target_key_id {
+        if let Err(response) = super::resource_policy::check_key(state, auth, id).await {
+            if matches!(operation, Operation::Decrypt) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(ApiError {
+                        error: "operation failed".into(),
+                        request_id: Some(new_request_id()),
+                    }),
+                )
+                    .into_response());
+            }
+            return Err(response);
+        }
+    }
     // Global admin check: allowed_domains=None + Admin scope
     let is_global_admin = auth.allowed_domains.is_none() && auth.scopes.contains(&Scope::Admin);
 

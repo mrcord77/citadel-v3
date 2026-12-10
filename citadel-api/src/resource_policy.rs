@@ -1,0 +1,323 @@
+//! Optional, independently retained denial ceiling for the native named-resource profile.
+use super::{AuthContext, KeyId, Shared};
+use axum::{
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use jiff::Timestamp;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Snapshot {
+    revision: u64,
+    rules: Vec<Rule>,
+    #[serde(skip)]
+    digest: String,
+}
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rule {
+    resource: String,
+    principal: String,
+    effect: Effect,
+    #[serde(default)]
+    not_before: Option<Timestamp>,
+    #[serde(default)]
+    expires_at: Option<Timestamp>,
+}
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Effect {
+    Allow,
+    Deny,
+}
+
+pub(super) struct Policy {
+    path: PathBuf,
+    observed: Mutex<(u64, String)>,
+}
+impl Policy {
+    pub fn configured(directory: &Path) -> Result<Option<Self>, String> {
+        let Some(path) = std::env::var_os("CITADEL_RESOURCE_POLICY_PATH") else {
+            return Ok(None);
+        };
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err("resource policy path must be absolute".into());
+        }
+        let actual = path
+            .canonicalize()
+            .map_err(|_| "resource policy unavailable")?;
+        let data = directory
+            .canonicalize()
+            .map_err(|_| "resource store unavailable")?;
+        if actual.starts_with(data) {
+            return Err("resource policy must be independently retained outside the store".into());
+        }
+        let policy = Self {
+            path,
+            observed: Mutex::new((0, String::new())),
+        };
+        policy.load()?;
+        Ok(Some(policy))
+    }
+    fn load(&self) -> Result<Snapshot, String> {
+        use std::io::Read;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        let file = options
+            .open(&self.path)
+            .map_err(|_| "resource policy unavailable")?;
+        let metadata = file.metadata().map_err(|_| "resource policy unavailable")?;
+        const MAX_POLICY_BYTES: u64 = 1024 * 1024;
+        if !metadata.is_file() || metadata.len() > MAX_POLICY_BYTES {
+            return Err("invalid resource policy file".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o022 != 0 {
+                return Err("resource policy writable by another user".into());
+            }
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_POLICY_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "resource policy unavailable")?;
+        if bytes.len() as u64 > MAX_POLICY_BYTES {
+            return Err("resource policy exceeds byte limit".into());
+        }
+        let mut value: Snapshot =
+            serde_json::from_slice(&bytes).map_err(|_| "invalid resource policy")?;
+        if value.revision == 0 || value.rules.len() > 1000 {
+            return Err("invalid resource policy revision or size".into());
+        }
+        for rule in &value.rules {
+            if !valid_resource(&rule.resource)
+                || rule.principal.is_empty()
+                || rule.principal.len() > 128
+                || rule.principal.chars().any(char::is_control)
+                || matches!((rule.not_before,rule.expires_at),(Some(a),Some(b)) if a>=b)
+            {
+                return Err("invalid resource policy rule".into());
+            }
+        }
+        value.digest = hex::encode(Sha256::digest(&bytes));
+        let mut previous = self
+            .observed
+            .lock()
+            .map_err(|_| "resource policy observation unavailable")?;
+        if value.revision < previous.0
+            || (value.revision == previous.0 && value.digest != previous.1)
+        {
+            return Err("resource policy revision rollback or mutation".into());
+        }
+        *previous = (value.revision, value.digest.clone());
+        Ok(value)
+    }
+}
+fn valid_resource(name: &str) -> bool {
+    let parts: Vec<_> = name.split('/').collect();
+    let labels = ["tenants", "projects", "locations", "key-rings", "keys"];
+    if parts.len() < 2 || parts.len() > 10 || parts.len() % 2 != 0 {
+        return false;
+    }
+    parts.chunks_exact(2).enumerate().all(|(i, p)| {
+        (p[0] == labels[i] || (i == 4 && p[0] == "key-handles"))
+            && !p[1].is_empty()
+            && p[1].len() <= 128
+            && p[1]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
+}
+fn ancestor(parent: &str, child: &str) -> bool {
+    child == parent
+        || child
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+impl Snapshot {
+    fn permits(&self, principal: &str, names: &[String], now: Timestamp) -> bool {
+        !self.rules.iter().any(|r| {
+            r.effect == Effect::Deny
+                && (r.principal == "*" || r.principal == principal)
+                && r.not_before.is_none_or(|t| now >= t)
+                && r.expires_at.is_none_or(|t| now < t)
+                && names.iter().any(|n| ancestor(&r.resource, n))
+        })
+    }
+}
+fn unavailable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({"error":"resource policy unavailable"})),
+    )
+        .into_response()
+}
+pub(super) fn snapshot(state: &Shared) -> Result<Option<Snapshot>, Response> {
+    state
+        .collections
+        .policy
+        .as_ref()
+        .map(Policy::load)
+        .transpose()
+        .map_err(|_| unavailable())
+}
+pub(super) fn allowed(
+    state: &Shared,
+    auth: &AuthContext,
+    policy: Option<&Snapshot>,
+    names: &[String],
+) -> bool {
+    let Some(policy) = policy else { return true };
+    let allowed = policy.permits(&auth.key_id, names, Timestamp::now());
+    state.keystore.record_audit_event(
+        citadel_keystore::audit::AuditAction::ResourcePolicyEvaluated {
+            revision: policy.revision,
+            sha256: policy.digest.clone(),
+            principal: auth.key_id.clone(),
+            allowed,
+            resources: names.to_vec(),
+        },
+    );
+    allowed && state.keystore.audit_health().is_ok()
+}
+pub(super) fn check_named(
+    state: &Shared,
+    auth: &AuthContext,
+    names: &[String],
+) -> Result<(), Response> {
+    let policy = snapshot(state)?;
+    if !allowed(state, auth, policy.as_ref(), names) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error":"resource policy denied"})),
+        )
+            .into_response());
+    }
+    if policy.is_some() && state.keystore.audit_health().is_err() {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+pub(super) async fn check_key(
+    state: &Shared,
+    auth: &AuthContext,
+    key: &KeyId,
+) -> Result<(), Response> {
+    if state.collections.policy.is_none() {
+        return Ok(());
+    }
+    let names = state.collections.policy_names(&state.keystore, key).await?;
+    check_named(state, auth, &names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn rules() -> Snapshot {
+        serde_json::from_value(serde_json::json!({"revision":1,"rules":[{"resource":"tenants/t/projects/p","principal":"alice","effect":"deny"},{"resource":"tenants/t/projects/p/locations/l/key-rings/r","principal":"alice","effect":"allow"}]})).unwrap()
+    }
+    #[test]
+    fn ancestor_deny_wins_for_every_order_and_boundary() {
+        let now = Timestamp::from_second(100).unwrap();
+        let name = "tenants/t/projects/p/locations/l/key-rings/r/keys/k".to_owned();
+        let mut p = rules();
+        assert!(!p.permits("alice", std::slice::from_ref(&name), now));
+        p.rules.reverse();
+        assert!(!p.permits("alice", &[name], now));
+        assert!(p.permits(
+            "bob",
+            &["tenants/t/projects/p/locations/l/key-rings/r".into()],
+            now
+        ));
+        assert!(p.permits(
+            "alice",
+            &["tenants/t/projects/p2/locations/l/key-rings/r".into()],
+            now
+        ));
+        assert!(p.permits(
+            "alice",
+            &["tenants/other/projects/p/locations/l/key-rings/r".into()],
+            now
+        ));
+    }
+    #[test]
+    fn exact_time_window_and_wildcard_principal() {
+        let mut p = rules();
+        p.rules[0].principal = "*".into();
+        p.rules[0].not_before = Some(Timestamp::from_second(100).unwrap());
+        p.rules[0].expires_at = Some(Timestamp::from_second(200).unwrap());
+        for (time, expected) in [(99, true), (100, false), (199, false), (200, true)] {
+            assert_eq!(
+                p.permits(
+                    "bob",
+                    &["tenants/t/projects/p".into()],
+                    Timestamp::from_second(time).unwrap()
+                ),
+                expected
+            )
+        }
+    }
+    #[test]
+    fn policy_loading_preserves_immutable_revision_and_refuses_loss() {
+        let d = std::env::temp_dir().join(format!(
+            "citadel-policy-{}-{}",
+            std::process::id(),
+            super::super::new_request_id()
+        ));
+        std::fs::create_dir(&d).unwrap();
+        let path = d.join("policy");
+        let p = Policy {
+            path: path.clone(),
+            observed: Mutex::new((0, String::new())),
+        };
+        let write = |revision, effect| {
+            std::fs::write(&path,serde_json::to_vec(&serde_json::json!({"revision":revision,"rules":[{"resource":"tenants/t","principal":"alice","effect":effect}]})).unwrap()).unwrap()
+        };
+        write(1, "deny");
+        assert!(p.load().is_ok());
+        assert!(p.load().is_ok());
+        write(1, "allow");
+        assert!(p.load().is_err());
+        write(2, "allow");
+        assert!(p.load().is_ok());
+        write(1, "deny");
+        assert!(p.load().is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert!(p.load().is_err());
+        std::fs::remove_dir(&d).unwrap();
+    }
+    #[test]
+    fn resource_names_reject_ambiguous_prefixes() {
+        for n in [
+            "tenants/t",
+            "tenants/t/projects/p/locations/l/key-rings/r",
+            "tenants/t/projects/p/locations/l/key-rings/r/key-handles/h",
+        ] {
+            assert!(valid_resource(n))
+        }
+        for n in [
+            "tenants",
+            "tenants/t/",
+            "tenants/t/projects/..",
+            "tenants/t/key-rings/r",
+            "tenants/t/projects/p/locations/l/key-rings/r/keys/k/versions/1",
+        ] {
+            assert!(!valid_resource(n))
+        }
+    }
+}

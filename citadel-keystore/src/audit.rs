@@ -82,6 +82,13 @@ pub enum AuditAction {
     DecryptionFailed {
         key_version: u32,
     },
+    ResourcePolicyEvaluated {
+        revision: u64,
+        sha256: String,
+        principal: String,
+        allowed: bool,
+        resources: Vec<String>,
+    },
     PolicyRegistered {
         policy_id: String,
     },
