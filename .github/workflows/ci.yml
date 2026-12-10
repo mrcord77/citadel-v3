@@ -215,7 +215,8 @@ jobs:
 
       - name: Verify documented default API routes
         run: |
-          python3 -m pip install PyYAML==6.0.3
+          python3 -m pip install PyYAML==6.0.3 openapi-spec-validator==0.7.2
+          python3 -m openapi_spec_validator scripts/security/openapi.yaml
           python3 scripts/security/openapi_routes.py target/debug/citadel-api "$RUNNER_TEMP/default-routes.json"
 
       - name: Verify file writer fencing and managed-message recovery
