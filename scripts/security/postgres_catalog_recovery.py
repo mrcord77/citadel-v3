@@ -1,7 +1,6 @@
 """Functional shared catalog, operation ledger and outbox recovery on disposable data."""
 
 import argparse
-import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from datetime import datetime, timezone
@@ -48,7 +47,7 @@ def request(port, method, path, token, payload=None, operation=None):
         return response.status, body
 
 
-def run(api, output):
+def run(api, output, cli=None):
     results = dict(
         result="FAIL",
         started_utc=datetime.now(timezone.utc).isoformat(),
@@ -64,6 +63,19 @@ def run(api, output):
     )
     name, password = "citadel-catalog-" + secrets.token_hex(5), secrets.token_hex(24)
     created = False
+    if cli:
+        results["cli_sha256"] = hashlib.sha256(cli.read_bytes()).hexdigest()
+
+    def initialize_component(command, configuration):
+        with tempfile.TemporaryDirectory(
+            prefix="citadel-catalog-initialization-"
+        ) as directory:
+            return subprocess.run(
+                [str(api), command],
+                env=dict(configuration, CITADEL_DATA_DIR=directory, CITADEL_PORT="0"),
+                capture_output=True,
+                timeout=12,
+            )
 
     def docker(*args):
         return subprocess.check_output(
@@ -150,9 +162,7 @@ def run(api, output):
                 master, admin.encode(), hashlib.sha256
             ).hexdigest(),
         )
-        initialize = subprocess.run(
-            [str(api), "--init-postgres-replay"], env=env, capture_output=True
-        )
+        initialize = initialize_component("--init-postgres-replay", env)
         results["replay_initialization"] = dict(
             exit=initialize.returncode,
             stderr=initialize.stderr.decode(errors="replace").replace(
@@ -255,9 +265,7 @@ def run(api, output):
             )
             check("missing catalog schema refuses startup", failed.returncode != 0)
             for _ in range(2):
-                initialized = subprocess.run(
-                    [str(api), "--init-postgres-catalog"], env=env, capture_output=True
-                )
+                initialized = initialize_component("--init-postgres-catalog", env)
                 check(
                     "catalog initialization and retry succeed",
                     initialized.returncode == 0,
@@ -311,6 +319,41 @@ def run(api, output):
                     server_process(str(api), first, env)
                 )
                 b, _ = servers.enter_context(server_process(str(api), second, env))
+                results["health"] = call(a, "GET", "/health")
+                if cli:
+                    audit_before = (first / "citadel-audit.jsonl").read_bytes()
+                    busy = subprocess.run(
+                        [str(cli), "--data-dir", str(first), "key", "rotate", data_key],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    check(
+                        "PostgreSQL catalog retains local native-key writer exclusion",
+                        busy.returncode != 0 and "writer lease" in busy.stderr,
+                    )
+                    check(
+                        "refused offline native mutation leaves audit unchanged",
+                        (first / "citadel-audit.jsonl").read_bytes() == audit_before,
+                    )
+                    inspected = subprocess.run(
+                        [
+                            str(cli),
+                            "--data-dir",
+                            str(first),
+                            "key",
+                            "inspect",
+                            data_key,
+                        ],
+                        env=env,
+                        capture_output=True,
+                        timeout=15,
+                    )
+                    check(
+                        "read-only native CLI inspection works with PostgreSQL catalog",
+                        inspected.returncode == 0,
+                    )
                 call(
                     a,
                     "POST",
@@ -727,8 +770,26 @@ def run(api, output):
                 from catalog_outbox_consumer import apply_event
 
                 projection = root / "consumer.sqlite"
+                call(
+                    a,
+                    "PATCH",
+                    ta + "/projects/expiry-delivery",
+                    token_a,
+                    dict(expected_revision=1, labels={"projection": "latest"}),
+                    "expiry-update",
+                )
+                newer = claim(b, token_a, ta, "projection-newer")
                 check(
-                    "external consumer commits its first event",
+                    "consumer receives the newer revision while the old event is leased",
+                    newer["event"]["payload"]["revision"] == 2,
+                )
+                check(
+                    "external consumer commits the newer event first",
+                    apply_event(projection, newer["event"]),
+                )
+                ack(a, token_a, ta, "projection-newer", newer)
+                check(
+                    "external consumer records the delayed earlier event",
                     apply_event(projection, expired["event"]),
                 )
                 time.sleep(1.2)
@@ -744,17 +805,17 @@ def run(api, output):
                 )
                 with sqlite3.connect(projection) as connection:
                     check(
-                        "consumer keeps one durable event and exact metadata",
+                        "consumer keeps two unique event receipts and the exact highest revision",
                         connection.execute(
                             "SELECT count(*) FROM consumed_events"
                         ).fetchone()[0]
-                        == 1
+                        == 2
                         and json.loads(
                             connection.execute(
                                 "SELECT metadata_json FROM resource_metadata"
                             ).fetchone()[0]
                         )
-                        == renewed["event"]["payload"],
+                        == newer["event"]["payload"],
                     )
                 ack(a, token_a, ta, "old-worker", expired, 409)
                 ack(a, token_a, ta, "new-worker", renewed)
@@ -1064,6 +1125,7 @@ def run(api, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("api", type=Path)
+    parser.add_argument("--cli", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    run(args.api.resolve(), args.output)
+    run(args.api.resolve(), args.output, args.cli.resolve() if args.cli else None)
