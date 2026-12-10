@@ -26,6 +26,8 @@
 //!   On first run, CITADEL_API_KEY or CITADEL_API_KEY_HASH creates the initial
 //!   admin key. After that, manage keys via POST /api/auth/keys.
 
+mod key_versions;
+
 use axum::{
     body::Bytes,
     extract::{ConnectInfo, Extension, Path, Request, State},
@@ -4354,6 +4356,7 @@ pub async fn build_app() -> Router {
         .route("/api/metrics", get(get_metrics))
         .route("/api/keys", get(list_keys_handler).post(generate_key))
         .route("/api/keys/:id", get(get_key))
+        .route("/api/v2/kms/keys/:id/versions/:version", get(key_versions::get))
         .route("/api/keys/:id/activate", post(activate_key))
         .route("/api/keys/:id/rotate", post(rotate_key))
         .route("/api/keys/:id/revoke", post(revoke_key))

@@ -383,6 +383,32 @@ paths:
         '422':
           $ref: '#/components/responses/UnprocessableEntity422'
 
+  /api/v2/kms/keys/{id}/versions/{version}:
+    get:
+      summary: Read public metadata for one native Citadel key version (read scope)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+        - { name: version, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 4294967295 } }
+      responses:
+        '200':
+          description: Version metadata at the time of this read
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, version, created_at, current]
+                properties:
+                  key_id: { type: string }
+                  version: { type: integer }
+                  created_at: { type: string }
+                  current: { type: boolean }
+        '400': { description: Invalid path parameter }
+        '401': { $ref: '#/components/responses/AuthError401' }
+        '403': { description: Credential lacks read scope }
+        '404': { description: Key or version unavailable to this caller }
+        '503': { description: Key metadata unavailable }
+
   /api/keys/{id}:
     parameters:
       - name: id

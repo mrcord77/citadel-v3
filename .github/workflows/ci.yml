@@ -112,6 +112,9 @@ jobs:
       - name: Verify the documented stored-record read and credential revocation
         run: python3 scripts/security/record_quickstart.py --binary target/debug/citadel-api
 
+      - name: Verify historical key version metadata and tenant isolation
+        run: python3 scripts/security/version_metadata.py target/debug/citadel-api
+
       - name: Verify unreadable replay storage fails initialization
         run: cargo test --locked -p citadel-keystore --lib replay_store::file_replay_tests::file_store_denied_directory_lookup_returns_err -- --ignored --exact
 
