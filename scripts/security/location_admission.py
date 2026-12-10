@@ -138,6 +138,26 @@ def restore(api,cli,root,package,require_distinct_boot=False):
             for suffix,payload in [('',{}),('/encrypt',body),('/decrypt',read)]:denials.append(t.denied('provider-parent-unavailable'+suffix,handle+suffix,payload,worker,(503,)))
         finally:parked.rename(parent)
         assert t.call('POST',handle+'/decrypt',read,worker)['plaintext_hex']==cases['plaintext_hex']
+    # Both execution-location admission and resource inheritance apply on the fallback.
+    inherited=root/'resource-policy.json'
+    ring=cases['config']['grants'][0]['ring']
+    principal=cases['config']['grants'][0]['principal']
+    def publish_denial(revision, rules):
+        pending=inherited.with_suffix('.new')
+        pending.write_text(json.dumps(dict(revision=revision,rules=rules)))
+        pending.chmod(0o600)
+        pending.replace(inherited)
+    publish_denial(1,[])
+    env['CITADEL_RESOURCE_POLICY_PATH']=str(inherited)
+    with server(api,t.data,env) as t.port:
+        assert t.call('POST',handle+'/decrypt',read,worker)['plaintext_hex']==cases['plaintext_hex']
+        publish_denial(2,[dict(resource=ring,principal=principal,effect='deny')])
+        for suffix,payload in [('',{}),('/encrypt',body),('/decrypt',read)]:
+            denials.append(t.denied('inherited-denial-on-authorized-fallback'+suffix,handle+suffix,payload,worker))
+    with server(api,t.data,env) as t.port:
+        denials.append(t.denied('inherited-denial-after-fallback-restart',handle+'/decrypt',read,worker))
+        publish_denial(3,[])
+        assert t.call('POST',handle+'/decrypt',read,worker)['plaintext_hex']==cases['plaintext_hex']
     return dict(result='PASS',phase='cold-fallback',http=t.checks,denials=denials,source_boot_id=cases['source_boot_id'],fallback_boot_id=boot,distinct_boots=boot!=cases['source_boot_id'],source_disk_absent=True,
         same_key_identity=True,exact_original_message=True,new_software_operation=True,native_admin_boundary_control=True,
         api_sha256=hashlib.sha256(api.read_bytes()).hexdigest(),cli_sha256=hashlib.sha256(cli.read_bytes()).hexdigest())
