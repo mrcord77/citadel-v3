@@ -5,7 +5,7 @@ info:
   description: |
     Post-quantum cryptographic key management server.
     Hybrid X25519 + ML-KEM-768 KEM, AES-256-GCM AEAD, ML-DSA-65 signing.
-    4-level key hierarchy: Root → Domain → KEK → DEK.
+    4-level key hierarchy: Root â†’ Domain â†’ KEK â†’ DEK.
     Non-health requests share a per-instance limit of 128 active handlers.
     Admission exhaustion returns 503 with Retry-After: 1 and an ApiError body
     (error: request capacity exhausted) before authentication or endpoint execution.
@@ -16,7 +16,8 @@ info:
     active requests through body collection and endpoint response. Exhaustion
     returns 503 with Retry-After: 1 and an ApiError body (error: active request
     capacity exhausted for this API key). Earlier rate charges are retained.
-    Limits are per instance and credential, not per tenant or across replicas.
+    Operators can additionally share an admission limit across credentials in one tenant.
+    These concurrency limits apply within each process.
 
 servers:
   - url: http://localhost:8443
@@ -479,6 +480,26 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v2/kms/tenants:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants'
+  /api/v2/kms/tenants/{tenant}:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D'
+  /api/v2/kms/tenants/{tenant}/projects:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects'
+  /api/v2/kms/tenants/{tenant}/projects/{project}:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations~1%7Blocation%7D'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations~1%7Blocation%7D~1key-rings'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations~1%7Blocation%7D~1key-rings~1%7Bring%7D'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations~1%7Blocation%7D~1key-rings~1%7Bring%7D~1keys'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys/{key}:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations~1%7Blocation%7D~1key-rings~1%7Bring%7D~1keys~1%7Bkey%7D'
   /api/v2/kms/keys/{id}/mac-sign:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
@@ -1524,7 +1545,7 @@ paths:
     post:
       summary: Decrypt data
       description: |
-        All error paths return 400 "operation failed" — no distinction between
+        All error paths return 400 "operation failed" â€” no distinction between
         auth failure, wrong key, corrupted blob, or crypto failure. This prevents
         decrypt error oracles.
       requestBody:
@@ -2259,7 +2280,7 @@ paths:
                     type: string
                   api_key:
                     type: string
-                    description: Plaintext key — shown once, never stored
+                    description: Plaintext key â€” shown once, never stored
                   name:
                     type: string
                   scopes:

@@ -207,6 +207,11 @@ jobs:
       - name: Verify retained backups preserve historical wrapping dependencies
         run: python3 scripts/security/retained_wrapping_dependencies.py target/debug/citadel-api target/debug/citadel --output "$RUNNER_TEMP/retained-wrapping-dependencies.json"
 
+      - name: Verify documented default API routes
+        run: |
+          python3 -m pip install PyYAML==6.0.3
+          python3 scripts/security/openapi_routes.py target/debug/citadel-api "$RUNNER_TEMP/default-routes.json"
+
       - name: Verify file writer fencing and managed-message recovery
         run: python3 scripts/security/file_state_recovery.py target/debug/citadel-api --cli target/debug/citadel --output "$RUNNER_TEMP/file-state-recovery.json"
 
