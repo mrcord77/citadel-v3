@@ -60,6 +60,10 @@ def run(api,cli,root,package=None):
   surviving_info=call('POST','/api/auth/keys',{'name':'surviving-creator','scopes':['manage','read','record-read','record-write'],'allowed_domains':[domain]},expected=(201,));survivor=surviving_info['api_key']
   info=call('POST','/api/auth/keys',{'name':'creator','scopes':['manage','read','record-read','record-write'],'allowed_domains':[domain]},expected=(201,));manager,manager_id=info['api_key'],info['key_id']
   reader=call('POST','/api/auth/keys',{'name':'reader','scopes':['read'],'allowed_domains':[domain]},expected=(201,))['api_key']
+  from datetime import datetime,timedelta,timezone
+  conditional=call('POST','/api/auth/keys',{'name':'conditional-record-reader','scopes':['record-read'],'allowed_domains':[domain],'validity':{'expires_at':(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()}},expected=(201,))['api_key']
+  restricted=call('GET','/api/v2/kms/key-creation-operations/unknown-operation',token=conditional,expected=(403,))
+  assert 'conditional credential' in restricted['error']
   other_domain=key('Domain',key('Root'));outsider=call('POST','/api/auth/keys',{'name':'other-domain','scopes':['manage'],'allowed_domains':[other_domain]},expected=(201,))['api_key']
   worker_info=call('POST','/api/auth/keys',{'name':'existing-handle-profile','scopes':['key-handle'],'allowed_domains':[domain]},expected=(201,));worker=worker_info['api_key']
   prefix='/api/v2/kms/tenants'

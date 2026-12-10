@@ -31,7 +31,7 @@ With inherited resource policy enabled, the parent KEK needs an eligible named b
 
 ## Inspecting an operation after caller loss
 
-`GET /api/v2/kms/key-creation-operations/OPERATION_ID` reports the durable state of the caller's original `Idempotency-Key`. Use the same credential identity that created the reservation. Each read refreshes the current manage permission and checks the original active parent, domain and configured inherited policy.
+`GET /api/v2/kms/key-creation-operations/OPERATION_ID` reports the durable state of the caller's original `Idempotency-Key`. Use the same credential identity that created the reservation. Each read preserves the original request validity limits, refreshes the current manage permission and checks the original active parent, domain and configured inherited policy. Existing conditional credentials and workload JWTs retain their qualified route restrictions.
 
 The response contains `operation_id`, `operation_type` set to `native-key-creation`, `status`, `cancellation_supported` set to `false`, and `result`. A `reserved` operation has `result` set to `null`. Its reservation may already have saved native material while confirmation or publication remains pending. A `completed` operation has `result` set to `{"key_id":"..."}` and records that creation publication finished. Activation is still a separate operation, and subsequent key lifecycle changes retain their normal effects. A poll observes the durable marker at one point during the request. Repeating the original POST resumes pending work. The marker describes the retained creation publication, and the original POST drives execution. A later failed retry can leave a previously completed marker intact.
 
