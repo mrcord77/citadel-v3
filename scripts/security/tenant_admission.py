@@ -57,4 +57,3 @@ def run(binary, store):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         run(str(Path(sys.argv[1]).resolve()), Path(directory))
-

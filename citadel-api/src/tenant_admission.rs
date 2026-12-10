@@ -80,4 +80,3 @@ mod tests {
         assert!(matches!(TenantAdmission::parse("[]").unwrap().acquire("ck_bootstrap"), Err(Denied::Unassigned)));
     }
 }
-
