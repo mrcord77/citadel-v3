@@ -1,11 +1,17 @@
 # Stage 1 default review scope
 
-This is a source review map, not an independent security assessment or a completed
-Stage 1 disposition. It describes the local API default-feature profile at base
-`1525d152451f88cd5dd772e97a2adff6afabc207` plus the preserved G06/G07 changes and
-the request-limit extraction and credential-admission continuation. Evidence:
-`../runs/request-limits-receipt.json` and `../runs/credential-admission-receipt.json`
-(relative to the repository root). No Stage 2 component is introduced.
+Reviewers can start with the native file-backed service. Code revision `1786805` includes the HTTP admission changes, managed AES, retained metadata retirement and ECDSA signing described below. The PostgreSQL, external provider and alternate cryptographic builds have separate scope and evidence. The project tracks independently assessed assurance separately from local test results.
+
+## Where to review the current native operations
+
+| Operation | API and storage boundary | Behavior exercised |
+|---|---|---|
+| Managed AES | [API](../citadel-api/src/managed_aes.rs) and [keystore](../citadel-keystore/src/managed_aes.rs) | The retained usage limit survived a stale restore. Historical keys recovered the original invoice bytes. |
+| ECDSA | [HTTP](../citadel-api/src/ecdsa_operations.rs), [authorized keystore operation](../citadel-keystore/src/ecdsa_keys.rs), [signature implementation](../citadel-signer/src/classical.rs) | OpenSSL verified both curves against the original invoice after rotation and restore. A revoked key could no longer sign. |
+| Destruction and retirement | [Version destruction](../citadel-keystore/src/version_destruction.rs), [metadata retirement](../citadel-keystore/src/keystore_retirement.rs), [retained authority](../citadel-keystore/src/revocations_retirement.rs) | Checks covered retention holds, stale or missing local files, and offline CLI behavior. |
+| PostgreSQL catalog | [Transactions](../citadel-api/src/catalog_postgres.rs) and [schema](../citadel-api/src/catalog_schema.sql) | Concurrent API requests produced one committed outcome and one durable event for each acknowledged metadata operation. Recovery of an older database snapshot has its own qualification requirement. |
+
+The [release record](releases/stage1-local.md) identifies the tested revisions, profile-specific results and dependency exceptions.
 
 ## Extracted HTTP boundary (G49/G50, A9/A2)
 
