@@ -36,6 +36,8 @@ def exercise(api, client, work):
         ("EcdsaP384", "ec-sign-p384-sha384", None),
         ("EcdsaSecp256k1", "ec-sign-secp256k1-sha256", None),
         ("RsaOaep3072Sha256", "rsa-decrypt-oaep-3072-sha256", None),
+        ("RsaPss3072Sha256", "rsa-sign-pss-3072-sha256", None),
+        ("RsaPkcs13072Sha256", "rsa-sign-pkcs1-3072-sha256", None),
     )
     checks = []
     with server(api, work / "data", env) as port:
