@@ -93,6 +93,12 @@ pub(super) fn required_scope(path: &str, method: &str) -> Option<Scope> {
         return Some(Scope::Read);
     }
     if path.starts_with("/api/v2/kms/tenants") {
+        if path
+            .strip_prefix("/api/v2/kms/tenants/")
+            .is_some_and(|relative| relative.split('/').nth(1) == Some("operations"))
+        {
+            return Some(Scope::Manage);
+        }
         return Some(if method == "POST" || method == "PATCH" {
             Scope::Manage
         } else {

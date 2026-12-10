@@ -51,7 +51,7 @@ def run(api, probe, output):
         created = True
         ready = False
         for _ in range(100):
-            response = subprocess.run(["docker", "exec", name, "pg_isready", "-U", "postgres"],
+            response = subprocess.run(["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
                                       capture_output=True)
             if response.returncode == 0:
                 ready = True
@@ -139,7 +139,7 @@ def run(api, probe, output):
                       process_a.poll() is None and process_b.poll() is None)
                 docker("start", name)
                 for _ in range(100):
-                    if subprocess.run(["docker", "exec", name, "pg_isready", "-U", "postgres"],
+                    if subprocess.run(["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
                                       capture_output=True).returncode == 0:
                         break
                     time.sleep(.1)

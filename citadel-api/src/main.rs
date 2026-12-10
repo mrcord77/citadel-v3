@@ -4271,6 +4271,21 @@ async fn main() {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "citadel_api=info,tower_http=info".into());
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--init-postgres-catalog") {
+        #[cfg(not(feature = "postgres-backend"))]
+        {
+            eprintln!("[FATAL] PostgreSQL metadata requires the postgres-backend feature");
+            std::process::exit(1);
+        }
+        #[cfg(feature = "postgres-backend")]
+        match collections::initialize_postgres_catalog() {
+            Ok(()) => return,
+            Err(error) => {
+                eprintln!("[FATAL] PostgreSQL catalog initialization failed: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
     if args.first().map(String::as_str) == Some("--init-postgres-replay") {
         #[cfg(not(feature = "postgres-backend"))]
         {

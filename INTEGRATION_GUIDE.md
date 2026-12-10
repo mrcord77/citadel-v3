@@ -1,5 +1,7 @@
 # Application integration guide
 
+Clients using the optional PostgreSQL metadata profile must retain one `Idempotency-Key` per intended create or label change and reuse it after an uncertain result. Committed metadata changes have a durable outbox event. Consumers deduplicate the immutable event ID before acknowledging its current lease. [Metadata client and consumer contract](docs/POSTGRES_CATALOG.md)
+
 Citadel exposes a managed-key HTTP API, a Rust envelope library, a CLI and an optional Linux provider service. Select the interface according to which component owns authorization, key lifecycle and persistence.
 
 Applications with a pinned external workload issuer can use [short-lived record access tokens](docs/WORKLOAD_IDENTITY.md).

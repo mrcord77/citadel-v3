@@ -19,6 +19,8 @@ For delayed native leaf-version destruction, retain independent revocation and c
 
 For one-shot scheduled key rotation on a single-writer store, enable `CITADEL_ENABLE_SCHEDULED_ROTATION=1` on the API process. Keep the host clock synchronized and retain the key metadata on restart. The service checks the scheduling credential again when the job becomes due. [Scheduling, recovery, and retry behavior](docs/SCHEDULED_ROTATION.md)
 
+For shared local PostgreSQL resource metadata, build `postgres-backend`, explicitly initialize replay and catalog components, and set `CITADEL_REPLAY_STORE=postgres` and `CITADEL_METADATA_STORE=postgres`. Preserve both database history and local authority bindings. Each local native key directory has one writer. Historical file catalogs require a qualified migration. [Transactional metadata profile](docs/POSTGRES_CATALOG.md)
+
 ## Linux file custody
 
 The local-pilot profile removes the root wrapping key from environment variables. The private raw file remains exportable and enters service memory. Provision it on the Linux filesystem with the service identity, retain an offline copy and keep its parent directory administrator controlled.

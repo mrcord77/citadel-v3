@@ -1,0 +1,379 @@
+//! Shared resource metadata, operation receipts and leased outbox delivery.
+use super::*;
+use citadel_keystore::{
+    postgres_replay::{PostgresReplayStore, StateTransaction},
+    ReplayError,
+};
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
+
+pub(super) struct Database {
+    connection: Arc<PostgresReplayStore>,
+    namespace: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct Stored {
+    digest: Vec<u8>,
+    status: u16,
+    body: serde_json::Value,
+}
+
+fn unavailable() -> Response {
+    failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "transactional resource metadata unavailable",
+    )
+}
+fn database_error() -> ReplayError {
+    ReplayError::new("transactional resource metadata unavailable")
+}
+
+fn read_catalog(
+    transaction: &mut StateTransaction<'_>,
+    namespace: &[u8],
+    lock: bool,
+) -> Result<Catalog, ReplayError> {
+    let statement = if lock {
+        "SELECT revision,payload FROM citadel_state.catalogs WHERE namespace=$1
+         AND EXISTS(SELECT 1 FROM citadel_state.catalog_enrollments WHERE namespace=$1) FOR UPDATE"
+    } else {
+        "SELECT revision,payload FROM citadel_state.catalogs WHERE namespace=$1
+         AND EXISTS(SELECT 1 FROM citadel_state.catalog_enrollments WHERE namespace=$1)"
+    };
+    let row = transaction
+        .query_opt(statement, &[&namespace])
+        .map_err(|_| database_error())?
+        .ok_or_else(database_error)?;
+    let bytes: Vec<u8> = row.get(1);
+    let mut catalog: Catalog = serde_json::from_slice(&bytes).map_err(|_| database_error())?;
+    catalog.generation = row.get(0);
+    if catalog.generation < 0 || bytes.len() > MAX_FILE_BYTES as usize {
+        return Err(database_error());
+    }
+    validate_catalog(&catalog).map_err(|_| database_error())?;
+    Ok(catalog)
+}
+
+fn receipt(
+    transaction: &mut StateTransaction<'_>,
+    namespace: &[u8],
+    operation: &Operation,
+) -> Result<Option<Stored>, ReplayError> {
+    transaction
+        .query_opt(
+            "SELECT request_digest,status,response FROM citadel_state.catalog_operations
+        WHERE namespace=$1 AND principal=$2 AND tenant=$3 AND operation_id=$4",
+            &[
+                &namespace,
+                &operation.principal,
+                &operation.tenant,
+                &operation.id,
+            ],
+        )
+        .map_err(|_| database_error())?
+        .map(|row| {
+            let status: i16 = row.get(1);
+            if status != 200 && status != 201 {
+                return Err(database_error());
+            }
+            let body = serde_json::from_slice::<serde_json::Value>(&row.get::<_, Vec<u8>>(2))
+                .map_err(|_| database_error())?;
+            Ok(Stored {
+                digest: row.get(0),
+                status: status as u16,
+                body,
+            })
+        })
+        .transpose()
+}
+
+impl Database {
+    pub fn connect() -> Result<Self, String> {
+        let connection = PostgresReplayStore::from_env().map_err(|error| error.to_string())?;
+        let namespace =
+            hex::decode(connection.state_identity().0).map_err(|_| "invalid state identity")?;
+        Ok(Self {
+            connection: Arc::new(connection),
+            namespace,
+        })
+    }
+
+    pub fn initialize() -> Result<(), String> {
+        let database = Self::connect()?;
+        let namespace = database.namespace.clone();
+        let empty = serde_json::to_vec(&Catalog {
+            schema_version: 1,
+            resources: BTreeMap::new(),
+            generation: 0,
+        })
+        .map_err(|_| "cannot encode initial catalog")?;
+        database.connection.state_transaction(move |transaction| {
+            transaction.execute("SELECT pg_advisory_xact_lock(86184004311002)", &[]).map_err(|_| database_error())?;
+            let exists: bool = transaction.query_one("SELECT to_regclass('citadel_state.catalog_schema') IS NOT NULL", &[])
+                .map_err(|_| database_error())?.get(0);
+            if !exists {
+                let partial: bool = transaction.query_one("SELECT to_regclass('citadel_state.catalogs') IS NOT NULL
+                    OR to_regclass('citadel_state.catalog_operations') IS NOT NULL
+                    OR to_regclass('citadel_state.catalog_outbox') IS NOT NULL
+                    OR to_regclass('citadel_state.catalog_enrollments') IS NOT NULL", &[]).map_err(|_| database_error())?.get(0);
+                if partial { return Err(database_error()); }
+                transaction.batch_execute(include_str!("catalog_schema.sql")).map_err(|_| database_error())?;
+            }
+            Self::validate(transaction)?;
+            let enrolled = transaction.query_opt("SELECT namespace FROM citadel_state.catalog_enrollments WHERE namespace=$1", &[&&namespace[..]])
+                .map_err(|_| database_error())?.is_some();
+            if !enrolled {
+                if transaction.query_opt("SELECT namespace FROM citadel_state.catalogs WHERE namespace=$1", &[&&namespace[..]])
+                    .map_err(|_| database_error())?.is_some() { return Err(database_error()); }
+                transaction.execute("INSERT INTO citadel_state.catalog_enrollments (namespace) VALUES ($1)", &[&&namespace[..]])
+                    .map_err(|_| database_error())?;
+                transaction.execute("INSERT INTO citadel_state.catalogs (namespace,revision,payload) VALUES ($1,0,$2)", &[&&namespace[..], &empty])
+                    .map_err(|_| database_error())?;
+            }
+            read_catalog(transaction, &namespace, false)?;
+            Ok(())
+        }).map_err(|error| error.to_string())
+    }
+
+    fn validate(transaction: &mut StateTransaction<'_>) -> Result<(), ReplayError> {
+        let version: i32 = transaction
+            .query_one(
+                "SELECT version FROM citadel_state.catalog_schema WHERE singleton=true",
+                &[],
+            )
+            .map_err(|_| database_error())?
+            .get(0);
+        if version != 1 {
+            return Err(database_error());
+        }
+        transaction
+            .query(
+                "SELECT namespace,revision,payload FROM citadel_state.catalogs LIMIT 0",
+                &[],
+            )
+            .map_err(|_| database_error())?;
+        transaction
+            .query(
+                "SELECT namespace FROM citadel_state.catalog_enrollments LIMIT 0",
+                &[],
+            )
+            .map_err(|_| database_error())?;
+        transaction.query("SELECT namespace,principal,tenant,operation_id,request_digest,status,response FROM citadel_state.catalog_operations LIMIT 0", &[])
+            .map_err(|_| database_error())?;
+        transaction.query("SELECT namespace,event_id,tenant,principal,operation_id,catalog_revision,event_type,payload,lease_owner,lease_token,lease_until,acknowledged_at
+            FROM citadel_state.catalog_outbox LIMIT 0", &[]).map_err(|_| database_error())?;
+        Ok(())
+    }
+
+    pub fn bind(&self, path: &FsPath) -> Result<(), String> {
+        let (namespace, authority) = self.connection.state_identity();
+        let expected = serde_json::json!({"backend":"postgres","version":1,"namespace":namespace,"authority":authority});
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if !metadata.is_file() || metadata.len() > 1024 {
+                    return Err("invalid PostgreSQL catalog binding".into());
+                }
+                let actual: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(path).map_err(|_| "catalog binding unavailable")?,
+                )
+                .map_err(|_| "invalid PostgreSQL catalog binding")?;
+                if actual != expected {
+                    return Err("catalog deployment identity differs or historical catalog requires migration".into());
+                }
+                Ok(())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => persist(
+                path,
+                &serde_json::to_vec(&expected).map_err(|_| "cannot encode catalog binding")?,
+            ),
+            Err(_) => Err("catalog binding unavailable".into()),
+        }
+    }
+
+    pub fn load(&self) -> Result<Catalog, Response> {
+        let namespace = self.namespace.clone();
+        self.connection
+            .state_transaction(move |transaction| {
+                Self::validate(transaction)?;
+                read_catalog(transaction, &namespace, false)
+            })
+            .map_err(|_| unavailable())
+    }
+
+    pub fn prior(&self, operation: &Operation) -> Result<Option<Response>, Response> {
+        let operation = operation.clone();
+        let namespace = self.namespace.clone();
+        let stored = self
+            .connection
+            .state_transaction(move |transaction| {
+                Self::validate(transaction)?;
+                receipt(transaction, &namespace, &operation).map(|stored| (stored, operation))
+            })
+            .map_err(|_| unavailable())?;
+        match stored {
+            (Some(stored), operation) if stored.digest == operation.digest => Ok(Some(
+                (
+                    StatusCode::from_u16(stored.status).expect("validated status"),
+                    Json(stored.body),
+                )
+                    .into_response(),
+            )),
+            (Some(_), _) => Err(failure(
+                StatusCode::CONFLICT,
+                "operation ID already has different content",
+            )),
+            (None, _) => Ok(None),
+        }
+    }
+
+    pub fn publish(
+        &self,
+        next: Catalog,
+        operation: Operation,
+        status: StatusCode,
+        body: serde_json::Value,
+    ) -> Result<(Catalog, StatusCode, serde_json::Value), Response> {
+        let bytes = serde_json::to_vec(&next).map_err(|_| unavailable())?;
+        let response = serde_json::to_vec(&body).map_err(|_| unavailable())?;
+        if bytes.len() > MAX_FILE_BYTES as usize || response.len() > 1024 * 1024 {
+            return Err(failure(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "transactional metadata capacity exceeded",
+            ));
+        }
+        let namespace = self.namespace.clone();
+        let mut random = [0u8; 16];
+        getrandom::getrandom(&mut random).map_err(|_| unavailable())?;
+        let event_id = hex::encode(random);
+        let outcome = self.connection.state_transaction(move |transaction| {
+            Self::validate(transaction)?;
+            let current = read_catalog(transaction, &namespace, true)?;
+            if let Some(stored) = receipt(transaction, &namespace, &operation)? {
+                return Ok(if stored.digest == operation.digest { Ok((current, stored.status, stored.body)) }
+                    else { Err((StatusCode::CONFLICT,"operation ID already has different content")) });
+            }
+            if current.generation != next.generation { return Ok(Err((StatusCode::CONFLICT,"shared catalog revision changed"))); }
+            let count: i64 = transaction.query_one("SELECT count(*) FROM citadel_state.catalog_operations WHERE namespace=$1", &[&&namespace[..]])
+                .map_err(|_| database_error())?.get(0);
+            if count >= 10_000 { return Ok(Err((StatusCode::INSUFFICIENT_STORAGE,"operation ledger capacity exceeded"))); }
+            let Some(generation) = current.generation.checked_add(1) else { return Ok(Err((StatusCode::CONFLICT,"catalog revision exhausted"))); };
+            transaction.execute("UPDATE citadel_state.catalogs SET revision=$2,payload=$3 WHERE namespace=$1",
+                                &[&&namespace[..], &generation, &bytes]).map_err(|_| database_error())?;
+            transaction.execute("INSERT INTO citadel_state.catalog_operations (namespace,principal,tenant,operation_id,request_digest,status,response)
+                VALUES ($1,$2,$3,$4,$5,$6,$7)", &[&&namespace[..], &operation.principal, &operation.tenant,
+                &operation.id, &&operation.digest[..], &(status.as_u16() as i16), &response]).map_err(|_| database_error())?;
+            let event_type = if status == StatusCode::CREATED { "resource.created" } else { "resource.updated" };
+            transaction.execute("INSERT INTO citadel_state.catalog_outbox (namespace,event_id,tenant,principal,operation_id,catalog_revision,event_type,payload)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", &[&&namespace[..], &event_id, &operation.tenant,
+                &operation.principal, &operation.id, &generation, &event_type, &response]).map_err(|_| database_error())?;
+            let mut next = next;
+            next.generation = generation;
+            Ok(Ok((next, status.as_u16(), body)))
+        }).map_err(|_| unavailable())?;
+        outcome
+            .map(|(catalog, status, body)| {
+                (
+                    catalog,
+                    StatusCode::from_u16(status).expect("validated status"),
+                    body,
+                )
+            })
+            .map_err(|(status, message)| failure(status, message))
+    }
+
+    pub fn operation(
+        &self,
+        principal: String,
+        tenant: String,
+        id: String,
+    ) -> Result<serde_json::Value, Response> {
+        let namespace = self.namespace.clone();
+        let operation = Operation {
+            id: id.clone(),
+            principal,
+            tenant,
+            digest: Vec::new(),
+        };
+        let stored = self
+            .connection
+            .state_transaction(move |transaction| {
+                Self::validate(transaction)?;
+                receipt(transaction, &namespace, &operation)
+            })
+            .map_err(|_| unavailable())?
+            .ok_or_else(|| failure(StatusCode::NOT_FOUND, "operation missing"))?;
+        Ok(
+            serde_json::json!({"operation_id":id,"status":"completed","response_status":stored.status,"response":stored.body}),
+        )
+    }
+
+    pub fn claim(
+        &self,
+        tenant: String,
+        owner: String,
+        seconds: u32,
+    ) -> Result<serde_json::Value, Response> {
+        let namespace = self.namespace.clone();
+        let mut token = [0u8; 16];
+        getrandom::getrandom(&mut token).map_err(|_| unavailable())?;
+        self.connection.state_transaction(move |transaction| {
+            Self::validate(transaction)?;
+            let row = transaction.query_opt("WITH candidate AS (
+                SELECT event_id FROM citadel_state.catalog_outbox
+                WHERE namespace=$1 AND tenant=$2 AND acknowledged_at IS NULL
+                  AND (lease_until IS NULL OR lease_until<=clock_timestamp())
+                ORDER BY catalog_revision,event_id FOR UPDATE SKIP LOCKED LIMIT 1)
+                UPDATE citadel_state.catalog_outbox AS events
+                SET lease_owner=$3,lease_token=$4,lease_until=clock_timestamp()+$5*interval '1 second'
+                FROM candidate WHERE events.namespace=$1 AND events.event_id=candidate.event_id
+                RETURNING events.event_id,events.operation_id,events.event_type,events.payload,
+                          EXTRACT(EPOCH FROM events.lease_until)::double precision",
+                &[&&namespace[..], &tenant, &owner, &&token[..], &(seconds as f64)])
+                .map_err(|_| database_error())?;
+            match row {
+                None => Ok(serde_json::json!({"event":null})),
+                Some(row) => {
+                    let payload: serde_json::Value = serde_json::from_slice(&row.get::<_,Vec<u8>>(3)).map_err(|_| database_error())?;
+                    Ok(serde_json::json!({"event": {"event_id":row.get::<_,String>(0),"operation_id":row.get::<_,String>(1),
+                        "event_type":row.get::<_,String>(2),"payload":payload},"lease_token":hex::encode(token),
+                        "lease_expires_at_unix":row.get::<_,f64>(4)}))
+                }
+            }
+        }).map_err(|_| unavailable())
+    }
+
+    pub fn acknowledge(
+        &self,
+        tenant: String,
+        owner: String,
+        event_id: String,
+        token: Vec<u8>,
+    ) -> Result<(), Response> {
+        let namespace = self.namespace.clone();
+        let result = self.connection.state_transaction(move |transaction| {
+            Self::validate(transaction)?;
+            let row = transaction.query_opt("SELECT lease_owner,lease_token,lease_until>clock_timestamp(),acknowledged_at IS NOT NULL
+                FROM citadel_state.catalog_outbox WHERE namespace=$1 AND tenant=$2 AND event_id=$3 FOR UPDATE",
+                &[&&namespace[..], &tenant, &event_id]).map_err(|_| database_error())?;
+            let Some(row) = row else { return Ok(false); };
+            let actual_token: Option<Vec<u8>> = row.get(1);
+            let token_matches = actual_token.as_ref().is_some_and(|actual| bool::from(actual.ct_eq(&token)));
+            if row.get::<_,Option<String>>(0).as_ref() != Some(&owner) || !token_matches { return Ok(false); }
+            if row.get::<_,bool>(3) { return Ok(true); }
+            if row.get::<_,Option<bool>>(2) != Some(true) { return Ok(false); }
+            transaction.execute("UPDATE citadel_state.catalog_outbox SET acknowledged_at=clock_timestamp()
+                WHERE namespace=$1 AND tenant=$2 AND event_id=$3", &[&&namespace[..], &tenant, &event_id])
+                .map_err(|_| database_error())?;
+            Ok(true)
+        }).map_err(|_| unavailable())?;
+        if result {
+            Ok(())
+        } else {
+            Err(failure(
+                StatusCode::CONFLICT,
+                "outbox lease missing, expired or owned by another worker",
+            ))
+        }
+    }
+}
