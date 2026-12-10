@@ -13,7 +13,13 @@ import tempfile
 
 
 def observation(raw):
-    value = json.loads(raw)
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("duplicate checkpoint field")
+        return fields
+
+    value = json.loads(raw, object_pairs_hook=unique_fields)
     if (not isinstance(value, dict) or set(value) != {"record_count", "sha256"}
             or type(value["record_count"]) is not int or not 0 < value["record_count"] < 2**64
             or not isinstance(value["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", value["sha256"])):
