@@ -415,7 +415,7 @@ mod rate_accounting {
     use super::*;
 
     async fn app() -> Router {
-        test_app_with_limits("2", "0").await
+        test_app_with_limits(2, 0.0).await
     }
 
     async fn call(app: &Router, n: u8, authenticated: bool, path: &str) -> Response {

@@ -3360,12 +3360,21 @@ fn bootstrap_api_keys(data_dir: &str) -> (ApiKeyStore, String) {
 /// Returns the configured Router ready for serving or in-process testing.
 #[allow(dead_code)]
 pub async fn build_app() -> Router {
+    let data_dir = std::env::var("CITADEL_DATA_DIR").unwrap_or_else(|_| "./citadel-data".into());
+    let (rate_rps, rate_burst) = rate_limit_config(
+        std::env::var("CITADEL_RATE_LIMIT_RPS"),
+        std::env::var("CITADEL_RATE_LIMIT_BURST"),
+    )
+    .expect("invalid rate limiter configuration");
+    build_app_for_store(data_dir, rate_rps, rate_burst).await
+}
+
+async fn build_app_for_store(data_dir: String, rate_rps: f64, rate_burst: u32) -> Router {
     #[cfg(not(target_os = "linux"))]
     assert!(
         std::env::var_os("CITADEL_REQUIRE_CUSTODY_APPROVAL").is_none(),
         "custody approval requires Linux"
     );
-    let data_dir = std::env::var("CITADEL_DATA_DIR").unwrap_or_else(|_| "./citadel-data".into());
     std::fs::create_dir_all(&data_dir).expect("cannot create data directory");
     #[cfg(target_os = "linux")]
     let anchor = custody_approval::anchor(std::path::Path::new(&data_dir))
@@ -3388,11 +3397,6 @@ pub async fn build_app() -> Router {
     let seed_demo = std::env::var("CITADEL_SEED_DEMO")
         .map(|v| v == "true")
         .unwrap_or(false);
-    let (rate_rps, rate_burst) = rate_limit_config(
-        std::env::var("CITADEL_RATE_LIMIT_RPS"),
-        std::env::var("CITADEL_RATE_LIMIT_BURST"),
-    )
-    .expect("invalid rate limiter configuration");
 
     let tenant_admission =
         tenant_admission::TenantAdmission::configured().expect("invalid tenant admission policy");
@@ -4344,41 +4348,31 @@ mod integration {
 
     /// Build a test router: dev mode, memory replay, known API key.
     async fn test_app() -> Router {
-        test_app_with_limits("10000", "1000").await
+        test_app_with_limits(10000, 1000.0).await
     }
 
-    async fn test_app_with_limits(burst: &str, rps: &str) -> Router {
-        let tmp = std::env::temp_dir().join(format!(
-            "citadel-itest-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .subsec_nanos()
-        ));
-        std::fs::create_dir_all(&tmp).unwrap();
+    async fn test_app_with_limits(burst: u32, rps: f64) -> Router {
+        let directory = std::env::temp_dir().join(generate_key_id());
+        test_app_in(&directory, burst, rps).await
+    }
 
+    async fn test_app_in(directory: &std::path::Path, burst: u32, rps: f64) -> Router {
         std::env::set_var("CITADEL_ENV", "development");
         std::env::set_var("CITADEL_ALLOW_PLAINTEXT_KEYS", "1");
         std::env::set_var("CITADEL_MASTER_KEY", MASTER_KEY);
         std::env::set_var("CITADEL_API_KEY_HASH", test_key_hash());
-        std::env::set_var("CITADEL_DATA_DIR", tmp.to_str().unwrap());
         std::env::set_var("CITADEL_SEED_DEMO", "false");
         // Memory replay is fine for tests
         std::env::remove_var("CITADEL_REPLAY_STORE");
-        // P312: Test apps always get permissive rate limiting so domain test setup
-        // (11+ requests in build_two_domain_hierarchy) is never rate-limited.
-        std::env::set_var("CITADEL_RATE_LIMIT_BURST", burst);
-        std::env::set_var("CITADEL_RATE_LIMIT_RPS", rps);
-
-        build_app().await
+        build_app_for_store(directory.to_str().unwrap().to_owned(), rps, burst).await
     }
 
     #[tokio::test]
     async fn dropping_router_releases_its_catalog_without_stopping_runtime() {
-        let first = test_app().await;
+        let directory = std::env::temp_dir().join(generate_key_id());
+        let first = test_app_in(&directory, 10000, 1000.0).await;
         drop(first);
-        let reopened = build_app().await;
+        let reopened = test_app_in(&directory, 10000, 1000.0).await;
         let response = reopened.oneshot(req_get("/health")).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
     }
@@ -4897,21 +4891,7 @@ mod integration {
     /// must eventually hit the limit.
     #[tokio::test]
     async fn it_rate_limit_activates_under_spam() {
-        // P312: test_app() now sets burst=10000 (to protect domain tests).
-        // This test needs low burst — bypass test_app() and build directly.
-        let _env_guard = API_ENV_LOCK.lock().unwrap();
-        let tmp = std::env::temp_dir().join(format!("citadel-ratelimit-{}", std::process::id()));
-        std::fs::create_dir_all(&tmp).unwrap();
-        std::env::set_var("CITADEL_ENV", "development");
-        std::env::set_var("CITADEL_ALLOW_PLAINTEXT_KEYS", "1");
-        std::env::set_var("CITADEL_MASTER_KEY", MASTER_KEY);
-        std::env::set_var("CITADEL_API_KEY_HASH", test_key_hash());
-        std::env::set_var("CITADEL_DATA_DIR", tmp.to_str().unwrap());
-        std::env::set_var("CITADEL_SEED_DEMO", "false");
-        std::env::remove_var("CITADEL_REPLAY_STORE");
-        std::env::set_var("CITADEL_RATE_LIMIT_BURST", "3");
-        std::env::set_var("CITADEL_RATE_LIMIT_RPS", "1");
-        let app = build_app().await;
+        let app = test_app_with_limits(3, 1.0).await;
         let mut got_429 = false;
         for _ in 0..60 {
             let resp = app.clone().oneshot(req_get("/api/status")).await.unwrap();
@@ -4930,20 +4910,7 @@ mod integration {
     /// Spamming wrong API keys must be rate-limited, not just rejected with 401.
     #[tokio::test]
     async fn it_wrong_key_spam_is_rate_limited() {
-        // P312: test_app() sets burst=10000 — bypass it and build directly with low burst.
-        let _env_guard = API_ENV_LOCK.lock().unwrap();
-        let tmp = std::env::temp_dir().join(format!("citadel-wrongspam-{}", std::process::id()));
-        std::fs::create_dir_all(&tmp).unwrap();
-        std::env::set_var("CITADEL_ENV", "development");
-        std::env::set_var("CITADEL_ALLOW_PLAINTEXT_KEYS", "1");
-        std::env::set_var("CITADEL_MASTER_KEY", MASTER_KEY);
-        std::env::set_var("CITADEL_API_KEY_HASH", test_key_hash());
-        std::env::set_var("CITADEL_DATA_DIR", tmp.to_str().unwrap());
-        std::env::set_var("CITADEL_SEED_DEMO", "false");
-        std::env::remove_var("CITADEL_REPLAY_STORE");
-        std::env::set_var("CITADEL_RATE_LIMIT_BURST", "3");
-        std::env::set_var("CITADEL_RATE_LIMIT_RPS", "1");
-        let app = build_app().await;
+        let app = test_app_with_limits(3, 1.0).await;
         let mut got_rate_limited = false;
         for i in 0..60 {
             let fake_key = format!("wrong-key-{}", i);
@@ -4983,12 +4950,7 @@ mod integration {
     /// Step 3: Race between key activation and first encrypt -- no panic or hang.
     #[tokio::test]
     async fn it_concurrent_encrypt_decrypt_is_safe() {
-        // Raise rate limit before building app -- 50+ requests would hit default burst=50
-        // Reset after test to not affect other tests
-        std::env::set_var("CITADEL_RATE_LIMIT_BURST", "500");
-        std::env::set_var("CITADEL_RATE_LIMIT_RPS", "200");
         let app = test_app().await;
-        // Note: env vars will be reset at end of test via remove_var
 
         // P213 fix: Build correct hierarchy Root → Domain → KEK → DEK
         let root_r = app
@@ -5208,10 +5170,6 @@ mod integration {
             StatusCode::OK,
             "encrypt after activation must succeed"
         );
-
-        // Reset rate limit env vars so other tests run with default burst=50
-        std::env::remove_var("CITADEL_RATE_LIMIT_BURST");
-        std::env::remove_var("CITADEL_RATE_LIMIT_RPS");
     }
 
     /// P192 -- API key lifecycle: second key creation, revocation, rotation, scope isolation.
@@ -5383,8 +5341,6 @@ mod integration {
     /// Exactly 1 must succeed. All others must fail with opaque error. No panics. No 5xx.
     #[tokio::test]
     async fn it_replay_spam_concurrency_is_safe() {
-        std::env::set_var("CITADEL_RATE_LIMIT_BURST", "500");
-        std::env::set_var("CITADEL_RATE_LIMIT_RPS", "200");
         let app = test_app().await;
 
         // P213 fix: Build correct hierarchy Root → Domain → KEK → DEK
@@ -5571,9 +5527,6 @@ mod integration {
             variant_5xx, 0,
             "mixed wrong-AAD variants must not produce unexpected 5xx"
         );
-
-        std::env::remove_var("CITADEL_RATE_LIMIT_BURST");
-        std::env::remove_var("CITADEL_RATE_LIMIT_RPS");
     }
 
     /// P209 — Scope enforcement: verify required_scope() + has_scope() gate correctly.
