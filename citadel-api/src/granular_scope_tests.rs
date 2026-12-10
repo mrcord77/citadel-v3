@@ -271,5 +271,6 @@ mod creation_operation_status {
         assert!(!has_scope(&[Scope::Read], &scope));
         assert!(!has_scope(&[Scope::KeyHandle], &scope));
         assert!(has_scope(&[Scope::Manage], &scope));
+        assert!(!crate::credential_conditions::supports_path("/api/v2/kms/key-creation-operations/retry-1", "GET"));
     }
 }

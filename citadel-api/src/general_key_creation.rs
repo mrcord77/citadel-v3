@@ -295,12 +295,8 @@ pub(super) async fn status(
             _ => return failure(StatusCode::NOT_FOUND, "key creation operation unavailable"),
         }
     };
-    if let Err(response) = current(
-        &state,
-        &refreshed,
-        &KeyId::new(&reservation.request.parent_key),
-    )
-    .await
+    if let Err(response) =
+        current(&state, &auth, &KeyId::new(&reservation.request.parent_key)).await
     {
         return response;
     }
