@@ -20,6 +20,8 @@ For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{recor
 
 ## Architecture
 
+The single-writer Linux profile supports one-shot scheduled key rotation. An authorized application can keep reading historical records after rotation. Operators can inspect a stopped store and a separately restored backup for child keys that depend on a particular wrapping-key version. [Scheduled rotation](docs/SCHEDULED_ROTATION.md) · [Dependency inspection](docs/NATIVE_DEPENDENCIES.md)
+
 | Profile | Protection and dependencies |
 | --- | --- |
 | Default record API | A3 uses X25519 + ML-KEM-768. A4 uses P-384 + ML-KEM-1024. Both use AES-256-GCM. Citadel manages key generation, versions, rotation, revocation and the wrapping hierarchy. |

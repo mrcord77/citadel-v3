@@ -9,6 +9,7 @@
 //! citadel key graph                  — display hierarchy tree
 //! citadel key generate               — create a new key
 //! citadel key inspect <id>           — show key details
+//! citadel key dependents <id> --version N — inspect direct native version references
 //! citadel key rotate <id>            — rotate a key
 //! citadel key revoke <id>            — revoke a key
 //! citadel key destroy <id>           — destroy a key
@@ -136,6 +137,12 @@ async fn main() {
 
     let cli = Cli::parse();
     let ctx = CliContext::new(cli.data_dir, cli.output.as_deref().unwrap_or("text"));
+
+    // This read-only query acquires its own exclusive existing fences. It must
+    // precede bootstrap/custody dispatch and the ordinary shared directory lease.
+    if let Commands::Key { action: key::KeyAction::Dependents { id, version } } = &cli.command {
+        std::process::exit(commands::dependents::run(&ctx, id, *version));
+    }
 
     #[cfg(target_os = "linux")]
     let _rekey_guard =

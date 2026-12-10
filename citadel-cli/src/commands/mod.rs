@@ -3,6 +3,7 @@
 pub mod audit;
 pub mod backup;
 pub mod doctor;
+pub mod dependents;
 pub mod key;
 pub mod migrate;
 pub mod replay;

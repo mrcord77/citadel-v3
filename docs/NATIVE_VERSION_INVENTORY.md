@@ -1,5 +1,9 @@
 # Native version inventory
 
+For an offline, version-specific view of populated child wrapping references, use
+the [direct native dependency query](NATIVE_DEPENDENCIES.md). Its declared scope
+and retirement limits apply separately from the dispatch inventory below.
+
 The v2 KMS version GET and list responses add an `inventory` object containing
 typed `purpose` and `algorithm` identifiers. These describe native dispatch,
 not Google algorithm equivalence, provider availability, authorization, custody,

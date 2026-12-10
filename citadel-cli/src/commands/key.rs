@@ -20,6 +20,15 @@ pub enum KeyAction {
         id: String,
     },
 
+    /// Inspect direct native version references in one offline fenced Linux store.
+    Dependents {
+        /// Exact canonical key ID (32 lowercase hexadecimal characters).
+        id: String,
+        /// Existing parent version to inspect.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        version: u32,
+    },
+
     /// Generate a new key.
     Generate {
         /// Human-readable name.
@@ -95,6 +104,7 @@ pub async fn run(ctx: &CliContext, action: KeyAction) -> i32 {
     match action {
         KeyAction::Graph => cmd_graph(ctx).await,
         KeyAction::Inspect { id } => cmd_inspect(ctx, &id).await,
+        KeyAction::Dependents { id, version } => super::dependents::run(ctx, &id, version),
         KeyAction::Generate {
             name,
             key_type,

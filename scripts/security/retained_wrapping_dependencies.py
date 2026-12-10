@@ -104,6 +104,12 @@ def exercise(api, cli, output=None):
 
         for label, directory in (("Live migrated store", live), ("Separate backup restore", restored)):
             with server(api, directory, env) as port:
+                busy = subprocess.run(
+                    [cli, "--output", "json", "key", "dependents", source, "--version", "1"],
+                    env=dict(env, CITADEL_DATA_DIR=str(directory)), capture_output=True, timeout=10,
+                )
+                check(label + " refuses dependency inspection while its service owns the store",
+                      busy.returncode != 0 and not busy.stdout.strip())
                 for blob, text in records:
                     result = call(port, "POST", "/api/v1/records/invoice/decrypt", dict(fields, blob=blob))
                     check(label + " recovers exact original version " + str(blob["key_version"]),
@@ -111,6 +117,16 @@ def exercise(api, cli, output=None):
 
         original_hashes = dict(live=inventory_hashes(live / "keys"),
                                restored=inventory_hashes(restored / "keys"))
+        for directory, label in ((live, "Live"), (restored, "Retained")):
+            for version in (1, 2):
+                offline(directory, "--output", "json", "key", "dependents", source, "--version", str(version))
+                result = json.loads(commands[-1]["stdout"])
+                expected = [] if directory == live else [(leaf, version)]
+                actual = [(item["key_id"], item["key_version"]) for item in result["dependents"]]
+                check(f"{label} CLI reports the exact dependents of original wrapping version {version}",
+                      result["key_id"] == source and result["version"] == version and actual == expected)
+                check(f"{label} CLI leaves retirement undecided for version {version}",
+                      result["retirement_decision"] == "not_assessed")
         live_rows = export(live / "keys")
         retained_rows = export(restored / "keys")
         # The provider-version filter is irrelevant to these ordinary software
