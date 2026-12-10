@@ -64,3 +64,5 @@ rotation. The command pages through known ring bindings and makes one authorized
 version lookup per key. An inaccessible page or changed primary aborts the report.
 Unbound keys and offline archives require separate inventory. Observations
 span multiple requests and do not form a transactional snapshot.
+
+The optional PostgreSQL metadata profile shares this catalog through transactions, durable idempotency receipts and a leased outbox. It requires explicit initialization and Idempotency-Key headers on mutations. Existing file catalogs require a qualified migration. See [transactional metadata](POSTGRES_CATALOG.md).

@@ -1,6 +1,11 @@
 //! Versioned metadata collections. A tenant is explicitly bound to an existing Domain key.
 use super::*;
 use axum::extract::{OriginalUri, Query};
+use axum::http::HeaderMap;
+use sha2::Digest;
+#[cfg(feature = "postgres-backend")]
+#[path = "catalog_postgres.rs"]
+mod postgres;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path as FsPath, PathBuf};
@@ -27,6 +32,18 @@ pub(super) struct Resource {
 struct Catalog {
     schema_version: u32,
     resources: BTreeMap<String, Resource>,
+    #[serde(skip)]
+    #[cfg_attr(not(feature = "postgres-backend"), allow(dead_code))]
+    generation: i64,
+}
+
+#[derive(Clone)]
+#[cfg_attr(not(feature = "postgres-backend"), allow(dead_code))]
+struct Operation {
+    id: String,
+    principal: String,
+    tenant: String,
+    digest: Vec<u8>,
 }
 
 pub(super) struct Store {
@@ -34,6 +51,8 @@ pub(super) struct Store {
     path: PathBuf,
     catalog: Mutex<Catalog>,
     unavailable: AtomicBool,
+    #[cfg(feature = "postgres-backend")]
+    postgres: Option<postgres::Database>,
 }
 
 impl Store {
@@ -52,10 +71,45 @@ impl Store {
             .try_lock()
             .map_err(|_| "resource catalog already has a writer")?;
         let path = directory.join("resource-collections.json");
+        let mode = match std::env::var("CITADEL_METADATA_STORE") {
+            Ok(mode) => mode,
+            Err(std::env::VarError::NotPresent) => "file".into(),
+            Err(_) => return Err("invalid metadata store configuration".into()),
+        };
+        if mode != "file" && mode != "postgres" {
+            return Err("unsupported metadata store".into());
+        }
+        #[cfg(not(feature = "postgres-backend"))]
+        if mode == "postgres" {
+            return Err("PostgreSQL metadata requires postgres-backend feature".into());
+        }
+        #[cfg(feature = "postgres-backend")]
+        let postgres = if mode == "postgres" {
+            if std::env::var("CITADEL_REPLAY_STORE").as_deref() != Ok("postgres") {
+                return Err(
+                    "PostgreSQL metadata requires enrolled PostgreSQL replay authority".into(),
+                );
+            }
+            let database = postgres::Database::connect()?;
+            let catalog = database
+                .load()
+                .map_err(|_| "PostgreSQL resource catalog unavailable")?;
+            database.bind(&path)?;
+            return Ok(Self {
+                _lease: lease,
+                path,
+                catalog: Mutex::new(catalog),
+                unavailable: AtomicBool::new(false),
+                postgres: Some(database),
+            });
+        } else {
+            None
+        };
         let catalog = match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Catalog {
                 schema_version: 1,
                 resources: BTreeMap::new(),
+                generation: 0,
             },
             Err(e) => return Err(e.to_string()),
             Ok(meta) => {
@@ -72,7 +126,106 @@ impl Store {
             path,
             catalog: Mutex::new(catalog),
             unavailable: AtomicBool::new(false),
+            #[cfg(feature = "postgres-backend")]
+            postgres,
         })
+    }
+
+    fn is_postgres(&self) -> bool {
+        #[cfg(feature = "postgres-backend")]
+        {
+            self.postgres.is_some()
+        }
+        #[cfg(not(feature = "postgres-backend"))]
+        {
+            false
+        }
+    }
+
+    fn refresh(&self, catalog: &mut Catalog) -> Result<(), Response> {
+        #[cfg(feature = "postgres-backend")]
+        if let Some(database) = &self.postgres {
+            *catalog = database.load()?;
+        }
+        let _ = catalog;
+        Ok(())
+    }
+
+    fn operation(
+        &self,
+        headers: &HeaderMap,
+        auth: &AuthContext,
+        tenant: &str,
+        method: &str,
+        path: &str,
+        body: serde_json::Value,
+    ) -> Result<Option<Operation>, Response> {
+        if !self.is_postgres() {
+            return Ok(None);
+        }
+        if headers.get_all("idempotency-key").iter().count() != 1 {
+            return Err(failure(
+                StatusCode::BAD_REQUEST,
+                "exactly one Idempotency-Key is required",
+            ));
+        }
+        let id = headers
+            .get("idempotency-key")
+            .and_then(|value| value.to_str().ok())
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 128
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+            .ok_or_else(|| {
+                failure(
+                    StatusCode::BAD_REQUEST,
+                    "a valid Idempotency-Key is required for transactional metadata",
+                )
+            })?;
+        let digest = sha2::Sha256::digest(
+            serde_json::to_vec(&serde_json::json!({"method":method,"path":path,"body":body}))
+                .map_err(|_| failure(StatusCode::BAD_REQUEST, "cannot encode operation"))?,
+        )
+        .to_vec();
+        Ok(Some(Operation {
+            id: id.into(),
+            principal: auth.key_id.clone(),
+            tenant: tenant.into(),
+            digest,
+        }))
+    }
+
+    fn prior(&self, operation: &Option<Operation>) -> Result<Option<Response>, Response> {
+        #[cfg(feature = "postgres-backend")]
+        if let (Some(database), Some(operation)) = (&self.postgres, operation) {
+            return database.prior(operation);
+        }
+        let _ = operation;
+        Ok(None)
+    }
+
+    fn publish(
+        &self,
+        catalog: Catalog,
+        operation: Option<Operation>,
+        status: StatusCode,
+        body: serde_json::Value,
+    ) -> Result<(Catalog, StatusCode, serde_json::Value), Response> {
+        #[cfg(feature = "postgres-backend")]
+        if let Some(database) = &self.postgres {
+            return database.publish(
+                catalog,
+                operation
+                    .ok_or_else(|| failure(StatusCode::BAD_REQUEST, "missing operation ID"))?,
+                status,
+                body,
+            );
+        }
+        let _ = operation;
+        self.commit(catalog).map(|catalog| (catalog, status, body))
     }
 
     fn commit(&self, catalog: Catalog) -> Result<Catalog, Response> {
@@ -337,7 +490,7 @@ async fn authorize(
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Create {
     id: String,
@@ -345,7 +498,7 @@ pub(super) struct Create {
     labels: BTreeMap<String, String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Patch {
     expected_revision: u64,
@@ -367,6 +520,7 @@ async fn create(
     State(state): State<Shared>,
     Extension(auth): Extension<AuthContext>,
     OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
     Json(body): Json<Create>,
 ) -> Response {
     let mut target = match target(uri.path(), true) {
@@ -376,6 +530,10 @@ async fn create(
     if !identifier(&body.id) || !labels_valid(&body.labels) {
         return failure(StatusCode::BAD_REQUEST, "invalid resource ID or labels");
     }
+    let request_body = match serde_json::to_value(&body) {
+        Ok(body) => body,
+        Err(_) => return failure(StatusCode::BAD_REQUEST, "invalid operation body"),
+    };
     target.id = body.id;
     target.name.push('/');
     target.name.push_str(&target.id);
@@ -385,6 +543,25 @@ async fn create(
     let mut catalog = state.collections.catalog.lock().await;
     if let Err(e) = authorize(&state, &auth, Some(&target.tenant), true).await {
         return e;
+    }
+    let operation = match state.collections.operation(
+        &headers,
+        &auth,
+        &target.tenant,
+        "POST",
+        uri.path(),
+        request_body,
+    ) {
+        Ok(operation) => operation,
+        Err(error) => return error,
+    };
+    if let Err(error) = state.collections.refresh(&mut catalog) {
+        return error;
+    }
+    match state.collections.prior(&operation) {
+        Ok(Some(response)) => return response,
+        Ok(None) => {}
+        Err(error) => return error,
     }
     if catalog.resources.contains_key(&target.name) {
         return failure(StatusCode::CONFLICT, "resource already exists");
@@ -432,10 +609,13 @@ async fn create(
         Ok(value) => value,
         Err(error) => return error,
     };
-    match state.collections.commit(next) {
-        Ok(next) => {
+    match state
+        .collections
+        .publish(next, operation, StatusCode::CREATED, view)
+    {
+        Ok((next, status, body)) => {
             *catalog = next;
-            (StatusCode::CREATED, Json(view)).into_response()
+            (status, Json(body)).into_response()
         }
         Err(e) => e,
     }
@@ -450,9 +630,12 @@ async fn get_resource(
         Ok(t) => t,
         Err(e) => return e,
     };
-    let catalog = state.collections.catalog.lock().await;
+    let mut catalog = state.collections.catalog.lock().await;
     if let Err(e) = authorize(&state, &auth, Some(&target.tenant), false).await {
         return e;
+    }
+    if let Err(error) = state.collections.refresh(&mut catalog) {
+        return error;
     }
     match catalog.resources.get(&target.name) {
         Some(resource) => match resource_view(&state, resource).await {
@@ -467,6 +650,7 @@ async fn patch_resource(
     State(state): State<Shared>,
     Extension(auth): Extension<AuthContext>,
     OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
     Json(body): Json<Patch>,
 ) -> Response {
     let target = match target(uri.path(), false) {
@@ -479,6 +663,29 @@ async fn patch_resource(
     let mut catalog = state.collections.catalog.lock().await;
     if let Err(e) = authorize(&state, &auth, Some(&target.tenant), true).await {
         return e;
+    }
+    let request_body = match serde_json::to_value(&body) {
+        Ok(body) => body,
+        Err(_) => return failure(StatusCode::BAD_REQUEST, "invalid operation body"),
+    };
+    let operation = match state.collections.operation(
+        &headers,
+        &auth,
+        &target.tenant,
+        "PATCH",
+        uri.path(),
+        request_body,
+    ) {
+        Ok(operation) => operation,
+        Err(error) => return error,
+    };
+    if let Err(error) = state.collections.refresh(&mut catalog) {
+        return error;
+    }
+    match state.collections.prior(&operation) {
+        Ok(Some(response)) => return response,
+        Ok(None) => {}
+        Err(error) => return error,
     }
     let Some(old) = catalog.resources.get(&target.name) else {
         return failure(StatusCode::NOT_FOUND, "resource missing");
@@ -498,10 +705,13 @@ async fn patch_resource(
         Ok(value) => value,
         Err(error) => return error,
     };
-    match state.collections.commit(next) {
-        Ok(next) => {
+    match state
+        .collections
+        .publish(next, operation, StatusCode::OK, view)
+    {
+        Ok((next, status, body)) => {
             *catalog = next;
-            Json(view).into_response()
+            (status, Json(body)).into_response()
         }
         Err(e) => e,
     }
@@ -523,7 +733,7 @@ async fn list(
     {
         return failure(StatusCode::BAD_REQUEST, "invalid page size or token");
     }
-    let catalog = state.collections.catalog.lock().await;
+    let mut catalog = state.collections.catalog.lock().await;
     let current = match authorize(
         &state,
         &auth,
@@ -535,6 +745,9 @@ async fn list(
         Ok(a) => a,
         Err(e) => return e,
     };
+    if let Err(error) = state.collections.refresh(&mut catalog) {
+        return error;
+    }
     if target
         .parent
         .as_ref()
@@ -613,5 +826,149 @@ pub(super) fn routes() -> Router<Shared> {
             get(get_resource).patch(patch_resource),
         );
     }
+    #[cfg(feature = "postgres-backend")]
+    let router = router
+        .route(
+            "/api/v2/kms/tenants/:tenant/operations/:operation",
+            get(get_operation),
+        )
+        .route(
+            "/api/v2/kms/tenants/:tenant/outbox/claim",
+            axum::routing::post(claim_outbox),
+        )
+        .route(
+            "/api/v2/kms/tenants/:tenant/outbox/:event/ack",
+            axum::routing::post(acknowledge_outbox),
+        );
     router
+}
+
+#[cfg(feature = "postgres-backend")]
+pub(super) fn initialize_postgres_catalog() -> Result<(), String> {
+    postgres::Database::initialize()
+}
+
+#[cfg(feature = "postgres-backend")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClaimOutbox {
+    worker_id: String,
+    lease_seconds: u32,
+}
+
+#[cfg(feature = "postgres-backend")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AckOutbox {
+    worker_id: String,
+    lease_token: String,
+}
+
+#[cfg(feature = "postgres-backend")]
+fn database(state: &Shared) -> Result<&postgres::Database, Response> {
+    state.collections.postgres.as_ref().ok_or_else(|| {
+        failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL metadata is required",
+        )
+    })
+}
+
+#[cfg(feature = "postgres-backend")]
+fn worker_owner(auth: &AuthContext, worker: &str) -> Result<String, Response> {
+    if !identifier(worker) {
+        return Err(failure(StatusCode::BAD_REQUEST, "invalid outbox worker ID"));
+    }
+    Ok(hex::encode(sha2::Sha256::digest(
+        serde_json::to_vec(&(auth.key_id.as_str(), worker))
+            .map_err(|_| failure(StatusCode::BAD_REQUEST, "invalid worker identity"))?,
+    )))
+}
+
+#[cfg(feature = "postgres-backend")]
+async fn get_operation(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path((tenant, operation)): Path<(String, String)>,
+) -> Response {
+    if operation.is_empty()
+        || operation.len() > 128
+        || !operation
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return failure(StatusCode::BAD_REQUEST, "invalid operation ID");
+    }
+    if let Err(error) = authorize(&state, &auth, Some(&tenant), true).await {
+        return error;
+    }
+    let database = match database(&state) {
+        Ok(database) => database,
+        Err(error) => return error,
+    };
+    match database.operation(auth.key_id, tenant, operation) {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => error,
+    }
+}
+
+#[cfg(feature = "postgres-backend")]
+async fn claim_outbox(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path(tenant): Path<String>,
+    Json(body): Json<ClaimOutbox>,
+) -> Response {
+    if body.lease_seconds == 0 || body.lease_seconds > 60 {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "outbox lease must be 1 to 60 seconds",
+        );
+    }
+    if let Err(error) = authorize(&state, &auth, Some(&tenant), true).await {
+        return error;
+    }
+    let owner = match worker_owner(&auth, &body.worker_id) {
+        Ok(owner) => owner,
+        Err(error) => return error,
+    };
+    let database = match database(&state) {
+        Ok(database) => database,
+        Err(error) => return error,
+    };
+    match database.claim(tenant, owner, body.lease_seconds) {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => error,
+    }
+}
+
+#[cfg(feature = "postgres-backend")]
+async fn acknowledge_outbox(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path((tenant, event)): Path<(String, String)>,
+    Json(body): Json<AckOutbox>,
+) -> Response {
+    if !native_key_id(&event) {
+        return failure(StatusCode::BAD_REQUEST, "invalid event ID");
+    }
+    let token = match hex::decode(&body.lease_token) {
+        Ok(token) if token.len() == 16 => token,
+        _ => return failure(StatusCode::BAD_REQUEST, "invalid outbox lease token"),
+    };
+    if let Err(error) = authorize(&state, &auth, Some(&tenant), true).await {
+        return error;
+    }
+    let owner = match worker_owner(&auth, &body.worker_id) {
+        Ok(owner) => owner,
+        Err(error) => return error,
+    };
+    let database = match database(&state) {
+        Ok(database) => database,
+        Err(error) => return error,
+    };
+    match database.acknowledge(tenant, owner, event, token) {
+        Ok(()) => Json(serde_json::json!({"status":"acknowledged"})).into_response(),
+        Err(error) => error,
+    }
 }

@@ -21,6 +21,12 @@ jobs:
         run: docker pull postgres:16-alpine
       - name: Verify shared claims and retained replay history
         run: python3 scripts/security/postgres_replay_recovery.py target/debug/citadel-api target/debug/examples/postgres_replay_probe --output "$RUNNER_TEMP/postgres-replay.json"
+      - name: Verify transactional catalog and outbox recovery
+        run: python3 scripts/security/postgres_catalog_recovery.py target/debug/citadel-api --output "$RUNNER_TEMP/postgres-catalog.json"
+      - name: Verify actual metadata response schemas
+        run: |
+          python3 -m pip install 'jsonschema==4.25.1' 'PyYAML==6.0.3'
+          python3 scripts/security/check_metadata_contract.py "$RUNNER_TEMP/postgres-catalog.json"
 
   # ── Fast gate: format, lint, compile, unit tests ──────────────────────
   test:

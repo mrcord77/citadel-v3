@@ -2,6 +2,8 @@
 
 Citadel is a self-hosted post-quantum encryption and key management service. Applications store encrypted records in their own databases. Citadel checks the caller, key hierarchy and record metadata before returning plaintext. **Status: beta.** The December 2026 documentation edition explains the tested deployment profiles and the remaining release gates. [Current upgrades and qualification results](docs/releases/2026-12-09.md)
 
+The optional PostgreSQL profile coordinates replay claims and resource metadata across local API processes. Resource mutations retain idempotent results and delivery events in the same transaction. Each replica uses its configured native key store. [Transactional metadata and outbox](docs/POSTGRES_CATALOG.md)
+
 ## Quick start
 
 Start the disposable development service from this repository:

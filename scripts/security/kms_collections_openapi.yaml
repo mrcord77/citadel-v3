@@ -1,10 +1,11 @@
 openapi: 3.1.0
 info:
   title: Citadel KMS resource collections
-  version: 2.0.0
+  version: 2.1.0
   description: Tenant IDs bind existing active Domain keys. Locations are logical
     labels. Existing same-Domain keys can be bound immutably to rings without changing
-    native key material. File profile is single writer.
+    native key material. File profile is single writer. The optional PostgreSQL metadata profile
+    requires Idempotency-Key for mutations and atomically records operation receipts and outbox events.
 security:
 - bearerAuth: []
 paths:
@@ -48,6 +49,8 @@ paths:
         '507': &id008
           $ref: '#/components/responses/507'
     post:
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
       summary: Create tenants metadata; manage or admin scope required
       requestBody:
         required: true
@@ -95,6 +98,8 @@ paths:
         '503': *id007
         '507': *id008
     patch:
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
       summary: Replace labels using an expected revision; manage or admin scope required
       requestBody:
         required: true
@@ -163,6 +168,8 @@ paths:
         '507': &id016
           $ref: '#/components/responses/507'
     post:
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
       summary: Create projects metadata; manage or admin scope required
       requestBody:
         required: true
@@ -211,6 +218,8 @@ paths:
         '503': *id015
         '507': *id016
     patch:
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
       summary: Replace labels using an expected revision; manage or admin scope required
       requestBody:
         required: true
@@ -285,6 +294,8 @@ paths:
         '507': &id025
           $ref: '#/components/responses/507'
     post:
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
       summary: Create locations metadata; manage or admin scope required
       requestBody:
         required: true
@@ -334,6 +345,8 @@ paths:
         '503': *id024
         '507': *id025
     patch:
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
       summary: Replace labels using an expected revision; manage or admin scope required
       requestBody:
         required: true
@@ -414,6 +427,8 @@ paths:
         '507': &id035
           $ref: '#/components/responses/507'
     post:
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
       summary: Create key-rings metadata; manage or admin scope required
       requestBody:
         required: true
@@ -464,6 +479,8 @@ paths:
         '503': *id034
         '507': *id035
     patch:
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
       summary: Replace labels using an expected revision; manage or admin scope required
       requestBody:
         required: true
@@ -546,6 +563,8 @@ paths:
         '507': &id046
           $ref: '#/components/responses/507'
     post:
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
       summary: Bind an existing same-Domain key to one immutable ring; manage or admin
         scope required
       requestBody:
@@ -626,6 +645,8 @@ paths:
         '507': &id054
           $ref: '#/components/responses/507'
     patch:
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
       summary: Replace binding labels using expected_revision; native identity and
         parent are immutable
       requestBody:
@@ -650,6 +671,17 @@ paths:
         '503': *id053
         '507': *id054
 components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Required in PostgreSQL metadata profile. Identity is scoped to principal and tenant.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[A-Za-z0-9_-]+$'
   securitySchemes:
     bearerAuth:
       type: http

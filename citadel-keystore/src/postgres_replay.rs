@@ -3,6 +3,7 @@
 //! Connections use Unix sockets or loopback only. Each claim has an owner token
 //! so a delayed failed operation cannot release a newer claim after expiry.
 use crate::replay_store::{ReplayClaim, ReplayError, ReplayStore};
+pub use postgres::Transaction as StateTransaction;
 use postgres::{config::Host, Client, Config, GenericClient, NoTls};
 use rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
@@ -241,6 +242,34 @@ impl PostgresReplayStore {
 
     pub fn active_workers(&self) -> usize {
         self.workers.load(Ordering::Acquire)
+    }
+
+    /// Execute state changes under the same database authority and bounded
+    /// worker contract as replay. The operation's value is returned after commit.
+    pub fn state_transaction<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut postgres::Transaction<'_>) -> Result<T, ReplayError>
+            + Send
+            + 'static,
+    ) -> Result<T, ReplayError> {
+        let namespace = self.namespace;
+        let authority = self.authority;
+        self.with_client(move |client| {
+            let mut transaction = client
+                .transaction()
+                .map_err(|_| failure("PostgreSQL state transaction unavailable"))?;
+            Self::validate_authority(&namespace, &authority, &mut transaction)?;
+            let value = operation(&mut transaction)?;
+            transaction
+                .commit()
+                .map_err(|_| failure("PostgreSQL state transaction commit unavailable"))?;
+            Ok(value)
+        })
+    }
+
+    /// Public deployment identity, suitable for binding metadata components.
+    pub fn state_identity(&self) -> (String, String) {
+        (hex::encode(self.namespace), hex::encode(self.authority))
     }
 
     // A bounded worker also supports callers already inside a Tokio runtime.
