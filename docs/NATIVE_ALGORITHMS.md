@@ -53,3 +53,5 @@ For classical P-256 and P-384 digest signing, see [ECDSA software signing](ECDSA
 The raw symmetric purpose offers AES-128-GCM and AES-256-GCM with exact caller AAD, an explicit version, a service-generated IV and a separate full tag. Its profiles interoperate with standard AES-GCM clients. [Raw GCM operations](RAW_GCM.md)
 
 The software asymmetric-decrypt purpose publishes `rsa-decrypt-oaep-3072-sha256`. Public keys export as SPKI DER/PEM, with explicit historical versions. External senders use OAEP SHA256/MGF1SHA256 and an empty label. [RSA-OAEP interoperability](RSA_OAEP.md)
+
+To check an exported key before using it, request its CRC-32C and verify the expected key ID, version and algorithm together with both checksums. [Public-key integrity](PUBLIC_KEY_INTEGRITY.md)

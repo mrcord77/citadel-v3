@@ -71,9 +71,16 @@ enum Format {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ExportChecksum {
+    Crc32c,
+}
+
+#[derive(Deserialize)]
 pub(super) struct ExportQuery {
     #[serde(default)]
     format: Option<Format>,
+    checksum: Option<ExportChecksum>,
 }
 
 pub(super) async fn public_key(
@@ -190,6 +197,9 @@ pub(super) async fn public_key(
     response["format"] = format.into();
     response["public_key_bytes"] = payload.len().into();
     response["sha256"] = hex::encode(Sha256::digest(&payload)).into();
+    if let Some(ExportChecksum::Crc32c) = query.checksum {
+        response["crc32c"] = crc32c::crc32c(&payload).into();
+    }
     if matches!(requested, Format::SpkiPem) {
         response["encoding"] = "pem".into();
         response["public_key_pem"] = String::from_utf8(payload).expect("PEM is ASCII").into();
