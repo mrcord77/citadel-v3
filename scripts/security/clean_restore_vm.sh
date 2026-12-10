@@ -29,6 +29,9 @@ g="$results/overlay"
 cp "$api" "$g/bin/citadel-api"
 cp "$cli" "$g/bin/citadel"
 cp "$here/clean_restore_guest.py" "$here/replica_revocation.py" "$g/"
+if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
+    cp "$here/file_state_recovery.py" "$g/"
+fi
 cp "$inputs/inputs/virtio_blk.ko" "$g/"
 cp /usr/bin/openssl "$g/bin/"
 ldd "$api" "$cli" /usr/bin/openssl | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
@@ -120,6 +123,12 @@ if Path('/release-enabled').exists():
     print('RELEASE_GUEST_VERIFIED phase=' + phase + ' source=' + Path('/release-commit').read_text().strip() +
           ' signature=true executed_bytes_match=true', flush=True)
 if phase == 'prepare':
+    if Path('/file_state_recovery.py').exists():
+        run('python3', '/file_state_recovery.py', '/bin/citadel-api', '--cli', '/bin/citadel',
+            '--output', '/tmp/file-lifecycle.json')
+        receipt = json.loads(Path('/tmp/file-lifecycle.json').read_text())
+        assert receipt['result'] == 'PASS'
+        print('FILE_LIFECYCLE_RESULT ' + json.dumps(receipt, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
         import secrets
@@ -260,6 +269,9 @@ for phase in "${phases[@]}"; do
         grep -q "^RELEASE_GUEST_VERIFIED phase=$phase source=$RELEASE_COMMIT signature=true executed_bytes_match=true" "$results/$phase.serial.log"
     fi
 done
+if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
+    grep '^FILE_LIFECYCLE_RESULT ' "$results/prepare.serial.log" | sed 's/^FILE_LIFECYCLE_RESULT //' > "$results/file-lifecycle.json"
+fi
 grep -q '^CLEAN_RESTORE_PASS archive=0 ' "$results/restore.serial.log"
 grep -q '^CLEAN_RESTORE_PASS archive=1 ' "$results/restore.serial.log"
 boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -u | wc -l)

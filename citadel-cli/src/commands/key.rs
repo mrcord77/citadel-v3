@@ -52,6 +52,12 @@ pub enum KeyAction {
         activate: bool,
     },
 
+    /// Activate a pending key in an offline file store.
+    Activate {
+        /// Exact canonical key ID.
+        id: String,
+    },
+
     /// Rotate an active key (creates new version, keeps old for decryption).
     Rotate {
         /// Key ID to rotate.
@@ -121,6 +127,33 @@ pub async fn run(ctx: &CliContext, action: KeyAction) -> i32 {
                 activate,
             )
             .await
+        }
+        KeyAction::Activate { id } => {
+            if id.len() != 32
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                eprintln!("Expected a full lowercase hexadecimal key ID");
+                return 1;
+            }
+            let result = match open_keystore(ctx) {
+                Ok(store) => store
+                    .activate(&KeyId::new(&id))
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(()) => {
+                    println!("Activated key: {id}");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("Error activating key: {error}");
+                    1
+                }
+            }
         }
         KeyAction::Rotate { id } => cmd_rotate(ctx, &id).await,
         KeyAction::Revoke { id, reason } => cmd_revoke(ctx, &id, &reason).await,
@@ -277,6 +310,8 @@ async fn cmd_inspect(ctx: &CliContext, id_prefix: &str) -> i32 {
                 let mut metadata = serde_json::json!({
                     "version": v.version,
                     "created_at": v.created_at,
+                    "disabled": v.disabled,
+                    "destroyed": v.is_destroyed(),
                     "public_key_hex": v.public_key_hex,
                     "wrapping_key_id": v.wrapping_key_id,
                     "wrapping_key_version": v.wrapping_key_version,
@@ -330,6 +365,8 @@ async fn cmd_inspect(ctx: &CliContext, id_prefix: &str) -> i32 {
             v.version,
             if v.is_destroyed() {
                 "DESTROYED"
+            } else if v.disabled {
+                "DISABLED"
             } else if v.is_citadel_wrapped() {
                 "CitadelWrapped"
             } else if v.is_aes_wrapped() {
@@ -393,10 +430,7 @@ async fn cmd_generate(
         println!("Generated and activated key: {}", id.as_str());
     } else {
         println!("Generated key (PENDING): {}", id.as_str());
-        println!(
-            "Activate with: citadel key generate ... then citadel key inspect {}",
-            &id.as_str()[..8]
-        );
+        println!("Activate with: citadel key activate {}", id.as_str());
     }
     0
 }

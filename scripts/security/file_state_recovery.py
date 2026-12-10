@@ -66,6 +66,8 @@ def exercise(api, root, results, cli=None):
             status, body = request(port, "POST", "/api/keys", admin, spec)
             check("create " + kind, status == 201)
             parent = body["key_id"]
+            if kind == "KeyEncrypting":
+                wrapping_key = parent
             check("activate " + kind, request(port, "POST", f"/api/keys/{parent}/activate", admin, {})[0] == 200)
         plaintext = base64.b64encode(b"Original managed invoice " + secrets.token_bytes(32)).decode()
         if cli:
@@ -108,6 +110,14 @@ def exercise(api, root, results, cli=None):
     if cli:
         rotated = run_cli("key", "rotate", parent)
         check("offline CLI rotates after API exit", rotated.returncode == 0)
+        pending = run_cli("key", "generate", "--name", "offline-pending", "--key-type", "dek", "--parent", wrapping_key)
+        check("offline generation creates a pending key", pending.returncode == 0)
+        metadata = json.loads(run_cli("key", "inspect", "offline-pending", "--output", "json").stdout)
+        pending_id = metadata["id"]
+        check("generation prints an actionable activation command", "citadel key activate " + pending_id in pending.stdout)
+        check("pending inventory includes safe version state", metadata["state"].lower() == "pending"
+              and metadata["versions"][0]["disabled"] is False and metadata["versions"][0]["destroyed"] is False)
+
     replay = data / "replay.json"
     original_replay = replay.read_bytes()
     check("successful claim persisted before hard process kill", len(json.loads(original_replay)) == 1)
@@ -115,6 +125,10 @@ def exercise(api, root, results, cli=None):
         status, body = request(port, "POST", "/api/decrypt", admin, payload)
         check("claimed ciphertext denied after restart", 400 <= status < 500 and "plaintext" not in body)
         if cli:
+            status, denied = request(port, "POST", f"/api/keys/{pending_id}/encrypt", admin, dict(associated, plaintext=plaintext))
+            check("pending CLI-created key cannot encrypt", 400 <= status < 500 and "ciphertext" not in denied)
+            busy = run_cli("key", "activate", pending_id)
+            check("online owner blocks offline activation", busy.returncode != 0 and "writer lease" in busy.stderr)
             status, old = request(port, "POST", "/api/v1/records/invoice/decrypt", admin, dict(fields, blob=record))
             check("rotated store still reads exact historical record", status == 200 and old.get("plaintext") == plaintext)
             status, version = request(port, "GET", f"/api/v2/kms/keys/{parent}/versions/2", admin)
@@ -125,6 +139,9 @@ def exercise(api, root, results, cli=None):
         status, body = request(port, "POST", "/api/decrypt", admin, dict(associated, blob=fresh))
         check("restart recovers exact fresh message", status == 200 and body.get("plaintext") == plaintext)
 
+    if cli:
+        check("offline activation requires full key ID", run_cli("key", "activate", pending_id[:8]).returncode != 0)
+        check("offline activation succeeds after API exit", run_cli("key", "activate", pending_id).returncode == 0)
     original_replay = replay.read_bytes()
     corrupt = original_replay[:len(original_replay) // 2]
     replay.write_bytes(corrupt)
@@ -142,6 +159,15 @@ def exercise(api, root, results, cli=None):
         status, body = request(port, "POST", "/api/decrypt", admin, payload)
         check("explicit restoration preserves earlier replay denial", 400 <= status < 500 and "plaintext" not in body)
         check("explicit restoration returns healthy service", request(port, "GET", "/health", "")[0] == 200)
+        if cli:
+            status, encrypted = request(port, "POST", f"/api/keys/{pending_id}/encrypt", admin, dict(associated, plaintext=plaintext))
+            check("API uses the offline-activated key", status == 200)
+            status, opened = request(port, "POST", "/api/decrypt", admin, dict(associated, blob=encrypted))
+            check("newly activated key recovers exact original invoice", status == 200 and opened.get("plaintext") == plaintext)
+            check("operator revokes the activated key", request(port, "POST", f"/api/keys/{pending_id}/revoke",
+                  admin, {"reason":"offline lifecycle rehearsal"})[0] == 200)
+    if cli:
+        check("offline activation cannot reverse revocation", run_cli("key", "activate", pending_id).returncode != 0)
 
 
 if __name__ == "__main__":
