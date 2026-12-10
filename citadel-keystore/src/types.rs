@@ -105,6 +105,8 @@ pub enum KeyType {
     /// NOT subject to the replay store. Signatures are not one-time-use.
     /// Applications that need one-time assertion semantics track assertion IDs themselves.
     Signing,
+    EcdsaP256,
+    EcdsaP384,
     /// HMAC SHA-2 key with an immutable digest, wrapped under a KEK.
     Mac,
     /// Managed AES-256-GCM key, wrapped under a KEK. The service owns nonces.
@@ -120,6 +122,8 @@ impl fmt::Display for KeyType {
             KeyType::DataEncrypting => write!(f, "DEK"),
             KeyType::HybridIdentity => write!(f, "HYBRID-ID"),
             KeyType::Signing => write!(f, "SIGNING"),
+            KeyType::EcdsaP256 => write!(f, "ECDSA-P256"),
+            KeyType::EcdsaP384 => write!(f, "ECDSA-P384"),
             KeyType::Mac => write!(f, "MAC"),
             KeyType::Symmetric => write!(f, "SYMMETRIC"),
         }

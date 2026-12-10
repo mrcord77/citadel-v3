@@ -763,6 +763,9 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
         KeyType::DataEncrypting,
         KeyType::HybridIdentity,
         KeyType::Signing,
+        KeyType::EcdsaP256,
+        KeyType::EcdsaP384,
+        KeyType::Symmetric,
         KeyType::Mac,
     ] {
         for suite in [
@@ -849,6 +852,12 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             }
             let expected_algorithm = if kind == KeyType::Signing {
                 NativeAlgorithm::MlDsa65
+            } else if kind == KeyType::EcdsaP256 {
+                NativeAlgorithm::EcdsaP256
+            } else if kind == KeyType::EcdsaP384 {
+                NativeAlgorithm::EcdsaP384
+            } else if kind == KeyType::Symmetric {
+                NativeAlgorithm::Aes256Gcm
             } else if kind == KeyType::Mac {
                 NativeAlgorithm::HmacSha256
             } else if matches!(suite, Some(RecordSuite::P384)) {
@@ -857,7 +866,10 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 NativeAlgorithm::X25519MlKem768
             };
             let expected_purpose = match kind {
-                KeyType::Signing => NativePurpose::AsymmetricSign,
+                KeyType::Signing | KeyType::EcdsaP256 | KeyType::EcdsaP384 => {
+                    NativePurpose::AsymmetricSign
+                }
+                KeyType::Symmetric => NativePurpose::ManagedSymmetricEncryption,
                 KeyType::Mac => NativePurpose::Mac,
                 KeyType::Root | KeyType::Domain | KeyType::KeyEncrypting => {
                     NativePurpose::HierarchyProtection
@@ -897,6 +909,11 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 let secret = ks.unwrap_key_version(&id, version, 0).await.unwrap();
                 let public = hex::decode(&version.public_key_hex).unwrap();
                 match expected_algorithm {
+                    NativeAlgorithm::EcdsaP256 | NativeAlgorithm::EcdsaP384 => {
+                        let algorithm = kind.ecdsa_algorithm().unwrap();
+                        assert!(algorithm.valid_public_der(&public));
+                        assert_eq!(algorithm.public_key_der(&secret).unwrap(), public);
+                    }
                     NativeAlgorithm::Aes256Gcm => {
                         assert!(public.is_empty());
                         assert_eq!(secret.len(), 32);
@@ -942,5 +959,5 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             cases += 1;
         }
     }
-    assert_eq!(cases, 14);
+    assert_eq!(cases, 17);
 }

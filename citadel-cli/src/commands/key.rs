@@ -257,6 +257,8 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "kek" | "keyencrypting" => Some(KeyType::KeyEncrypting),
         "dek" | "dataencrypting" => Some(KeyType::DataEncrypting),
         "hybrid-id" | "hybrididentity" => Some(KeyType::HybridIdentity),
+        "ecdsap256" | "ec-sign-p256-sha256" => Some(KeyType::EcdsaP256),
+        "ecdsap384" | "ec-sign-p384-sha384" => Some(KeyType::EcdsaP384),
         "signing" | "sign" => Some(KeyType::Signing),
         "mac" | "hmac" => Some(KeyType::Mac),
         "symmetric" | "aes" => Some(KeyType::Symmetric),

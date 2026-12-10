@@ -57,7 +57,7 @@ postgres = { version = "=0.19.15", optional = true }
 # Requires Rust 1.85+ (rust-version updated accordingly).
 # P372: citadel-signer is the single ML-DSA algorithm surface — keystore delegates to it.
 # This eliminates the duplicate signing path that existed in keystore.rs directly.
-citadel-signer = { path = "../citadel-signer" }
+citadel-signer = { path = "../citadel-signer", features = ["classical-signing"] }
 
 [dev-dependencies]
 getrandom = "0.2"

@@ -1506,7 +1506,9 @@ impl Keystore {
         let id = KeyId::generate();
         let now = Timestamp::now();
 
-        let (public_key_hex, sk_bytes) = if key_type == KeyType::Mac {
+        let (public_key_hex, sk_bytes) = if let Some(algorithm) = key_type.ecdsa_algorithm() {
+            Self::ecdsa_material(algorithm).map_err(GenerateError)?
+        } else if key_type == KeyType::Mac {
             (
                 String::new(),
                 Self::random_secret_bytes(mac_algorithm.unwrap_or_default().bytes())
@@ -1902,24 +1904,27 @@ impl Keystore {
                 ))
             })?
             .record_suite;
-        let (public_key_hex, new_sk_bytes) = if meta.key_type == KeyType::Signing {
-            let (pk, seed) = citadel_signer::dsa::generate_keypair()
-                .map_err(|e| RotateError(KeystoreError::StorageError(e.to_string())))?;
-            (hex::encode(pk), Zeroizing::new(seed.to_vec()))
-        } else if meta.key_type == KeyType::Mac {
-            let algorithm = Self::mac_algorithm_for(&meta).map_err(RotateError)?;
-            (
-                String::new(),
-                Self::random_secret_bytes(algorithm.bytes()).map_err(RotateError)?,
-            )
-        } else if meta.key_type == KeyType::Symmetric {
-            (
-                String::new(),
-                Self::random_secret_bytes(32).map_err(RotateError)?,
-            )
-        } else {
-            self.encryption_keypair(record_suite)
-        };
+        let (public_key_hex, new_sk_bytes) =
+            if let Some(algorithm) = meta.key_type.ecdsa_algorithm() {
+                Self::ecdsa_material(algorithm).map_err(RotateError)?
+            } else if meta.key_type == KeyType::Signing {
+                let (pk, seed) = citadel_signer::dsa::generate_keypair()
+                    .map_err(|e| RotateError(KeystoreError::StorageError(e.to_string())))?;
+                (hex::encode(pk), Zeroizing::new(seed.to_vec()))
+            } else if meta.key_type == KeyType::Mac {
+                let algorithm = Self::mac_algorithm_for(&meta).map_err(RotateError)?;
+                (
+                    String::new(),
+                    Self::random_secret_bytes(algorithm.bytes()).map_err(RotateError)?,
+                )
+            } else if meta.key_type == KeyType::Symmetric {
+                (
+                    String::new(),
+                    Self::random_secret_bytes(32).map_err(RotateError)?,
+                )
+            } else {
+                self.encryption_keypair(record_suite)
+            };
         let now = Timestamp::now();
 
         // V2: re-use the same parent for rotation (hierarchy is preserved).
@@ -2092,6 +2097,8 @@ impl Keystore {
                 key.key_type,
                 KeyType::DataEncrypting
                     | KeyType::Signing
+                    | KeyType::EcdsaP256
+                    | KeyType::EcdsaP384
                     | KeyType::HybridIdentity
                     | KeyType::Mac
                     | KeyType::Symmetric
@@ -3754,5 +3761,7 @@ mod version_destruction;
 #[path = "managed_aes.rs"]
 mod managed_aes;
 pub use managed_aes::{ManagedAesBlob, ManagedAesFormat};
+#[path = "ecdsa_keys.rs"]
+mod ecdsa_keys;
 #[path = "keystore_retirement.rs"]
 mod retirement;

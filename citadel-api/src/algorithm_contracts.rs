@@ -8,6 +8,8 @@ pub(super) async fn algorithms() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "scope": "native-keystore",
         "algorithms": [
+            {"id":"ec-sign-p256-sha256","purposes":["asymmetric-sign"],"format":"ASN.1-DER","operations":["sign-digest","public-key"],"digest_bytes":32,"generation":true},
+            {"id":"ec-sign-p384-sha384","purposes":["asymmetric-sign"],"format":"ASN.1-DER","operations":["sign-digest","public-key"],"digest_bytes":48,"generation":true},
             {"id":"aes256-gcm", "purposes":["managed-symmetric-encryption"], "format":"citadel-managed-aes256gcm-v1",
              "operations":["symmetric-encrypt","symmetric-decrypt"], "key_bytes":32, "nonce_bytes":12,
              "tag_bytes":16, "nonce_owner":"server", "requirements":["retained-usage-authority"], "generation":true},
@@ -46,10 +48,9 @@ fn unavailable() -> Response {
         .into_response()
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Format {
-    #[default]
     Raw,
     SpkiDer,
     SpkiPem,
@@ -58,7 +59,7 @@ enum Format {
 #[derive(Deserialize)]
 pub(super) struct ExportQuery {
     #[serde(default)]
-    format: Format,
+    format: Option<Format>,
 }
 
 pub(super) async fn public_key(
@@ -90,7 +91,8 @@ pub(super) async fn public_key(
         Err(citadel_keystore::error::KeystoreError::KeyNotFound(_)) => return unavailable(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    if meta.key_type != citadel_keystore::KeyType::Signing
+    let classical = meta.key_type.ecdsa_algorithm();
+    if (meta.key_type != citadel_keystore::KeyType::Signing && classical.is_none())
         || !matches!(meta.state, KeyState::Active | KeyState::Rotated)
     {
         return unavailable();
@@ -116,19 +118,35 @@ pub(super) async fn public_key(
         return unavailable();
     }
     let bytes = match hex::decode(&key.public_key_hex) {
-        Ok(bytes) if bytes.len() == 1952 => bytes,
+        Ok(bytes)
+            if classical.is_some_and(|algorithm| algorithm.valid_public_der(&bytes))
+                || (classical.is_none() && bytes.len() == 1952) =>
+        {
+            bytes
+        }
         _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     let mut response = serde_json::json!({
-        "key_id":key_id, "version":version, "purpose":"asymmetric-sign", "algorithm":"ml-dsa-65"
+        "key_id":key_id, "version":version, "purpose":"asymmetric-sign", "algorithm":classical.map_or("ml-dsa-65", |alg| alg.id())
     });
-    let (format, payload) = match query.format {
+    let requested = query.format.unwrap_or(if classical.is_some() {
+        Format::SpkiDer
+    } else {
+        Format::Raw
+    });
+    let (format, payload) = match requested {
+        Format::Raw if classical.is_some() => return StatusCode::BAD_REQUEST.into_response(),
         Format::Raw => ("FIPS-204-raw", bytes),
         Format::SpkiDer | Format::SpkiPem => {
-            let Ok(der) = citadel_signer::dsa::public_key_spki_der(&bytes) else {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            let der = if classical.is_some() {
+                bytes
+            } else {
+                let Ok(der) = citadel_signer::dsa::public_key_spki_der(&bytes) else {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                };
+                der
             };
-            if matches!(query.format, Format::SpkiPem) {
+            if matches!(requested, Format::SpkiPem) {
                 let Ok(pem) =
                     pem_rfc7468::encode_string("PUBLIC KEY", pem_rfc7468::LineEnding::LF, &der)
                 else {
@@ -143,7 +161,7 @@ pub(super) async fn public_key(
     response["format"] = format.into();
     response["public_key_bytes"] = payload.len().into();
     response["sha256"] = hex::encode(Sha256::digest(&payload)).into();
-    if matches!(query.format, Format::SpkiPem) {
+    if matches!(requested, Format::SpkiPem) {
         response["encoding"] = "pem".into();
         response["public_key_pem"] = String::from_utf8(payload).expect("PEM is ASCII").into();
     } else {

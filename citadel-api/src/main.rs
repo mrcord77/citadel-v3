@@ -37,6 +37,7 @@ mod credential_management;
 use credential_management::{authorize_api_key_admin_action, ApiKeyAction};
 use credential_management::{create_api_key, list_api_keys, revoke_api_key, whoami};
 mod credential_conditions;
+mod ecdsa_operations;
 mod key_versions;
 mod mac_operations;
 mod managed_aes;
@@ -1416,6 +1417,8 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "kek" | "keyencrypting" => Some(KeyType::KeyEncrypting),
         "dek" | "dataencrypting" => Some(KeyType::DataEncrypting),
         "hybrid-id" | "hybrididentity" => Some(KeyType::HybridIdentity),
+        "ecdsap256" | "ec-sign-p256-sha256" => Some(KeyType::EcdsaP256),
+        "ecdsap384" | "ec-sign-p384-sha384" => Some(KeyType::EcdsaP384),
         "signing" | "sign" => Some(KeyType::Signing),
         "mac" | "hmac" => Some(KeyType::Mac),
         "symmetric" | "aes" => Some(KeyType::Symmetric),
@@ -1679,7 +1682,7 @@ async fn generate_key(
         KeyType::Domain => Operation::CreateDomain,
         KeyType::KeyEncrypting => Operation::CreateKek,
         KeyType::DataEncrypting | KeyType::HybridIdentity => Operation::CreateDek,
-        KeyType::Signing => Operation::CreateSigningKey, // P377: audit clarity
+        KeyType::Signing | KeyType::EcdsaP256 | KeyType::EcdsaP384 => Operation::CreateSigningKey, // P377: audit clarity
         KeyType::Mac => Operation::CreateMacKey,
         KeyType::Symmetric => Operation::CreateSymmetricKey,
     };
@@ -3678,6 +3681,10 @@ async fn build_app_for_store(data_dir: String, rate_rps: f64, rate_burst: u32) -
             get(algorithm_contracts::algorithms),
         )
         .route("/api/v2/kms/keys/:id/mac-sign", post(mac_operations::sign))
+        .route(
+            "/api/v2/kms/keys/:id/sign-digest",
+            post(ecdsa_operations::sign),
+        )
         .route(
             "/api/v2/kms/keys/:id/symmetric-encrypt",
             post(managed_aes::encrypt),

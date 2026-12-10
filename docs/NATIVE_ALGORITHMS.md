@@ -42,3 +42,5 @@ python3 scripts/security/version_public_keys.py target/debug/citadel-api \
 The Go verifier receives only the public key, message, signature and expected
 verdict. This exercises pure ML-DSA-65 with an empty context. Other purposes
 and algorithms require their own qualification.
+
+For classical P-256 and P-384 digest signing, see [ECDSA software signing](ECDSA_SIGNING.md).

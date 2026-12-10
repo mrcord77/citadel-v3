@@ -22,6 +22,10 @@ pub enum NativeAlgorithm {
     P384MlKem1024,
     #[serde(rename = "ml-dsa-65")]
     MlDsa65,
+    #[serde(rename = "ec-sign-p256-sha256")]
+    EcdsaP256,
+    #[serde(rename = "ec-sign-p384-sha384")]
+    EcdsaP384,
     #[serde(rename = "hmac-sha256")]
     HmacSha256,
     #[serde(rename = "hmac-sha384")]
@@ -51,7 +55,7 @@ impl KeyVersion {
     pub fn native_inventory(&self, key_type: KeyType) -> NativeVersionInventory {
         use NativePurpose::*;
         let purpose = match key_type {
-            KeyType::Signing => AsymmetricSign,
+            KeyType::Signing | KeyType::EcdsaP256 | KeyType::EcdsaP384 => AsymmetricSign,
             KeyType::Mac => Mac,
             KeyType::Symmetric => ManagedSymmetricEncryption,
             KeyType::Root | KeyType::Domain | KeyType::KeyEncrypting => HierarchyProtection,
@@ -65,6 +69,10 @@ impl KeyVersion {
         };
         let algorithm = if key_type == KeyType::Signing {
             NativeAlgorithm::MlDsa65
+        } else if key_type == KeyType::EcdsaP256 {
+            NativeAlgorithm::EcdsaP256
+        } else if key_type == KeyType::EcdsaP384 {
+            NativeAlgorithm::EcdsaP384
         } else if key_type == KeyType::Symmetric {
             NativeAlgorithm::Aes256Gcm
         } else if key_type == KeyType::Mac {

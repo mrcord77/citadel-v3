@@ -178,7 +178,7 @@ components:
           enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign, mac, managed-symmetric-encryption]
         algorithm:
           type: string
-          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm]
+          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm, ec-sign-p256-sha256, ec-sign-p384-sha384]
 
     ApiError:
       type: object
@@ -191,7 +191,7 @@ components:
 
     KeyType:
       type: string
-      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, Mac, Symmetric]
+      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, Mac, Symmetric, EcdsaP256, EcdsaP384]
 
     KeyState:
       type: string
@@ -708,6 +708,41 @@ paths:
         '413': {description: Request body or decoded MAC payload exceeds limit}
         '503': {description: "Custody, storage, authority or admission unavailable"}
         '504': {$ref: '#/components/responses/RequestDeadline504'}
+  /api/v2/kms/keys/{id}/sign-digest:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Sign a single precomputed digest using the active ECDSA version
+      description: Requires signing scope and key-domain access. P-256 accepts SHA-256 and P-384 accepts SHA-384.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [digest_hex]
+              properties:
+                digest_hex: {type: string, pattern: '^(?:[a-fA-F0-9]{64}|[a-fA-F0-9]{96})$'}
+      responses:
+        '200':
+          description: DER-encoded ECDSA signature in hex
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, key_version, signature_hex, signed_at]
+                properties:
+                  key_id: {type: string}
+                  key_version: {type: integer, minimum: 1}
+                  signature_hex: {type: string, pattern: '^[0-9a-f]+$'}
+                  signed_at: {type: string, format: date-time}
+        '400': {description: Invalid digest or signing key unavailable}
+        '401': {description: Credential unavailable}
+        '403': {description: Scope or key domain denied}
+        '503': {description: Service unavailable}
+
   /api/v2/kms/algorithms:
     get:
       summary: List native keystore algorithm contracts
@@ -748,8 +783,8 @@ paths:
     get:
       summary: Export the public key of a retained signing version
       parameters:
-        - {name: format, in: query, schema: {type: string, enum: [raw, spki-der, spki-pem], default: raw}}
-      description: Requires read scope and domain access. Enabled versions of active or rotated ML-DSA-65 signing keys only. SHA-256 covers the decoded raw or DER bytes, or the exact ASCII PEM text including its final newline.
+        - {name: format, in: query, schema: {type: string, enum: [raw, spki-der, spki-pem]}}
+      description: Requires read scope and domain access. Enabled versions of active or rotated signing keys. ML-DSA defaults to raw. ECDSA supports DER (default) and PEM. SHA-256 covers the decoded raw or DER bytes, or the exact ASCII PEM text including its final newline.
       responses:
         '200':
           description: Historical or current signing public key
@@ -763,23 +798,35 @@ paths:
                   key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
                   version: {type: integer, minimum: 1}
                   purpose: {const: asymmetric-sign}
-                  algorithm: {const: ml-dsa-65}
+                  algorithm: {enum: [ml-dsa-65, ec-sign-p256-sha256, ec-sign-p384-sha384]}
                   format: {enum: [FIPS-204-raw, SubjectPublicKeyInfo-DER, SubjectPublicKeyInfo-PEM]}
                   encoding: {enum: [hex, pem]}
                   public_key_hex: {type: string, pattern: '^[0-9a-f]+$'}
-                  public_key_bytes: {enum: [1952, 1974, 2726]}
-                  public_key_pem: {type: string, minLength: 2726, maxLength: 2726}
+                  public_key_bytes: {enum: [1952, 1974, 2726, 91, 120, 178, 215]}
+                  public_key_pem: {type: string, minLength: 178, maxLength: 2726}
                   sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
                 oneOf:
                   - required: [public_key_hex]
                     not: {required: [public_key_pem]}
-                    properties: {encoding: {const: hex}, format: {const: FIPS-204-raw}, public_key_bytes: {const: 1952}, public_key_hex: {minLength: 3904, maxLength: 3904}}
+                    properties: {algorithm: {const: ml-dsa-65}, encoding: {const: hex}, format: {const: FIPS-204-raw}, public_key_bytes: {const: 1952}, public_key_hex: {minLength: 3904, maxLength: 3904}}
                   - required: [public_key_hex]
                     not: {required: [public_key_pem]}
-                    properties: {encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 1974}, public_key_hex: {minLength: 3948, maxLength: 3948}}
+                    properties: {algorithm: {const: ml-dsa-65}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 1974}, public_key_hex: {minLength: 3948, maxLength: 3948}}
                   - required: [public_key_pem]
                     not: {required: [public_key_hex]}
-                    properties: {encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 2726}}
+                    properties: {algorithm: {const: ml-dsa-65}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 2726}, public_key_pem: {minLength: 2726, maxLength: 2726}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ec-sign-p256-sha256}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 91}, public_key_hex: {minLength: 182, maxLength: 182}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: ec-sign-p256-sha256}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 178}, public_key_pem: {minLength: 178, maxLength: 178}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ec-sign-p384-sha384}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 120}, public_key_hex: {minLength: 240, maxLength: 240}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: ec-sign-p384-sha384}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 215}, public_key_pem: {minLength: 215, maxLength: 215}}
         '400':
           description: Unsupported public key format
         '401':
