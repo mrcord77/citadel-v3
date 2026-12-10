@@ -1970,7 +1970,7 @@ paths:
     post:
       summary: Decrypt data
       description: |
-        All error paths return 400 "operation failed" â€” no distinction between
+        All error paths return 400 "operation failed" — no distinction between
         auth failure, wrong key, corrupted blob, or crypto failure. This prevents
         decrypt error oracles.
       requestBody:
@@ -2705,7 +2705,7 @@ paths:
                     type: string
                   api_key:
                     type: string
-                    description: Plaintext key â€” shown once, never stored
+                    description: Plaintext key — shown once, never stored
                   name:
                     type: string
                   scopes:
