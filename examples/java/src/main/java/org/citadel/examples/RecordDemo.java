@@ -41,13 +41,15 @@ public final class RecordDemo {
             String id = field(command, "record");
             String aad = field(command, "aad");
             String context = field(command, "context");
+            JsonObject response;
             if (operation.equals("encrypt")) {
-                System.out.println(json.toJson(client.encrypt(id, field(command, "plaintext"), aad, context)));
+                response = client.encrypt(id, field(command, "plaintext"), aad, context);
             } else if (operation.equals("decrypt")) {
-                JsonObject response = new JsonObject();
+                response = new JsonObject();
                 response.addProperty("plaintext", client.decrypt(id, command.getAsJsonObject("blob"), aad, context));
-                System.out.println(json.toJson(response));
             } else throw new IllegalArgumentException("unsupported operation");
+            System.out.write((json.toJson(response) + "\n").getBytes(StandardCharsets.UTF_8));
+            System.out.flush();
         }
     }
 }
