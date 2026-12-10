@@ -31,9 +31,11 @@ PATCH accepts `{"expected_revision":1,"labels":{"team":"claims"}}` and replaces 
 
 Reads require `read` or `admin`. Creation and patch require `manage` or `admin`. Each operation reloads the caller's active credential and its scopes and Domain restrictions from the current credential authority. Cross-tenant access is denied. Global administrators may access every registered active Domain. A revoked or destroyed Domain refuses nested operations.
 
-Credential rollback protection follows the deployment's existing authority profile. Restoring an older internal `api-keys.json` can restore an older credential state. Deployments that require retained revocation across restore use the external credential authority and its independently retained checkpoint. A metadata catalog restore must preserve that authority arrangement.
+Credential rollback protection follows the deployment's enrolled revocation authority. An independently retained journal and checkpoint preserve acknowledged denials across restoration of either the internal `api-keys.json` or an external credential table. A metadata catalog restore must preserve that authority arrangement. Restoring every authority file to an older snapshot also rolls back its knowledge of later revocations.
 
 The file profile stores one versioned catalog in `resource-collections.json` under `CITADEL_DATA_DIR`. The existing service directory lease establishes the single writer. Catalog mutations serialize, write an owner-private temporary file, fsync, rename and sync the parent directory on Unix. An uncertain persistence result makes the catalog unavailable until restart reloads disk state. Startup rejects malformed catalogs, unknown schema versions, inconsistent identities and missing parents. This catalog has a 10,000-resource and 16 MiB bound. File-profile multi-host transactions remain part of A4.
+
+Startup acquires the catalog's process-lifetime writer lease before credential bootstrap, audit initialization or keystore reconciliation. A rejected second API writer therefore cannot append events to the first writer's audit chain. The file recovery scenario verifies this ordering, concurrent managed-message claims, denial after process kill/restart, and refusal to overwrite corrupted replay or audit files. [File recovery procedure](FILE_STATE_RECOVERY.md)
 
 Run the functional scenario against a fresh compiled API executable:
 

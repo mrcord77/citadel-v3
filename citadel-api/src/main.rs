@@ -30,6 +30,7 @@
 mod domain_authorization;
 use domain_authorization::{authorize_domain_access, require_global_admin, Operation};
 mod key_versions;
+mod algorithm_contracts;
 mod rotation_schedule;
 mod credential_admission;
 mod request_limits;
@@ -3848,6 +3849,10 @@ pub async fn build_app() -> Router {
     #[cfg(not(target_os = "linux"))]
     device_enrollment::check(std::path::Path::new(&data_dir), device_root.as_deref())
         .expect("device custody enrollment denied");
+    // Acquire the process-lifetime writer lease before bootstrap or keystore
+    // initialization can append audit events or reconcile persisted metadata.
+    let collections = collections::Store::open(std::path::Path::new(&data_dir))
+        .expect("invalid resource collections");
     let api_keys_path = {
         match std::env::var("CITADEL_API_KEYS_PATH") {
             Ok(path) => {
@@ -3963,7 +3968,7 @@ pub async fn build_app() -> Router {
         .expect("invalid scheduled rotation configuration or persisted schedules");
     let state: Shared = Arc::new(AppState {
         rotation_scheduler,
-        collections: collections::Store::open(std::path::Path::new(&data_dir)).expect("invalid resource collections"),
+        collections,
         #[cfg(target_os = "linux")]
         _store_directory_lease: store_directory_lease,
         #[cfg(all(target_os = "linux", feature = "kem-records"))]
@@ -4076,6 +4081,8 @@ pub async fn build_app() -> Router {
     };
     let app = app
         .merge(collections::routes())
+        .route("/api/v2/kms/algorithms", get(algorithm_contracts::algorithms))
+        .route("/api/v2/kms/keys/:id/versions/:version/public-key", get(algorithm_contracts::public_key))
         .route("/", get(dashboard))
         .route("/health", get(health))
         .route("/api/status", get(get_status))

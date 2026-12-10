@@ -1,0 +1,28 @@
+# Native algorithm contracts
+
+Authenticated readers can query `GET /api/v2/kms/algorithms` for the native keystore algorithm IDs, supported purposes, formats and operation semantics. The catalog describes native operations available in this API. Permission to operate on any particular key is checked on that operation. Optional provider services publish their capabilities through their own service boundaries.
+
+The native IDs are `citadel-x25519-mlkem768`, `citadel-p384-mlkem1024` and `ml-dsa-65`. The two encryption IDs describe the complete Citadel hybrid envelope, including its authenticated context and server-generated AES-GCM nonce. A caller uses the existing envelope endpoints. Pure ML-DSA-65 signs the supplied message bytes with empty context and no prehash.
+
+## Retrieve a historical signing public key
+
+`GET /api/v2/kms/keys/{id}/versions/{version}/public-key` returns the selected ML-DSA-65 public key, including after a newer version becomes primary. It requires `read` scope and access to the owning domain. The response contains the immutable key ID and numeric version, purpose, algorithm, `FIPS-204-raw` format, `hex` encoding, 1952-byte length and SHA-256 of the decoded public bytes.
+
+The checksum detects accidental corruption. Applications must authenticate the API connection and retain the trusted key ID, version and expected algorithm when they distribute or cache a public key. A checksum received together with a replacement public key authenticates neither one.
+
+Only active or rotated signing keys with enabled, retained versions are returned. Missing, wrong-purpose, cross-domain, disabled, destroyed or terminally revoked versions return the same `404` response. Malformed persisted public bytes return `503`. Export only inspects public metadata and uses no secret unwrapping operation. Revocation can stop future exports and online verification. Applications that retain an exported public key apply their own revocation policy when they verify offline.
+
+The older current-version `/api/keys/{id}/verifying-key` endpoint remains available for existing integrations.
+
+## Replay the functional check
+
+Build `citadel-api` and `citadel-signer --example verify_public` with the repository lockfile, then run
+
+```sh
+python3 scripts/security/version_public_keys.py \
+  /absolute/path/to/citadel-api \
+  /absolute/path/to/verify_public \
+  /absolute/path/to/receipt.json
+```
+
+The disposable HTTP rehearsal signs an invoice, exports its public key, rotates, verifies the original signature with the historical exported key, rejects a changed invoice and the wrong key, restarts, and repeats verification. It also checks the checksum, exact public fields, domain isolation, scopes, wrong purpose, disabled versions and revocation. The separate verifier executable uses the same pinned ML-DSA implementation. Independent implementation interoperability and the remaining A5 purpose families require additional qualification.

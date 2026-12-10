@@ -118,6 +118,11 @@ jobs:
       - name: Verify historical key version metadata and tenant isolation
         run: python3 scripts/security/version_metadata.py target/debug/citadel-api
 
+      - name: Verify historical public keys with a separate signature verifier
+        run: |
+          cargo build --locked -p citadel-signer --example verify_public
+          python3 scripts/security/version_public_keys.py target/debug/citadel-api target/debug/examples/verify_public
+
       - name: Verify version authority across service processes
         run: python3 scripts/security/version_authority.py target/debug/citadel-api
 
@@ -160,6 +165,9 @@ jobs:
 
       - name: Verify retained backups preserve historical wrapping dependencies
         run: python3 scripts/security/retained_wrapping_dependencies.py target/debug/citadel-api target/debug/citadel --output "$RUNNER_TEMP/retained-wrapping-dependencies.json"
+
+      - name: Verify file writer fencing and managed-message recovery
+        run: python3 scripts/security/file_state_recovery.py target/debug/citadel-api --output "$RUNNER_TEMP/file-state-recovery.json"
 
   # ── Volume and stress tests ──────────────────────────────────────────
   stress-tests:
