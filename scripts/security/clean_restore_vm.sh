@@ -224,6 +224,8 @@ if phase == 'prepare':
         print('RAW_GCM_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
+        os.environ.update(CITADEL_REVOCATION_DIR='/source/state/journal',
+                          CITADEL_CHECKPOINT_DIR='/source/state/checkpoint')
         import secrets
         path = Path('/source/state/next.key')
         path.write_bytes(secrets.token_bytes(32))

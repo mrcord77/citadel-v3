@@ -25,6 +25,8 @@ This procedure covers one Linux local-pilot file keystore, one authoritative API
 Run as the service owner using the built candidate. Allocate enough space for staged copies and local temporary files on each destination filesystem.
 
 ```sh
+# For native recovery packages use the independently retained deployment authority.
+export CITADEL_REVOCATION_DIR=/secure/revocations CITADEL_CHECKPOINT_DIR=/secure/checkpoint
 python3 scripts/offline_master_rekey.py prepare /secure/manifest.json --helper /opt/citadel/bin/citadel-rekey-artifact --tokens /secure/active-tokens.json
 python3 scripts/offline_master_rekey.py commit /secure/manifest.json
 python3 scripts/offline_master_rekey.py verify /secure/manifest.json
@@ -35,6 +37,8 @@ Preparation creates the durable fence and a private plan with checksums for ever
 After a crash, reuse the same manifest and new key. With a preparation fence but no completed plan, run prepare again. Before the first commit, cancel can abandon preparation and reopen the original store. After commit starts, rerun commit and verify to roll forward. A checksum discrepancy stops the operation for investigation. Preserve the transaction directory and fenced recovery set. Never manually remove a fence to start a partly converted store.
 
 Verification compares every declared installed file with its prepared digest and publishes a receipt under the data directory. This is a point-in-time inventory check. Live metadata and credentials may legitimately change after service resumes. Protect the receipt and previously retained recovery materials. Cancel and successful verification discard temporary copies of the converted artifacts before clearing the fence. A cancelled transaction leaves its audit directory, and any completed preparation plan, under the data directory.
+
+A time-bounded credential has an independently retained policy digest bound to its credential hash. Before the maintenance window, record the intended scopes, domains and original validity bounds of active conditional credentials and revoke them. After rotation, issue new credentials for the remaining authorized interval and verify their access with the workloads. Preparation refuses active conditional credentials to prevent publishing a credential table that silently disables them.
 
 ## Release the maintenance window
 

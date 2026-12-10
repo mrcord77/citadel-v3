@@ -142,7 +142,10 @@ def prepare(api, cli, source):
                    control=control, terminal=terminal, records=records,
                    credential_probes=credential_probes, probes=probes, native_handle=native_handle)
     (source / "fixture.json").write_text(json.dumps(fixture))
-    (source / "tokens.json").write_text(json.dumps({survivor_id: survivor}))
+    active_tokens = {survivor_id: survivor}
+    if native_handle:
+        active_tokens[identity["key_id"]] = identity["api_key"]
+    (source / "tokens.json").write_text(json.dumps(active_tokens))
     manifest = dict(data_dir=str(data), master=str(root), next_master=str(source / "next.key"),
                     credentials=str(credentials), backups=list(map(str, backups)))
     (source / "rekey.json").write_text(json.dumps(manifest))
