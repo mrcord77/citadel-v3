@@ -27,6 +27,8 @@ independent-client [Cargo.lock](citadel-kem/interop/Cargo.lock) and
 
 RustCrypto's published security warning for the selected 0.3.3 release states that the ML-KEM implementation has never undergone independent audit. Citadel's local test evidence covers known-answer vectors, interoperability and recovery. An assessment of this provider and its use in Citadel remains an external assurance requirement. [Version-pinned upstream documentation](https://docs.rs/ml-kem/0.3.3/ml_kem/#%EF%B8%8F-security-warning).
 
+The December 10 review also checked whether a newer AWS-LC certificate supports changing the optional FIPS pin. NIST security policy 5596 identifies the static cryptographic boundary as AWS-LC FIPS 4.0.0. The five published, non-withdrawn `aws-lc-fips-sys` 0.14.x tags at this review referenced AWS-LC source headers labeled 4.1.0 or 4.2.0. Selecting a 4.x crate by major version alone would leave the exact certified object and operating environment unverified. The optional 3.1.0 build therefore retains the documented exceptions pending artifact and deployment qualification. [NIST security policy, pages 5–7](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5596.pdf), [AWS package releases](https://github.com/aws/aws-lc-rs/releases).
+
 The 0.3.4 RustCrypto candidate passed functional vectors and randomized
 roundtrips. The recorded eight-reader throughput bound missed the release
 acceptance criterion. The selected 0.3.3 pin remains. See [provider decisions](PROVIDER_DECISION_LOG.md)
