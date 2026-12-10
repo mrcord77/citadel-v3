@@ -880,6 +880,9 @@ async fn get_operation(
     Extension(auth): Extension<AuthContext>,
     Path((tenant, operation)): Path<(String, String)>,
 ) -> Response {
+    if !native_key_id(&tenant) {
+        return failure(StatusCode::BAD_REQUEST, "invalid tenant ID");
+    }
     if operation.is_empty()
         || operation.len() > 128
         || !operation
@@ -908,6 +911,9 @@ async fn claim_outbox(
     Path(tenant): Path<String>,
     Json(body): Json<ClaimOutbox>,
 ) -> Response {
+    if !native_key_id(&tenant) {
+        return failure(StatusCode::BAD_REQUEST, "invalid tenant ID");
+    }
     if body.lease_seconds == 0 || body.lease_seconds > 60 {
         return failure(
             StatusCode::BAD_REQUEST,
@@ -938,8 +944,14 @@ async fn acknowledge_outbox(
     Path((tenant, event)): Path<(String, String)>,
     Json(body): Json<AckOutbox>,
 ) -> Response {
+    if !native_key_id(&tenant) {
+        return failure(StatusCode::BAD_REQUEST, "invalid tenant ID");
+    }
     if !native_key_id(&event) {
         return failure(StatusCode::BAD_REQUEST, "invalid event ID");
+    }
+    if body.lease_token.len() != 32 {
+        return failure(StatusCode::BAD_REQUEST, "invalid outbox lease token");
     }
     let token = match hex::decode(&body.lease_token) {
         Ok(token) if token.len() == 16 => token,
