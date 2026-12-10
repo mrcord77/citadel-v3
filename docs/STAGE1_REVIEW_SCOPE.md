@@ -50,6 +50,7 @@ The API scope names, legacy grants and HTTP route permissions are in `citadel-ap
 | Component | Classification and review responsibility |
 |---|---|
 | `citadel-api/src/main.rs` | Default production: bootstrap/configuration, credential persistence, handler dispatch and router composition. Scope mapping is in `scopes.rs` and domain authorization is in `domain_authorization.rs`. Still oversized; credential authority and crypto dispatch need separate cohesive extraction proposals. |
+| `citadel-api/src/integration.rs` | Test-only HTTP coverage builds the full router and exercises real keystores. Includes the scoped-access and rate-accounting tests. |
 | `citadel-api/src/credential_management.rs` | Creation, listing, revocation, caller identity and delegation policy. Review with the credential store and revocation authority. |
 | `citadel-api/src/request_limits.rs` | Default production: HTTP resource limits described above. |
 | `citadel-api/src/credential_admission.rs` | Default production: bounded per-credential active counts and cancellation-safe RAII permits. Authentication owns identity and guard lifetime; see `REQUEST_LIMITS.md`. |
