@@ -46,7 +46,9 @@ mod managed_aes;
 mod metadata_retirement;
 mod raw_gcm;
 mod record_operations;
-use record_operations::{decrypt_data, decrypt_record, encrypt_data, encrypt_record, migrate_record};
+use record_operations::{
+    decrypt_data, decrypt_record, encrypt_data, encrypt_record, migrate_record,
+};
 mod rotation_schedule;
 mod rsa_oaep_operations;
 mod version_destruction;
