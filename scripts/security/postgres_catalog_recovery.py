@@ -417,6 +417,22 @@ def run(api, output, cli=None):
                     expected=422,
                 )
                 call(a, "GET", ta + "/operations/invalid!", token_a, expected=400)
+                invalid_tenant = "/api/v2/kms/tenants/not-canonical"
+                call(a, "GET", invalid_tenant + "/operations/example", expected=400)
+                call(
+                    a,
+                    "POST",
+                    invalid_tenant + "/outbox/claim",
+                    body=dict(worker_id="worker", lease_seconds=30),
+                    expected=400,
+                )
+                call(
+                    a,
+                    "POST",
+                    invalid_tenant + "/outbox/" + "00" * 16 + "/ack",
+                    body=dict(worker_id="worker", lease_token="00" * 16),
+                    expected=400,
+                )
                 call(
                     a,
                     "POST",
