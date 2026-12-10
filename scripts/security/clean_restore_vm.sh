@@ -54,6 +54,11 @@ if [[ ${CITADEL_VM_DESTRUCTION_CLOCK:-0} == 1 ]]; then
     cp "$here/destruction_wall_clock.py" "$g/"
     touch "$g/destruction-clock-guest-enabled"
 fi
+if [[ ${CITADEL_VM_CREATE_WITH_POLICY:-0} == 1 ]]; then
+    cp "$here/create_with_policy.py" "$here/general_key_creation.py" "$g/"
+    touch "$g/create-with-policy"
+    CITADEL_VM_GENERAL_CREATION=1
+fi
 if [[ ${CITADEL_VM_GENERAL_CREATION:-0} == 1 ]]; then
     cp "$here/general_key_creation.py" "$here/general_key_creation_recovery.py" "$g/"
 fi
@@ -297,6 +302,9 @@ if phase == 'prepare':
         record = json.loads(evidence)
         assert record['result'] == 'PASS'
         print('G40_GUEST_SHA256 ' + hashlib.sha256(evidence).hexdigest(), flush=True)
+    if Path('/create-with-policy').exists():
+        run('python3', '/create_with_policy.py', '/bin/citadel-api', '/bin/citadel', '/tmp/create-with-policy.json')
+        print('CREATE_WITH_POLICY ' + json.dumps(json.loads(Path('/tmp/create-with-policy.json').read_text()), separators=(',', ':')), flush=True)
     if Path('/general_key_creation.py').exists():
         run('python3','/general_key_creation.py','/bin/citadel-api','/bin/citadel','/source/general-create.json','--package','/package/general-create-recovery')
         record=json.loads(Path('/source/general-create.json').read_text())
@@ -517,6 +525,9 @@ if [[ ${CITADEL_VM_DESTRUCTION_CLOCK:-0} == 1 ]]; then
     grep -q 'PASS_SECONDARY_CLOCK_ONLY' "$results/destruction-clock.json"
 fi
 
+if [[ ${CITADEL_VM_CREATE_WITH_POLICY:-0} == 1 ]]; then
+    grep '^CREATE_WITH_POLICY ' "$results/prepare.serial.log" | sed 's/^CREATE_WITH_POLICY //' > "$results/create-with-policy.json"
+fi
 if [[ ${CITADEL_VM_GENERAL_CREATION:-0} == 1 ]]; then
     grep '^GENERAL_CREATION_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^GENERAL_CREATION_GUEST_RESULT //' > "$results/general-creation.json"
     grep '^GENERAL_CREATION_RECOVERY_RESULT ' "$results/restore.serial.log" | sed 's/^GENERAL_CREATION_RECOVERY_RESULT //' > "$results/general-creation-recovery.json"
@@ -554,7 +565,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
+    for receipt in create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"
