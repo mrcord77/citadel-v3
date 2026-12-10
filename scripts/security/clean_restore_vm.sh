@@ -32,6 +32,9 @@ cp "$here/clean_restore_guest.py" "$here/replica_revocation.py" "$g/"
 if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
     cp "$here/g40_live_authorization.py" "$g/"
 fi
+if [[ ${CITADEL_VM_LOCATION:-0} == 1 ]]; then
+    cp "$here/location_admission.py" "$g/"
+fi
 if [[ ${CITADEL_VM_RING_MONITOR:-0} == 1 ]]; then
     mkdir -p "$g/monitor/scripts/security" "$g/monitor/examples"
     cp "$here/ring_key_metadata.py" "$here/resource_collections.py" "$here/replica_revocation.py" "$g/monitor/scripts/security/"
@@ -318,6 +321,11 @@ if phase == 'prepare':
         record=json.loads(Path('/source/general-create.json').read_text())
         assert record['result']=='PASS'
         print('GENERAL_CREATION_GUEST_RESULT '+json.dumps(record,separators=(',',':')),flush=True)
+    if Path('/location_admission.py').exists():
+        run('python3', '/location_admission.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-primary.json', '--prepare-package', '/package/location')
+        record = json.loads(Path('/tmp/location-primary.json').read_text())
+        assert record['result'] == 'PASS'
+        print('LOCATION_PRIMARY_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
         os.environ.update(CITADEL_REVOCATION_DIR='/source/state/journal',
@@ -395,6 +403,11 @@ else:
         record = json.loads(Path('/tmp/rsa-sign-restore.json').read_text())
         assert record['result'] == 'PASS' and record['source_disk_absent']
         print('RSA_SIGN_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/location_admission.py').exists():
+        run('python3', '/location_admission.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-fallback.json', '--restore-package', '/package/location', '--require-distinct-boot')
+        record = json.loads(Path('/tmp/location-fallback.json').read_text())
+        assert record['result'] == 'PASS' and record['distinct_boots'] and record['source_disk_absent']
+        print('LOCATION_FALLBACK_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/ecdsa_signing.py').exists():
         run('python3', '/ecdsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ecdsa-restore.json', '--restore-package', '/package/ecdsa')
         record = json.loads(Path('/tmp/ecdsa-restore.json').read_text())
@@ -497,6 +510,10 @@ if [[ ${CITADEL_VM_RSA_SIGN:-0} == 1 ]]; then
     grep '^RSA_SIGN_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^RSA_SIGN_GUEST_RESULT //' > "$results/rsa-sign.json"
     grep '^RSA_SIGN_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^RSA_SIGN_RESTORE_RESULT //' > "$results/rsa-sign-restore.json"
 fi
+if [[ ${CITADEL_VM_LOCATION:-0} == 1 ]]; then
+    grep '^LOCATION_PRIMARY_RESULT ' "$results/prepare.serial.log" | sed 's/^LOCATION_PRIMARY_RESULT //' > "$results/location-primary.json"
+    grep '^LOCATION_FALLBACK_RESULT ' "$results/restore.serial.log" | sed 's/^LOCATION_FALLBACK_RESULT //' > "$results/location-fallback.json"
+fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     grep '^ECDSA_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ECDSA_GUEST_RESULT //' > "$results/ecdsa.json"
     grep '^ECDSA_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^ECDSA_RESTORE_RESULT //' > "$results/ecdsa-restore.json"
@@ -582,7 +599,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
+    for receipt in location-primary.json location-fallback.json rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"

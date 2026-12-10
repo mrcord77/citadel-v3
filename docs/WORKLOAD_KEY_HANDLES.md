@@ -40,6 +40,11 @@ algorithm or location override. An empty or absent grant denies access. Remove
 the grant and restart to withdraw this mapping permission. Credential and key
 revocations take effect through the existing retained authority.
 
+The optional [logical location policy](LOCATION_POLICY.md) adds exact-ring primary
+and approved cold-fallback admission for this software path, including pinned-file
+checks. It does not establish physical residency or constrain separately authorized
+generic native APIs. Existing configuration above retains same-location behavior.
+
 Use the workload credential with these requests. Replace the resource path
 parameters with their actual values.
 

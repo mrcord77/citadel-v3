@@ -18,6 +18,124 @@ pub(super) struct Handle {
 pub(super) struct Configuration {
     deployment_location: String,
     grants: Vec<Grant>,
+    #[serde(default)]
+    execution_admission: Option<ExecutionAdmission>,
+    #[serde(skip)]
+    source: Option<(std::path::PathBuf, [u8; 32])>,
+}
+
+/// Logical execution admission for the native software operation this route owns.
+/// This is an operator assertion, not geography or hardware attestation.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecutionAdmission {
+    provider: String,
+    role: ExecutionRole,
+    routes: Vec<LocationRoute>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ExecutionRole {
+    Primary,
+    Fallback,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocationRoute {
+    ring: String,
+    fallback_locations: Vec<String>,
+}
+
+const SOFTWARE_EXECUTION_PROVIDER: &str = "native-software-aes256gcm";
+
+fn policy_bytes(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| "key handle policy unavailable")?;
+    if !metadata.is_file() || metadata.len() > 1024 * 1024 {
+        return Err("invalid key handle policy file".into());
+    }
+    let file = std::fs::File::open(path).map_err(|_| "key handle policy unavailable")?;
+    let mut bytes = Vec::new();
+    file.take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "key handle policy unavailable")?;
+    if bytes.len() > 1024 * 1024 {
+        return Err("key handle policy exceeds limit".into());
+    }
+    Ok(bytes)
+}
+
+impl Configuration {
+    fn validate_execution(&self) -> Result<(), String> {
+        let Some(admission) = &self.execution_admission else {
+            return Ok(());
+        };
+        if admission.provider != SOFTWARE_EXECUTION_PROVIDER
+            || admission.routes.is_empty()
+            || admission.routes.len() > 256
+        {
+            return Err("unsupported key handle execution provider or route count".into());
+        }
+        let mut homes = BTreeSet::new();
+        for route in &admission.routes {
+            let fallbacks: BTreeSet<_> = route.fallback_locations.iter().collect();
+            let resource = target(&format!("{PREFIX}{}", route.ring), false)
+                .map_err(|_| "invalid key handle execution ring")?;
+            let home = route
+                .ring
+                .split('/')
+                .nth(5)
+                .ok_or("missing home location")?;
+            if resource.kind != "key-rings"
+                || !homes.insert(&route.ring)
+                || route.fallback_locations.len() > 32
+                || fallbacks.len() != route.fallback_locations.len()
+                || route
+                    .fallback_locations
+                    .iter()
+                    .any(|location| location == home)
+                || route
+                    .fallback_locations
+                    .iter()
+                    .any(|location| !identifier(location))
+            {
+                return Err("invalid or duplicate key handle execution location".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn permits_location(&self, home: &str, ring: &str) -> Result<bool, String> {
+        use sha2::{Digest, Sha256};
+        let Some(admission) = &self.execution_admission else {
+            return Ok(self.deployment_location == home);
+        };
+        let (path, expected) = self
+            .source
+            .as_ref()
+            .ok_or("execution policy source unavailable")?;
+        let actual: [u8; 32] = Sha256::digest(policy_bytes(path)?).into();
+        if actual != *expected {
+            return Err("key handle execution policy changed".into());
+        }
+        let Some(route) = admission.routes.iter().find(|route| route.ring == ring) else {
+            return Ok(false);
+        };
+        let admitted = match admission.role {
+            ExecutionRole::Primary => self.deployment_location == home,
+            ExecutionRole::Fallback => {
+                self.deployment_location != home
+                    && route.fallback_locations.contains(&self.deployment_location)
+            }
+        };
+        if admitted && admission.role == ExecutionRole::Fallback {
+            tracing::info!(home_location = home, execution_location = %self.deployment_location,
+                provider = SOFTWARE_EXECUTION_PROVIDER, "explicit cold fallback admission");
+        }
+        Ok(admitted)
+    }
 }
 
 #[derive(Deserialize)]
@@ -32,13 +150,15 @@ pub(super) fn configured() -> Result<Option<Configuration>, String> {
     let Some(path) = std::env::var_os("CITADEL_KEY_HANDLE_POLICY") else {
         return Ok(None);
     };
-    let metadata = std::fs::symlink_metadata(&path).map_err(|_| "key handle policy unavailable")?;
-    if !metadata.is_file() || metadata.len() > 1024 * 1024 {
-        return Err("invalid key handle policy file".into());
+    use sha2::{Digest, Sha256};
+    let path = std::path::PathBuf::from(path);
+    let bytes = policy_bytes(&path)?;
+    let mut configuration: Configuration =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid key handle policy")?;
+    configuration.validate_execution()?;
+    if configuration.execution_admission.is_some() {
+        configuration.source = Some((path, Sha256::digest(&bytes).into()));
     }
-    let configuration: Configuration =
-        serde_json::from_slice(&std::fs::read(path).map_err(|_| "key handle policy unavailable")?)
-            .map_err(|_| "invalid key handle policy")?;
     if !identifier(&configuration.deployment_location) || configuration.grants.len() > 1000 {
         return Err("invalid key handle deployment location or grant count".into());
     }
@@ -119,15 +239,22 @@ async fn authorized(
             "key handle provisioning is not configured",
         )
     })?;
-    if configuration.deployment_location != location {
-        return Err(failure(StatusCode::FORBIDDEN, "key handle location denied"));
-    }
     let ring = format!("tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}");
     super::super::resource_policy::check_named(
         state,
         auth,
         &[format!("{ring}/key-handles/{handle}")],
     )?;
+    match configuration.permits_location(&location, &ring) {
+        Ok(true) => {}
+        Ok(false) => return Err(failure(StatusCode::FORBIDDEN, "key handle location denied")),
+        Err(_) => {
+            return Err(failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "key handle execution policy unavailable",
+            ))
+        }
+    }
     let grant = configuration
         .grants
         .iter()
@@ -403,5 +530,92 @@ mod tests {
         assert!(!has_scope(&[Scope::KeyHandle], &Scope::DataEncrypt));
         assert!(!has_scope(&[Scope::KeyHandle], &Scope::Manage));
         assert!(!has_scope(&[Scope::DataEncrypt], &Scope::KeyHandle));
+    }
+    fn execution_fixture(
+        deployment: &str,
+        role: &str,
+    ) -> (tempfile::TempDir, Configuration, Vec<u8>) {
+        use sha2::{Digest, Sha256};
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = serde_json::to_vec(&serde_json::json!({"deployment_location":deployment,"grants":[],
+            "execution_admission":{"provider":SOFTWARE_EXECUTION_PROVIDER,"role":role,
+            "routes":[{"ring":"tenants/t/projects/p/locations/lab-a/key-rings/r","fallback_locations":["lab-b"]}]}})).unwrap();
+        let path = directory.path().join("policy.json");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut configuration: Configuration = serde_json::from_slice(&bytes).unwrap();
+        configuration.validate_execution().unwrap();
+        configuration.source = Some((path, Sha256::digest(&bytes).into()));
+        (directory, configuration, bytes)
+    }
+
+    #[test]
+    fn location_execution_matrix_is_ring_scoped_and_explicit() {
+        let ring = "tenants/t/projects/p/locations/lab-a/key-rings/r";
+        for (deployment, role, allowed) in [
+            ("lab-a", "primary", true),
+            ("lab-b", "primary", false),
+            ("lab-a", "fallback", false),
+            ("lab-b", "fallback", true),
+            ("lab-c", "fallback", false),
+        ] {
+            let (_directory, configuration, _) = execution_fixture(deployment, role);
+            assert_eq!(
+                configuration.permits_location("lab-a", ring).unwrap(),
+                allowed
+            );
+            assert!(!configuration
+                .permits_location(
+                    "lab-a",
+                    "tenants/other/projects/p/locations/lab-a/key-rings/r"
+                )
+                .unwrap());
+        }
+    }
+
+    #[test]
+    fn pinned_execution_policy_does_not_fall_back_after_storage_change() {
+        let (_directory, configuration, bytes) = execution_fixture("lab-b", "fallback");
+        let path = &configuration.source.as_ref().unwrap().0;
+        let ring = "tenants/t/projects/p/locations/lab-a/key-rings/r";
+        std::fs::write(path, b"{}").unwrap();
+        assert!(configuration.permits_location("lab-a", ring).is_err());
+        std::fs::remove_file(path).unwrap();
+        assert!(configuration.permits_location("lab-a", ring).is_err());
+        std::fs::create_dir(path).unwrap();
+        assert!(configuration.permits_location("lab-a", ring).is_err());
+        std::fs::remove_dir(path).unwrap();
+        std::fs::write(path, bytes).unwrap();
+        assert!(configuration.permits_location("lab-a", ring).unwrap());
+    }
+
+    #[test]
+    fn invalid_execution_provider_or_locations_are_rejected() {
+        let (_directory, _, bytes) = execution_fixture("lab-a", "primary");
+        let original: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        for provider in ["hsm", "external-kms", ""] {
+            let mut value = original.clone();
+            value["execution_admission"]["provider"] = provider.into();
+            let configuration: Configuration = serde_json::from_value(value).unwrap();
+            assert!(configuration.validate_execution().is_err());
+        }
+        for locations in [
+            serde_json::json!(["lab-a"]),
+            serde_json::json!(["lab-b", "lab-b"]),
+            serde_json::json!(["../bad"]),
+        ] {
+            let mut value = original.clone();
+            value["execution_admission"]["routes"][0]["fallback_locations"] = locations;
+            let configuration: Configuration = serde_json::from_value(value).unwrap();
+            assert!(configuration.validate_execution().is_err());
+        }
+        let mut value = original.clone();
+        value["execution_admission"]["routes"] = serde_json::json!([]);
+        assert!(serde_json::from_value::<Configuration>(value)
+            .unwrap()
+            .validate_execution()
+            .is_err());
+        let mut value = original;
+        value["execution_admission"]["role"] = "automatic".into();
+        assert!(serde_json::from_value::<Configuration>(value).is_err());
     }
 }

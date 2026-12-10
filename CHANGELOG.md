@@ -19,6 +19,8 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ### Added
 
+- Added opt-in logical primary/cold-fallback admission for named native software workload handles, with exact-ring allowlists and pinned-policy failure checks. Physical residency and generic native API controls remain separate. [Location policy](docs/LOCATION_POLICY.md)
+
 - Added the software secp256k1/SHA-256 digest-signing profile with low-S DER signatures, SPKI export, native lifecycle controls, and published-vector/OpenSSL checks. The profile does not claim HSM custody or post-quantum security. [ECDSA signing](docs/ECDSA_SIGNING.md)
 
 - The optional experimental HQC profile adds staged live project-key conversion, request-bound release receipts and a provider-link certificate rollover rehearsal. Linux root-key creation now synchronizes the containing directory. [Upgrade register](citadel-kem/UPGRADE_STATUS.md)
@@ -44,7 +46,6 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ### Added
 
-- Added the software secp256k1/SHA-256 digest-signing profile with low-S DER signatures, SPKI export, native lifecycle controls, and published-vector/OpenSSL checks. The profile does not claim HSM custody or post-quantum security. [ECDSA signing](docs/ECDSA_SIGNING.md)
 - Second envelope suite, `0xA4`: P-384 (FIPS 186-5) + ML-KEM-1024 (FIPS 203,
   NIST category 5), CNSA 2.0-aligned. `0xA3` (X25519 + ML-KEM-768, category 3)
   remains the default. Suite selection is self-describing on the wire —
@@ -88,7 +89,6 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ### Added
 
-- Added the software secp256k1/SHA-256 digest-signing profile with low-S DER signatures, SPKI export, native lifecycle controls, and published-vector/OpenSSL checks. The profile does not claim HSM custody or post-quantum security. [ECDSA signing](docs/ECDSA_SIGNING.md)
 - Initial public release: hybrid post-quantum envelope encryption
   (X25519 + ML-KEM-768 + AES-256-GCM) behind a REST API.
 - `citadel-envelope`: hybrid KEM + wire format core.
