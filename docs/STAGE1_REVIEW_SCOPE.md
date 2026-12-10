@@ -4,7 +4,7 @@ Reviewers can start with the native file-backed service. The early baseline at `
 
 The local branch now also includes raw AES-GCM, RSA-OAEP-3072/SHA-256 and native recovery of the key catalog. The release notes identify the exact candidate and restore behavior tested for each. [Local results](releases/stage1-local.md)
 
-The tenant operation rehearsal exercises fourteen individual credential scopes against six operations in two tenants. Successful reads recover the exact invoice, writes are opened by an independent credential, and MAC results are checked against a known-good tag. [Executable role matrix](../scripts/security/tenant_operation_roles.py)
+The tenant operation rehearsal exercises fourteen individual credential scopes against nine operations in two tenants. Successful reads recover the exact invoice, writes are opened by an independent credential, and MAC results are checked against a known-good tag, and OpenSSL verifies Ed25519 signatures and supplies RSA ciphertexts. [Executable role matrix](../scripts/security/tenant_operation_roles.py)
 
 ## Where to review the current native operations
 
