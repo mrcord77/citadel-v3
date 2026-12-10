@@ -145,13 +145,27 @@ def exercise(binary, root):
         assert refreshed["key"]["version"] == new_blob["key_version"]
         for blob, expected in ((old_blob, message), (new_blob, message + " revised")):
             assert call(port, "POST", record_path, reader["api_key"], dict(associated, blob=blob))["plaintext"] == expected
+        kms = "/api/v2/kms/keys/" + native[0]
+        state_url = kms + "/versions/" + str(old_blob["key_version"]) + "/state"
+        revision = call(port, "GET", kms + "/primary", credential)["primary_revision"]
+        stopped = call(port, "POST", state_url, credential, {"disabled": True, "expected_revision": revision})
+        assert stopped["disabled"] is True
+        call(port, "POST", kms + "/rotate", credential, {"expected_revision": revision}, 409)
+        assert call(port, "GET", kms + "/primary", credential)["primary_revision"] == stopped["primary_revision"]
         print("PASS key-domain binding, single-ring concurrency, metadata CAS, bounded pages and safe native metadata", flush=True)
     with server(binary, root, env) as port:
+        status, body = request(port, "POST", record_path, reader["api_key"], dict(associated, blob=old_blob))
+        assert 400 <= status < 500 and "plaintext" not in body, status
+        checks += 1
+        assert call(port, "POST", record_path, reader["api_key"], dict(associated, blob=new_blob))["plaintext"] == message + " revised"
+        restored = call(port, "POST", state_url, credential, {"disabled": False, "expected_revision": stopped["primary_revision"]})
+        assert restored["disabled"] is False
         reopened = call(port, "GET", item, credential)
         assert reopened["name"] == updated["name"] and reopened["labels"] == updated["labels"] and reopened["revision"] == 2
         assert reopened["key"]["version"] == new_blob["key_version"]
         for blob, expected in ((old_blob, message), (new_blob, message + " revised")):
             assert call(port, "POST", record_path, reader["api_key"], dict(associated, blob=blob))["plaintext"] == expected
+        print("PASS stale rotation denied; disabled version stayed unavailable across restart; re-enabled invoice recovered exactly", flush=True)
         call(port, "POST", second, credential, {"id": native[0]}, 409)
         call(port, "DELETE", "/api/auth/keys/" + callers[0]["key_id"], admin)
         call(port, "GET", item, credential, expected=401)
