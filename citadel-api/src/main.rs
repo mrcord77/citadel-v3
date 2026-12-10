@@ -45,6 +45,7 @@ mod mac_operations;
 mod managed_aes;
 mod metadata_retirement;
 mod rotation_schedule;
+mod rsa_oaep_operations;
 mod version_destruction;
 #[cfg(feature = "workload-tokens")]
 mod workload_tokens;
@@ -1422,6 +1423,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "ecdsap256" | "ec-sign-p256-sha256" => Some(KeyType::EcdsaP256),
         "ecdsap384" | "ec-sign-p384-sha384" => Some(KeyType::EcdsaP384),
         "ed25519" | "ec-sign-ed25519" => Some(KeyType::Ed25519),
+        "rsaoaep3072sha256" | "rsa-decrypt-oaep-3072-sha256" => Some(KeyType::RsaOaep3072Sha256),
         "signing" | "sign" => Some(KeyType::Signing),
         "mac" | "hmac" => Some(KeyType::Mac),
         "symmetric" | "aes" => Some(KeyType::Symmetric),
@@ -1690,6 +1692,7 @@ async fn generate_key(
         } // P377: audit clarity
         KeyType::Mac => Operation::CreateMacKey,
         KeyType::Symmetric => Operation::CreateSymmetricKey,
+        KeyType::RsaOaep3072Sha256 => Operation::CreateAsymmetricDecryptKey,
     };
 
     // For KEK/DEK, authorize against parent domain
@@ -3690,6 +3693,10 @@ async fn build_app_for_store(data_dir: String, rate_rps: f64, rate_burst: u32) -
             get(algorithm_contracts::algorithms),
         )
         .route("/api/v2/kms/keys/:id/mac-sign", post(mac_operations::sign))
+        .route(
+            "/api/v2/kms/keys/:id/asymmetric-decrypt",
+            post(rsa_oaep_operations::decrypt),
+        )
         .route(
             "/api/v2/kms/keys/:id/sign-message",
             post(ed25519_operations::sign),

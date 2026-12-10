@@ -93,6 +93,7 @@ impl Keystore {
                 | KeyType::EcdsaP256
                 | KeyType::EcdsaP384
                 | KeyType::Ed25519
+                | KeyType::RsaOaep3072Sha256
         ) || meta.versions.iter().any(|v| {
             matches!(v.record_suite, Some(RecordSuite::DualProvider))
                 || matches!(v.secret_key_material, SecretKeyMaterial::LiveKek(_))
@@ -271,6 +272,7 @@ impl Keystore {
                 | KeyType::EcdsaP256
                 | KeyType::EcdsaP384
                 | KeyType::Ed25519
+                | KeyType::RsaOaep3072Sha256
         ) || meta.versions.iter().any(|v| {
             matches!(v.record_suite, Some(RecordSuite::DualProvider))
                 || matches!(v.secret_key_material, SecretKeyMaterial::LiveKek(_))

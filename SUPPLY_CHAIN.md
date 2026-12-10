@@ -134,3 +134,9 @@ binary comparison and operational release-key custody require separate evidence.
 ## Device-root runtime dependencies
 
 The optional Linux device-root profile invokes the packaged helper with isolated system Python and uses the installed PyKCS11 binding. It checks the configured PKCS#11 module against the operator-pinned SHA-256 digest. Track the system Python, binding, token module and firmware separately from the Rust and Go package inventory. The SoftHSM2 rehearsal records the emulator module identity. See the [device-root operator guide](docs/DEVICE_ROOT_PROVIDER.md).
+
+### Native software RSA-OAEP dependency
+
+The native RSA3072/OAEP-SHA256 profile pins `aws-lc-rs =1.17.1` with `aws-lc-sys` and `alloc`, using the already locked AWS-LC provider via its public generation, SPKI/PKCS8 encoding and OAEP APIs. This makes the native library dependency part of the default keystore build. It does not confer FIPS certification. Build-feature changes require separate qualification. See [RSA-OAEP](docs/RSA_OAEP.md) for the bounded purpose and exclusions.
+
+An initial `rsa0.10.0` candidate failed the pinned published Wycheproof conformance gate and was excluded from the final dependency graph. Citadel does not repair provider padding through local custom code. Public disposable vector provenance is retained with the committed fixture. The historical provider audit and ML-KEM timing evidence are separate assurance questions.

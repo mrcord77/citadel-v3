@@ -125,6 +125,7 @@ pub(crate) fn native_leaf(metadata: &crate::KeyMetadata) -> bool {
             | KeyType::EcdsaP256
             | KeyType::EcdsaP384
             | KeyType::Ed25519
+            | KeyType::RsaOaep3072Sha256
     ) && !metadata.versions.iter().any(|version| {
         matches!(
             version.record_suite,

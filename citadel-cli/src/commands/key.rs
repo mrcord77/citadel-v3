@@ -260,6 +260,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "ecdsap256" | "ec-sign-p256-sha256" => Some(KeyType::EcdsaP256),
         "ecdsap384" | "ec-sign-p384-sha384" => Some(KeyType::EcdsaP384),
         "ed25519" | "ec-sign-ed25519" => Some(KeyType::Ed25519),
+        "rsaoaep3072sha256" | "rsa-decrypt-oaep-3072-sha256" => Some(KeyType::RsaOaep3072Sha256),
         "signing" | "sign" => Some(KeyType::Signing),
         "mac" | "hmac" => Some(KeyType::Mac),
         "symmetric" | "aes" => Some(KeyType::Symmetric),

@@ -10,6 +10,8 @@ pub(super) enum Scope {
     DataEncrypt,
     #[serde(rename = "data-decrypt")]
     DataDecrypt,
+    #[serde(rename = "asymmetric-decrypt")]
+    AsymmetricDecrypt,
     Sign,
     #[serde(rename = "mac-sign")]
     MacSign,
@@ -36,6 +38,7 @@ impl Scope {
             "encrypt" => Some(Scope::Encrypt),
             "data-encrypt" => Some(Scope::DataEncrypt),
             "data-decrypt" => Some(Scope::DataDecrypt),
+            "asymmetric-decrypt" => Some(Scope::AsymmetricDecrypt),
             "sign" => Some(Scope::Sign),
             "mac-sign" => Some(Scope::MacSign),
             "mac-verify" => Some(Scope::MacVerify),
@@ -55,6 +58,7 @@ impl Scope {
             Scope::Encrypt => "encrypt",
             Scope::DataEncrypt => "data-encrypt",
             Scope::DataDecrypt => "data-decrypt",
+            Scope::AsymmetricDecrypt => "asymmetric-decrypt",
             Scope::Sign => "sign",
             Scope::MacSign => "mac-sign",
             Scope::MacVerify => "mac-verify",
@@ -88,6 +92,7 @@ pub(super) fn required_scope(path: &str, method: &str) -> Option<Scope> {
         {
             if !key_id.is_empty() {
                 match operation {
+                    "asymmetric-decrypt" => return Some(Scope::AsymmetricDecrypt),
                     "symmetric-encrypt" => return Some(Scope::DataEncrypt),
                     "symmetric-decrypt" => return Some(Scope::DataDecrypt),
                     "sign-digest" | "sign-message" => return Some(Scope::Sign),

@@ -95,6 +95,8 @@ pub enum OperationType {
     Mac,
     /// Managed AES uses request-bound secret operations distinct from envelopes.
     ManagedAes,
+    /// Version-bound native RSA-OAEP decryption.
+    RsaOaep,
 }
 
 /// P329: ReplayToken removed — replay authority belongs to ReplayStore::claim()
@@ -132,11 +134,16 @@ pub enum OperationParams {
     ManagedAes {
         request_hash: [u8; 32],
     },
+    RsaOaep {
+        request_hash: [u8; 32],
+    },
 }
 
 #[path = "symmetric_authorization.rs"]
 mod symmetric_authorization;
 pub use symmetric_authorization::SymmetricRequest;
+#[path = "rsa_authorization.rs"]
+mod rsa_authorization;
 
 fn mac_request_hash(message: &[u8], verification: Option<(u32, &[u8])>) -> [u8; 32] {
     use sha2::{Digest, Sha256};

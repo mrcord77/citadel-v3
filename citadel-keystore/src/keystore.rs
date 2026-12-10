@@ -1584,6 +1584,8 @@ impl Keystore {
 
         let (public_key_hex, sk_bytes) = if let Some(algorithm) = key_type.ecdsa_algorithm() {
             Self::ecdsa_material(algorithm).map_err(GenerateError)?
+        } else if key_type == KeyType::RsaOaep3072Sha256 {
+            Self::rsa_oaep_material().await.map_err(GenerateError)?
         } else if key_type == KeyType::Ed25519 {
             Self::ed25519_material().map_err(GenerateError)?
         } else if key_type == KeyType::Mac {
@@ -1985,6 +1987,8 @@ impl Keystore {
         let (public_key_hex, new_sk_bytes) =
             if let Some(algorithm) = meta.key_type.ecdsa_algorithm() {
                 Self::ecdsa_material(algorithm).map_err(RotateError)?
+            } else if meta.key_type == KeyType::RsaOaep3072Sha256 {
+                Self::rsa_oaep_material().await.map_err(RotateError)?
             } else if meta.key_type == KeyType::Ed25519 {
                 Self::ed25519_material().map_err(RotateError)?
             } else if meta.key_type == KeyType::Signing {
@@ -3383,3 +3387,5 @@ pub use managed_aes::{ManagedAesBlob, ManagedAesFormat};
 mod ecdsa_keys;
 #[path = "keystore_retirement.rs"]
 mod retirement;
+#[path = "rsa_oaep.rs"]
+pub mod rsa_oaep;

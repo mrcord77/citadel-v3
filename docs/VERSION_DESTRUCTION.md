@@ -1,4 +1,4 @@
-﻿# Delayed destruction of native key versions
+# Delayed destruction of native key versions
 
 Enable `CITADEL_ENABLE_VERSION_DESTRUCTION=1` on a single-writer Linux API with independently retained `CITADEL_REVOCATION_DIR` and `CITADEL_CHECKPOINT_DIR`. These directories must stay outside the recoverable data directory. Current credential, key, domain and policy authority must remain available.
 
@@ -20,3 +20,5 @@ For file storage, independently retained destroyed-version IDs become durable in
 Destruction removes the selected native material from the current metadata and denies its future use through Citadel. Sibling versions remain recoverable. Filesystem journals, SSD wear leveling, snapshots, process memory already copied elsewhere and independently held backups need their own retention controls. Each lifecycle change emits an audit event containing the operation, target version, actor, revision and state.
 
 Run `cargo test -p citadel-keystore --lib version_destruction` for native stage, deadline, duplicate, dependency, restart and stale-metadata checks. Run `python3 scripts/security/version_destruction_recovery.py <api> <cli> --output receipt.json` for the disposable HTTP rehearsal. The HTTP due phase explicitly rebases timestamps in a stopped fixture to simulate elapsed time. Native tests inject a clock. These tests do not claim a 24-hour wall-clock endurance run.
+
+Native RSA3072/OAEP-SHA256 leaves use the same scheduled destruction and retained version denial controls. [RSA profile](RSA_OAEP.md)

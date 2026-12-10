@@ -46,6 +46,8 @@ pub enum KeyRole {
     MacKey = 7,
     /// Managed AES key. A KEK wraps it and it cannot wrap another key.
     SymmetricKey = 8,
+    /// Asymmetric decryption leaf, wrapped by a KEK.
+    AsymmetricDecryptKey = 9,
 }
 
 impl KeyRole {
@@ -65,6 +67,7 @@ impl KeyRole {
             KeyRole::SigningKey => "SigningKey",
             KeyRole::MacKey => "MacKey",
             KeyRole::SymmetricKey => "SymmetricKey",
+            KeyRole::AsymmetricDecryptKey => "AsymmetricDecryptKey",
         }
     }
 
@@ -84,6 +87,7 @@ impl KeyRole {
                 | (KeyRole::Kek, KeyRole::SigningKey)
                 | (KeyRole::Kek, KeyRole::MacKey)
                 | (KeyRole::Kek, KeyRole::SymmetricKey)
+                | (KeyRole::Kek, KeyRole::AsymmetricDecryptKey)
         )
     }
 
@@ -107,6 +111,7 @@ impl From<KeyType> for KeyRole {
             }
             KeyType::Mac => KeyRole::MacKey,
             KeyType::Symmetric => KeyRole::SymmetricKey,
+            KeyType::RsaOaep3072Sha256 => KeyRole::AsymmetricDecryptKey,
         }
     }
 }

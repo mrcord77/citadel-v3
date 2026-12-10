@@ -52,6 +52,7 @@ pub(super) enum Operation {
     CreateSigningKey, // P377 — audit-correct operation for KeyType::Signing key creation
     CreateMacKey,
     CreateSymmetricKey,
+    CreateAsymmetricDecryptKey,
     ActivateKey,
     RotateKey,
     RevokeKey,
@@ -138,6 +139,7 @@ pub(super) async fn authorize_domain_access(
         | Operation::CreateSigningKey // P377
         | Operation::CreateMacKey
         | Operation::CreateSymmetricKey
+        | Operation::CreateAsymmetricDecryptKey
         | Operation::ActivateKey
         | Operation::RotateKey
         | Operation::RevokeKey

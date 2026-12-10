@@ -556,3 +556,90 @@ async fn signing_is_denied_while_scheduled_and_recovers_exact_signature_after_re
     assert!(ks.verify_signature(&id, message, &signature).await.unwrap());
     assert!(ks.sign(&id, message).await.is_ok());
 }
+#[tokio::test]
+async fn rsa_destruction_denies_after_stale_metadata_restore() {
+    use aws_lc_rs::rsa::{OaepPublicEncryptingKey, PublicEncryptingKey, OAEP_SHA256_MGF1SHA256};
+    use citadel_core::StateEnforcer;
+    let directory = tempfile::tempdir().unwrap();
+    let (_authority_dir, authority, _) = crate::revocations::credential_tests::authority();
+    let backend = Arc::new(FileBackend::with_test_authority(
+        &directory.path().join("keys"),
+        authority,
+    ));
+    let mut ks = store(backend.clone());
+    let id = leaf_of_type(&ks, KeyType::RsaOaep3072Sha256).await;
+    let file = directory.path().join("keys").join(format!("{id}.json"));
+    let stale = std::fs::read(&file).unwrap();
+    let meta = ks.get(&id).await.unwrap();
+    let public =
+        PublicEncryptingKey::from_der(&hex::decode(&meta.versions[0].public_key_hex).unwrap())
+            .unwrap();
+    let public = OaepPublicEncryptingKey::new(public).unwrap();
+    let mut ct = vec![0; public.ciphertext_size()];
+    public
+        .encrypt(
+            &OAEP_SHA256_MGF1SHA256,
+            b"historical patient record",
+            &mut ct,
+            None,
+        )
+        .unwrap();
+    let mut rules = StateEnforcer::new();
+    rules.register_key(id.to_string(), None);
+    let rules = Arc::new(RwLock::new(rules));
+    ks.set_enforcer(rules.clone());
+    let cap = rules
+        .read()
+        .await
+        .authorize_rsa_oaep(id.as_str(), None, 1, &ct)
+        .unwrap();
+    assert_eq!(
+        &*ks.rsa_oaep_decrypt_authorized(&cap, 1, &ct).await.unwrap(),
+        b"historical patient record"
+    );
+    let now = Timestamp::now();
+    ks.schedule_version_destruction(
+        &id,
+        1,
+        "rsa-request",
+        0,
+        due(now),
+        "manager-a",
+        "clearance",
+        now,
+    )
+    .await
+    .unwrap();
+    ks.approve_version_destruction(&id, 1, "rsa-request", 1, "manager-b", now)
+        .await
+        .unwrap();
+    ks.execute_version_destruction(&id, 1, "rsa-request", 1, "manager-b", due(now))
+        .await
+        .unwrap();
+    let cap = rules
+        .read()
+        .await
+        .authorize_rsa_oaep(id.as_str(), None, 1, &ct)
+        .unwrap();
+    assert!(ks.rsa_oaep_decrypt_authorized(&cap, 1, &ct).await.is_err());
+    drop(ks);
+    std::fs::write(file, stale).unwrap();
+    let mut reopened = store(backend);
+    reopened.set_enforcer(rules.clone());
+    assert!(reopened
+        .get(&id)
+        .await
+        .unwrap()
+        .get_version(1)
+        .unwrap()
+        .is_destroyed());
+    let cap = rules
+        .read()
+        .await
+        .authorize_rsa_oaep(id.as_str(), None, 1, &ct)
+        .unwrap();
+    assert!(reopened
+        .rsa_oaep_decrypt_authorized(&cap, 1, &ct)
+        .await
+        .is_err());
+}

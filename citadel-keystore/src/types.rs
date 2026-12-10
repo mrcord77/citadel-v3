@@ -109,6 +109,8 @@ pub enum KeyType {
     EcdsaP384,
     /// Pure Ed25519 message-signing key, wrapped under a KEK.
     Ed25519,
+    /// Software RSA3072 OAEP decryption with SHA256 and MGF1-SHA256.
+    RsaOaep3072Sha256,
     /// HMAC SHA-2 key with an immutable digest, wrapped under a KEK.
     Mac,
     /// Managed AES-256-GCM key, wrapped under a KEK. The service owns nonces.
@@ -127,6 +129,7 @@ impl fmt::Display for KeyType {
             KeyType::EcdsaP256 => write!(f, "ECDSA-P256"),
             KeyType::EcdsaP384 => write!(f, "ECDSA-P384"),
             KeyType::Ed25519 => write!(f, "ED25519"),
+            KeyType::RsaOaep3072Sha256 => write!(f, "RSA-OAEP-3072-SHA256"),
             KeyType::Mac => write!(f, "MAC"),
             KeyType::Symmetric => write!(f, "SYMMETRIC"),
         }
