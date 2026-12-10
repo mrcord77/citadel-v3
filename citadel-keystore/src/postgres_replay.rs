@@ -14,15 +14,19 @@ use std::sync::{
     Arc,
 };
 use std::time::Duration;
+#[path = "postgres_replay_checkpoint.rs"]
+mod checkpoint;
 
 pub struct PostgresReplayStore {
     config: Config,
     namespace: [u8; 32],
     authority: [u8; 16],
     workers: Arc<AtomicUsize>,
+    checkpoint: Option<checkpoint::Checkpoint>,
 }
 
 const MAX_WORKERS: usize = 8;
+const MAX_RETAINED_CLAIMS: i64 = 10_000;
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(8);
 
 struct WorkerPermit(Arc<AtomicUsize>);
@@ -55,6 +59,14 @@ impl PostgresReplayStore {
             row.get::<_, Vec<u8>>(0)
                 .try_into()
                 .map_err(|_| failure("invalid PostgreSQL replay authority identity"))
+        })?;
+        let namespace = store.namespace;
+        let authority = store.authority;
+        let checkpoint = store.checkpoint.clone();
+        store.with_client(move |client| {
+            Self::replay_transaction(client, &namespace, &authority, checkpoint, |_| {
+                Ok(((), false))
+            })
         })?;
         Ok(store)
     }
@@ -89,6 +101,9 @@ impl PostgresReplayStore {
             namespace: Sha256::digest(namespace.as_bytes()).into(),
             authority: [0; 16],
             workers: Arc::new(AtomicUsize::new(0)),
+            checkpoint: checkpoint::Checkpoint::configured(
+                &Sha256::digest(namespace.as_bytes()).into(),
+            )?,
         })
     }
 
@@ -97,6 +112,7 @@ impl PostgresReplayStore {
     pub fn initialize(connection: &str, namespace: &str) -> Result<(), ReplayError> {
         let store = Self::configured(connection, namespace)?;
         let namespace = store.namespace;
+        let checkpoint = store.checkpoint.clone();
         store.with_client(move |client| {
             let mut transaction = client.transaction().map_err(|_| failure("PostgreSQL replay migration failed"))?;
             transaction.execute("SELECT pg_advisory_xact_lock(86184004311001)", &[])
@@ -109,25 +125,116 @@ impl PostgresReplayStore {
                     .map_err(|_| failure("PostgreSQL replay migration failed"))?;
             }
             Self::validate(&mut transaction)?;
+            if checkpoint.is_some() && Self::schema_version(&mut transaction)? == 1 {
+                transaction.batch_execute(include_str!("../migrations/002_replay_checkpoint.sql"))
+                    .map_err(|_| failure("PostgreSQL replay checkpoint migration failed"))?;
+            }
             let mut authority = [0u8; 16];
             OsRng.try_fill_bytes(&mut authority).map_err(|_| failure("replay authority entropy unavailable"))?;
             transaction.execute("INSERT INTO citadel_state.replay_namespaces (namespace,authority) VALUES ($1,$2) ON CONFLICT DO NOTHING",
                                 &[&&namespace[..], &&authority[..]])
                 .map_err(|_| failure("PostgreSQL replay namespace initialization failed"))?;
-            transaction.commit().map_err(|_| failure("PostgreSQL replay migration commit failed"))
+            let mut locked = None;
+            if Self::schema_version(&mut transaction)? == 2 {
+                let row = transaction.query_one("SELECT authority,checkpoint_id,checkpoint_revision,checkpoint_token FROM citadel_state.replay_namespaces WHERE namespace=$1 FOR UPDATE", &[&&namespace[..]])
+                    .map_err(|_| failure("PostgreSQL replay enrollment unavailable"))?;
+                let authority: Vec<u8> = row.get(0);
+                let expected: Option<String> = row.get(1);
+                match checkpoint {
+                    Some(checkpoint) => {
+                        let count: i64 = transaction.query_one("SELECT count(*) FROM citadel_state.replay_claims WHERE namespace=$1", &[&&namespace[..]])
+                            .map_err(|_| failure("PostgreSQL replay capacity unavailable"))?.get(0);
+                        if count > MAX_RETAINED_CLAIMS { return Err(failure("PostgreSQL retained replay capacity exceeded")); }
+                        let mut guard = checkpoint.lock(true)?;
+                        let id = guard.enroll(&namespace, &authority, expected.as_deref(), row.get(2), &row.get::<_,Vec<u8>>(3))?;
+                        transaction.execute("UPDATE citadel_state.replay_namespaces SET checkpoint_id=$2 WHERE namespace=$1", &[&&namespace[..], &id])
+                            .map_err(|_| failure("PostgreSQL replay checkpoint enrollment failed"))?;
+                        locked = Some(guard);
+                    }
+                    None if expected.is_some() => return Err(failure("PostgreSQL replay retained checkpoint required")),
+                    None => (),
+                }
+            }
+            transaction.commit().map_err(|_| failure("PostgreSQL replay migration commit failed"))?;
+            drop(locked);
+            Ok(())
         })
     }
 
     fn validate(client: &mut impl GenericClient) -> Result<(), ReplayError> {
-        let row = client.query_one(
-            "SELECT version FROM citadel_state.schema_version WHERE component = 'replay'", &[])
-            .map_err(|_| failure("PostgreSQL replay schema unavailable; initialize a new deployment explicitly or recover history"))?;
-        if row.get::<_, i32>(0) != 1 {
+        let version = Self::schema_version(client)?;
+        if !matches!(version, 1 | 2) {
             return Err(failure("unsupported PostgreSQL replay schema version"));
+        }
+        if version == 2 {
+            client.query("SELECT checkpoint_id,checkpoint_revision,checkpoint_token FROM citadel_state.replay_namespaces LIMIT 0", &[])
+                .map_err(|_| failure("PostgreSQL replay checkpoint schema unavailable"))?;
         }
         client.query("SELECT namespace, replay_key, owner, expires_at FROM citadel_state.replay_claims LIMIT 0", &[])
             .map_err(|_| failure("PostgreSQL replay claims unavailable; recover retained history"))?;
         Ok(())
+    }
+
+    fn schema_version(client: &mut impl GenericClient) -> Result<i32, ReplayError> {
+        client.query_one("SELECT version FROM citadel_state.schema_version WHERE component='replay'", &[])
+            .map(|row| row.get(0))
+            .map_err(|_| failure("PostgreSQL replay schema unavailable; initialize a new deployment explicitly or recover history"))
+    }
+
+    fn replay_transaction<T>(
+        client: &mut Client,
+        namespace: &[u8; 32],
+        authority: &[u8; 16],
+        checkpoint: Option<checkpoint::Checkpoint>,
+        operation: impl FnOnce(&mut StateTransaction<'_>) -> Result<(T, bool), ReplayError>,
+    ) -> Result<T, ReplayError> {
+        let mut locked = checkpoint
+            .map(|checkpoint| checkpoint.lock(false))
+            .transpose()?;
+        let mut transaction = client
+            .transaction()
+            .map_err(|_| failure("PostgreSQL replay transaction unavailable"))?;
+        Self::validate_authority(namespace, authority, &mut transaction)?;
+        let mut revision = 0;
+        let mut token = vec![0; 32];
+        if Self::schema_version(&mut transaction)? == 2 {
+            let row = transaction.query_one("SELECT checkpoint_id,checkpoint_revision,checkpoint_token FROM citadel_state.replay_namespaces WHERE namespace=$1 FOR UPDATE", &[&&namespace[..]])
+                .map_err(|_| failure("PostgreSQL replay checkpoint enrollment unavailable"))?;
+            let expected: Option<String> = row.get(0);
+            revision = row.get(1);
+            token = row.get(2);
+            match &locked {
+                Some(guard) => {
+                    guard.check(namespace, authority, expected.as_deref(), revision, &token)?
+                }
+                None if expected.is_some() => {
+                    return Err(failure("PostgreSQL replay retained checkpoint required"))
+                }
+                None => (),
+            }
+        } else if locked.is_some() {
+            return Err(failure(
+                "PostgreSQL replay checkpoint requires explicit enrollment",
+            ));
+        }
+        let (value, changed) = operation(&mut transaction)?;
+        if changed && locked.is_some() {
+            revision = revision
+                .checked_add(1)
+                .ok_or_else(|| failure("PostgreSQL replay checkpoint revision exhausted"))?;
+            OsRng
+                .try_fill_bytes(&mut token)
+                .map_err(|_| failure("replay checkpoint entropy unavailable"))?;
+            transaction.execute("UPDATE citadel_state.replay_namespaces SET checkpoint_revision=$2,checkpoint_token=$3 WHERE namespace=$1", &[&&namespace[..], &revision, &token])
+                .map_err(|_| failure("PostgreSQL replay checkpoint mutation unavailable"))?;
+        }
+        transaction
+            .commit()
+            .map_err(|_| failure("PostgreSQL replay transaction commit unavailable"))?;
+        if let Some(guard) = &mut locked {
+            guard.advance(revision, &token)?;
+        }
+        Ok(value)
     }
 
     /// Bind a newly provisioned file store to this authority. Existing local
@@ -139,11 +246,17 @@ impl PostgresReplayStore {
             version: u32,
             namespace: String,
             authority: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            checkpoint_directory: Option<std::path::PathBuf>,
         }
         let expected = Binding {
             version: 1,
             namespace: hex::encode(self.namespace),
             authority: hex::encode(self.authority),
+            checkpoint_directory: self
+                .checkpoint
+                .as_ref()
+                .map(|checkpoint| checkpoint.directory().to_path_buf()),
         };
         let path = directory.join("postgres-replay-binding.json");
         match std::fs::symlink_metadata(&path) {
@@ -163,6 +276,16 @@ impl PostgresReplayStore {
                     return Err(failure(
                         "PostgreSQL replay deployment identity differs from retained local binding",
                     ));
+                }
+                if actual.checkpoint_directory != expected.checkpoint_directory {
+                    if actual.checkpoint_directory.is_some()
+                        || expected.checkpoint_directory.is_none()
+                    {
+                        return Err(failure("PostgreSQL replay checkpoint directory differs from retained local binding"));
+                    }
+                    let bytes = serde_json::to_vec(&expected)
+                        .map_err(|_| failure("cannot encode replay binding"))?;
+                    checkpoint::persist(&path, &bytes)?;
                 }
                 return Ok(());
             }
@@ -327,20 +450,24 @@ impl ReplayStore for PostgresReplayStore {
         let namespace = self.namespace;
         let authority = self.authority;
         let key = key.to_vec();
-        self.with_client(move |client| {
-            let mut transaction = client
-                .transaction()
-                .map_err(|_| failure("PostgreSQL replay transaction unavailable"))?;
-            Self::validate_authority(&namespace, &authority, &mut transaction)?;
-            transaction
-                .execute(
-                    "DELETE FROM citadel_state.replay_claims
+        let checkpoint = self.checkpoint.clone();
+        let bounded = checkpoint.is_some();
+        self.with_client(move |client| Self::replay_transaction(client, &namespace, &authority, checkpoint, move |transaction| {
+            let expired = transaction.execute(
+                "DELETE FROM citadel_state.replay_claims
                  WHERE namespace=$1 AND expires_at <= clock_timestamp() AND replay_key IN
                  (SELECT replay_key FROM citadel_state.replay_claims
                   WHERE namespace=$1 AND expires_at <= clock_timestamp() LIMIT 128)",
-                    &[&&namespace[..]],
-                )
+                &[&&namespace[..]])
                 .map_err(|_| failure("PostgreSQL replay expiry cleanup unavailable"))?;
+            if bounded {
+                let active = transaction.query_opt("SELECT 1 FROM citadel_state.replay_claims WHERE namespace=$1 AND replay_key=$2 AND expires_at>clock_timestamp()", &[&&namespace[..], &&key[..]])
+                    .map_err(|_| failure("PostgreSQL replay claim lookup unavailable"))?.is_some();
+                if active { return Ok((None, expired > 0)); }
+                let count: i64 = transaction.query_one("SELECT count(*) FROM citadel_state.replay_claims WHERE namespace=$1", &[&&namespace[..]])
+                    .map_err(|_| failure("PostgreSQL replay capacity unavailable"))?.get(0);
+                if count >= MAX_RETAINED_CLAIMS { return Err(failure("PostgreSQL retained replay capacity exceeded")); }
+            }
             let rows = transaction.execute(
                 "INSERT INTO citadel_state.replay_claims (namespace, replay_key, owner, expires_at)
                  VALUES ($1, $2, $3, clock_timestamp() + $4 * interval '1 second')
@@ -349,27 +476,27 @@ impl ReplayStore for PostgresReplayStore {
                  WHERE citadel_state.replay_claims.expires_at <= clock_timestamp()",
                 &[&&namespace[..], &&key[..], &&owner[..], &seconds])
                 .map_err(|_| failure("PostgreSQL replay claim unavailable"))?;
-            transaction
-                .commit()
-                .map_err(|_| failure("PostgreSQL replay claim commit unavailable"))?;
-            Ok((rows == 1).then_some(ReplayClaim { owner: Some(owner) }))
-        })
+            Ok(((rows == 1).then_some(ReplayClaim { owner: Some(owner) }), expired > 0 || rows > 0))
+        }))
     }
 
     fn release_owned(&self, key: &[u8], claim: &ReplayClaim) -> Result<(), ReplayError> {
+        if key.len() != 32 {
+            return Err(failure("invalid PostgreSQL replay key"));
+        }
         let owner = claim
             .owner
             .ok_or_else(|| failure("PostgreSQL replay ownership receipt missing"))?;
         let namespace = self.namespace;
         let authority = self.authority;
         let key = key.to_vec();
-        self.with_client(move |client| {
-            Self::validate_authority(&namespace, &authority, client)?;
-            client.execute("DELETE FROM citadel_state.replay_claims WHERE namespace=$1 AND replay_key=$2 AND owner=$3",
+        let checkpoint = self.checkpoint.clone();
+        self.with_client(move |client| Self::replay_transaction(client, &namespace, &authority, checkpoint, move |transaction| {
+            let removed = transaction.execute("DELETE FROM citadel_state.replay_claims WHERE namespace=$1 AND replay_key=$2 AND owner=$3",
                 &[&&namespace[..], &&key[..], &&owner[..]])
                 .map_err(|_| failure("PostgreSQL replay release unavailable"))?;
-            Ok(())
-        })
+            Ok(((), removed > 0))
+        }))
     }
 
     fn backend_name(&self) -> &'static str {
