@@ -6,12 +6,16 @@ fn store(storage: Arc<dyn StorageBackend>) -> Keystore {
 }
 
 async fn leaf(ks: &Keystore) -> KeyId {
+    leaf_of_type(ks, KeyType::DataEncrypting).await
+}
+
+async fn leaf_of_type(ks: &Keystore, leaf_type: KeyType) -> KeyId {
     let mut parent = None;
     for kind in [
         KeyType::Root,
         KeyType::Domain,
         KeyType::KeyEncrypting,
-        KeyType::DataEncrypting,
+        leaf_type,
     ] {
         let id = ks
             .generate("destruction-test", kind, None, parent)
@@ -21,6 +25,71 @@ async fn leaf(ks: &Keystore) -> KeyId {
         parent = Some(id);
     }
     parent.unwrap()
+}
+
+#[tokio::test]
+async fn ed25519_destruction_denies_signing_after_stale_metadata_restore() {
+    use citadel_core::StateEnforcer;
+    let directory = tempfile::tempdir().unwrap();
+    let (_authority_dir, authority, _) = crate::revocations::credential_tests::authority();
+    let backend = Arc::new(FileBackend::with_test_authority(
+        &directory.path().join("keys"),
+        authority.clone(),
+    ));
+    let mut ks = store(backend.clone());
+    let id = leaf_of_type(&ks, KeyType::Ed25519).await;
+    let file = directory.path().join("keys").join(format!("{id}.json"));
+    let stale = std::fs::read(&file).unwrap();
+    let mut rules = StateEnforcer::new();
+    rules.register_key(id.to_string(), None);
+    let enforcer = Arc::new(RwLock::new(rules));
+    ks.set_enforcer(enforcer.clone());
+    let now = Timestamp::now();
+    ks.schedule_version_destruction(
+        &id,
+        1,
+        "ed-request",
+        0,
+        due(now),
+        "manager-a",
+        "clearance",
+        now,
+    )
+    .await
+    .unwrap();
+    ks.approve_version_destruction(&id, 1, "ed-request", 1, "manager-b", now)
+        .await
+        .unwrap();
+    ks.execute_version_destruction(&id, 1, "ed-request", 1, "manager-b", due(now))
+        .await
+        .unwrap();
+    let cap = enforcer
+        .read()
+        .await
+        .authorize_sign(id.as_str(), None, b"invoice")
+        .unwrap();
+    assert!(ks.sign_message_authorized(&cap, b"invoice").await.is_err());
+    drop(ks);
+    // Simulate restoring the stale file without rolling back the denial authority.
+    std::fs::write(file, stale).unwrap();
+    let mut reopened = store(backend);
+    reopened.set_enforcer(enforcer.clone());
+    assert!(reopened
+        .get(&id)
+        .await
+        .unwrap()
+        .get_version(1)
+        .unwrap()
+        .is_destroyed());
+    let cap = enforcer
+        .read()
+        .await
+        .authorize_sign(id.as_str(), None, b"invoice")
+        .unwrap();
+    assert!(reopened
+        .sign_message_authorized(&cap, b"invoice")
+        .await
+        .is_err());
 }
 
 fn due(now: Timestamp) -> Timestamp {

@@ -14,6 +14,7 @@ tree when identifying a deployed build.
 | Default ML-KEM | RustCrypto ml-kem =0.3.3 with zeroization | A3/A4 envelope and selected API operations |
 | Default classical KEM | x25519-dalek 3.x and p384 0.14 | A3 and A4 respectively |
 | Default AEAD | aes-gcm 0.11 with cipher-stack zeroization | Rust envelope |
+| Classical message signing | ed25519-dalek =3.0.0 with zeroization and PKCS#8 | Native pure Ed25519 software signing |
 | Classical digest signing | p256 and p384 0.14.0, ecdsa 0.17.1, elliptic-curve 0.14.3 | Native software signing of SHA-256 or SHA-384 digests |
 | Post-quantum signing | ml-dsa =0.1.0-rc.9 with zeroization | Signatures, assertions and custody approval |
 | Linux X-Wing/ML-KEM provider | CIRCL 1.6.5, Go 1.26.11 | Separate UID-authorized service |

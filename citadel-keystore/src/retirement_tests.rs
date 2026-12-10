@@ -13,6 +13,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::new_for(KeyType::DataEncrypting).await
+    }
+
+    async fn new_for(leaf_type: KeyType) -> Self {
         let root = tempfile::tempdir().unwrap();
         let (authority_root, authority, _) = crate::revocations::credential_tests::authority();
         let storage = Arc::new(FileBackend::with_test_authority(
@@ -29,7 +33,7 @@ impl Fixture {
             KeyType::Root,
             KeyType::Domain,
             KeyType::KeyEncrypting,
-            KeyType::DataEncrypting,
+            leaf_type,
         ] {
             let key = store
                 .generate("original metadata", kind, None, parent)
@@ -79,6 +83,32 @@ impl Fixture {
             expected_revision,
         }
     }
+}
+
+#[tokio::test]
+async fn ed25519_retirement_preserves_tombstone_after_stale_metadata_restore() {
+    let fixture = Fixture::new_for(KeyType::Ed25519).await;
+    let file = fixture
+        .root
+        .path()
+        .join("keys")
+        .join(format!("{}.json", fixture.key));
+    let stale = std::fs::read(&file).unwrap();
+    fixture.enroll().await;
+    fixture.destroy().await;
+    fixture
+        .store
+        .retire_key_metadata(&fixture.key, "retire-ed25519", 0, 1, "owner-a")
+        .await
+        .unwrap();
+    let compacted: KeyMetadata = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(compacted.name, "retired");
+    assert!(compacted.retirement.is_some());
+    std::fs::write(&file, stale).unwrap();
+    let restored = fixture.store.get(&fixture.key).await.unwrap();
+    assert!(restored.retirement.is_some());
+    assert_eq!(restored.state, KeyState::Destroyed);
+    assert!(fixture.store.activate(&fixture.key).await.is_err());
 }
 
 #[tokio::test]

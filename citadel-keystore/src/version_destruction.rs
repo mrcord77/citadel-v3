@@ -86,12 +86,13 @@ impl Keystore {
         }
         // Hierarchy and external-provider destruction need distinct acknowledgments.
         // This operation only publishes removal of the native leaf material.
-        if !matches!(meta.key_type, KeyType::DataEncrypting | KeyType::Signing)
-            || meta.versions.iter().any(|v| {
-                matches!(v.record_suite, Some(RecordSuite::DualProvider))
-                    || matches!(v.secret_key_material, SecretKeyMaterial::LiveKek(_))
-            })
-            || self.live_provider(id).is_some()
+        if !matches!(
+            meta.key_type,
+            KeyType::DataEncrypting | KeyType::Signing | KeyType::Ed25519
+        ) || meta.versions.iter().any(|v| {
+            matches!(v.record_suite, Some(RecordSuite::DualProvider))
+                || matches!(v.secret_key_material, SecretKeyMaterial::LiveKek(_))
+        }) || self.live_provider(id).is_some()
         {
             return Err(KeystoreError::PolicyViolation(
                 "unsupported destruction provider or purpose".into(),
@@ -259,12 +260,13 @@ impl Keystore {
                 "destruction approval, deadline or lifecycle gate failed".into(),
             ));
         }
-        if !matches!(meta.key_type, KeyType::DataEncrypting | KeyType::Signing)
-            || meta.versions.iter().any(|v| {
-                matches!(v.record_suite, Some(RecordSuite::DualProvider))
-                    || matches!(v.secret_key_material, SecretKeyMaterial::LiveKek(_))
-            })
-            || self.live_provider(id).is_some()
+        if !matches!(
+            meta.key_type,
+            KeyType::DataEncrypting | KeyType::Signing | KeyType::Ed25519
+        ) || meta.versions.iter().any(|v| {
+            matches!(v.record_suite, Some(RecordSuite::DualProvider))
+                || matches!(v.secret_key_material, SecretKeyMaterial::LiveKek(_))
+        }) || self.live_provider(id).is_some()
         {
             return Err(KeystoreError::PolicyViolation(
                 "unsupported destruction provider or purpose".into(),

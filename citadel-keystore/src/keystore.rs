@@ -1508,6 +1508,8 @@ impl Keystore {
 
         let (public_key_hex, sk_bytes) = if let Some(algorithm) = key_type.ecdsa_algorithm() {
             Self::ecdsa_material(algorithm).map_err(GenerateError)?
+        } else if key_type == KeyType::Ed25519 {
+            Self::ed25519_material().map_err(GenerateError)?
         } else if key_type == KeyType::Mac {
             (
                 String::new(),
@@ -1907,6 +1909,8 @@ impl Keystore {
         let (public_key_hex, new_sk_bytes) =
             if let Some(algorithm) = meta.key_type.ecdsa_algorithm() {
                 Self::ecdsa_material(algorithm).map_err(RotateError)?
+            } else if meta.key_type == KeyType::Ed25519 {
+                Self::ed25519_material().map_err(RotateError)?
             } else if meta.key_type == KeyType::Signing {
                 let (pk, seed) = citadel_signer::dsa::generate_keypair()
                     .map_err(|e| RotateError(KeystoreError::StorageError(e.to_string())))?;
@@ -2099,6 +2103,7 @@ impl Keystore {
                     | KeyType::Signing
                     | KeyType::EcdsaP256
                     | KeyType::EcdsaP384
+                    | KeyType::Ed25519
                     | KeyType::HybridIdentity
                     | KeyType::Mac
                     | KeyType::Symmetric

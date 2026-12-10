@@ -102,7 +102,9 @@ impl From<KeyType> for KeyRole {
             KeyType::KeyEncrypting => KeyRole::Kek,
             KeyType::DataEncrypting => KeyRole::Dek,
             KeyType::HybridIdentity => KeyRole::HybridIdentityKey,
-            KeyType::Signing | KeyType::EcdsaP256 | KeyType::EcdsaP384 => KeyRole::SigningKey,
+            KeyType::Signing | KeyType::EcdsaP256 | KeyType::EcdsaP384 | KeyType::Ed25519 => {
+                KeyRole::SigningKey
+            }
             KeyType::Mac => KeyRole::MacKey,
             KeyType::Symmetric => KeyRole::SymmetricKey,
         }
