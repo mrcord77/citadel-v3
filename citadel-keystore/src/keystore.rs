@@ -3410,3 +3410,6 @@ mod ecdsa_keys;
 mod retirement;
 #[path = "rsa_oaep.rs"]
 pub mod rsa_oaep;
+
+#[path = "reserved_generation.rs"]
+pub mod reserved_generation;

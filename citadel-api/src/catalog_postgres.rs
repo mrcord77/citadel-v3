@@ -109,6 +109,7 @@ impl Database {
         let empty = serde_json::to_vec(&Catalog {
             schema_version: 1,
             handles: BTreeMap::new(),
+            creations: BTreeMap::new(),
             resources: BTreeMap::new(),
             generation: 0,
         })

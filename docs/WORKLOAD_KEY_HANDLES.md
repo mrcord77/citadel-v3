@@ -110,3 +110,5 @@ stale recovery with current revoked-key and revoked-credential denial. Its
 result retains every interruption attempt. The VM runner supports
 `CITADEL_VM_KEY_HANDLES=1` to execute the same fixture under a separate guest
 kernel. All local VMs still share one physical host.
+
+Handle publication preserves newer catalog schemas, including schema 4 general creation reservations. The dedicated key-handle permission remains separate from general manage-scoped key creation. [General creation retries](GENERAL_KEY_CREATION.md)

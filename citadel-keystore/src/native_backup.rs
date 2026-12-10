@@ -98,10 +98,12 @@ pub(super) fn validate_catalog(catalog: &Value, inventory: &[KeyMetadata]) -> Re
     let object = catalog
         .as_object()
         .ok_or("native catalog must be an object")?;
-    if object
-        .keys()
-        .any(|key| !matches!(key.as_str(), "schema_version" | "resources" | "handles"))
-        || !matches!(catalog["schema_version"].as_u64(), Some(1..=3))
+    if object.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "schema_version" | "resources" | "handles" | "creations"
+        )
+    }) || !matches!(catalog["schema_version"].as_u64(), Some(1..=4))
     {
         return Err("unsupported native resource catalog".into());
     }
@@ -113,8 +115,18 @@ pub(super) fn validate_catalog(catalog: &Value, inventory: &[KeyMetadata]) -> Re
         None => &empty,
         Some(value) => value.as_object().ok_or("invalid native handles")?,
     };
+    let creations = match catalog.get("creations") {
+        None => &empty,
+        Some(value) => value
+            .as_object()
+            .ok_or("invalid native key creation reservations")?,
+    };
+    if !creations.is_empty() && catalog["schema_version"].as_u64() != Some(4) {
+        return Err("native key creation reservations require schema4".into());
+    }
     if resources.len() > 10_000
         || handles.len() > 10_000
+        || creations.len() > 10_000
         || serde_json::to_vec(catalog)
             .map_err(|e| e.to_string())?
             .len()
@@ -204,7 +216,7 @@ pub(super) fn validate_catalog(catalog: &Value, inventory: &[KeyMetadata]) -> Re
         let parent = text(handle, "parent_key")?;
         let principal = text(handle, "principal")?;
         if handle.as_object().is_none_or(|v| v.len() != 5)
-            || catalog["schema_version"].as_u64() != Some(3)
+            || !matches!(catalog["schema_version"].as_u64(), Some(3..=4))
             || p.len() != 8
             || !resources.contains_key(ring)
             || !identifier(id)
@@ -229,6 +241,31 @@ pub(super) fn validate_catalog(catalog: &Value, inventory: &[KeyMetadata]) -> Re
                     && key.parent_id.as_ref().map(KeyId::as_str) == Some(parent) => {}
             None if !ready => {}
             _ => return Err("native handle key is absent or belongs to another source".into()),
+        }
+    }
+    let mut creation_keys: BTreeSet<String> = handle_keys.into_iter().map(str::to_string).collect();
+    for (index, value) in creations {
+        use crate::keystore::reserved_generation::{reservation_index, CreationReservation};
+        let entry: CreationReservation = serde_json::from_value(value.clone())
+            .map_err(|_| "invalid native creation reservation")?;
+        if !reservation_index(index)
+            || !entry.valid()
+            || !creation_keys.insert(entry.key_id.clone())
+        {
+            return Err("invalid or duplicate native creation identity".into());
+        }
+        let parent = keys
+            .get(entry.request.parent_key.as_str())
+            .ok_or("native creation parent is absent")?;
+        if parent.key_type != KeyType::KeyEncrypting {
+            return Err("native creation parent is not a KEK".into());
+        }
+        match keys.get(entry.key_id.as_str()) {
+            Some(key) if entry.request.matches(key) => {}
+            None if !entry.ready => {}
+            _ => {
+                return Err("native creation identity is absent or differs from its request".into())
+            }
         }
     }
     Ok(())

@@ -19,6 +19,10 @@ mod audit_file;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum AuditAction {
     KeyGenerated,
+    KeyCreationConfirmed {
+        reservation: String,
+        recovered_existing: bool,
+    },
     RetentionInventoryChanged {
         inventory_revision: u64,
         actor_key_id: String,

@@ -1225,7 +1225,10 @@ paths:
         '504':
           $ref: '#/components/responses/RequestDeadline504'
         '503':
-          $ref: '#/components/responses/AdmissionUnavailable503'
+          description: Admission, credential/catalog/custody/audit unavailability, a completed reservation missing its material, or unsupported distributed provisioning. An unknown mutation outcome must be retried only with the same operation identity after recovery.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
         '200':
           description: Key list
           content:
@@ -1238,6 +1241,13 @@ paths:
           $ref: '#/components/responses/AuthError401'
     post:
       summary: Generate a new key
+      description: Headerless requests retain legacy behavior. An optional Idempotency-Key qualifies only the native default-suite DataEncrypting profile under an active native KEK with single-writer file metadata. Matching retries by the same current credential return one pending/retained identity. Name, parent or policy conflicts return 409; missing completed material is not regenerated. Other key types, explicit suites and distributed provisioning are not covered by this opt-in profile. Current manage/domain/parent authorization and required audit still apply. Native catalog-attached backup is required to retain the operation ledger.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Exactly one value for one logical creation operation. Retain and reuse it with the same credential identity and request after an unknown outcome.
+          schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$'}
       requestBody:
         required: true
         content:
@@ -1257,10 +1267,12 @@ paths:
             application/json:
               schema:
                 type: object
+                additionalProperties: false
                 required: [key_id]
                 properties:
                   key_id:
                     type: string
+                    pattern: '^[0-9a-f]{32}$'
         '400':
           description: Invalid request
           content:
@@ -1275,6 +1287,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '409':
+          description: Idempotency-Key conflicts with the original request, or the reserved identity has been withdrawn.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+        '507':
+          description: Bounded native creation reservation/catalog capacity exhausted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
         '415':
           $ref: '#/components/responses/UnsupportedMedia415'
         '422':
