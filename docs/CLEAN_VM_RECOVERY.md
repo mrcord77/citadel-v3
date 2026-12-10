@@ -52,7 +52,7 @@ the rotated custody file, credentials and backups. Old custody must fail to
 decrypt a rotated backup.
 
 When a release candidate is available, set all three of `RELEASE_CANDIDATE`,
-`RELEASE_PUBLIC_KEY` and `RELEASE_COMMIT`. The recovery guest verifies its signed
+`RELEASE_PUBLIC_KEY`, `RELEASE_SIGNER_POLICY` (an independently retained, unexpired signer revocation list) and `RELEASE_COMMIT`. The recovery guest verifies its signed
 manifest against the separately supplied public key and expected source commit
 before executing candidate binaries in every guest. It compares every selected
 API, CLI and artifact-helper executable and the installed coordinator byte for
