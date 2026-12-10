@@ -9,3 +9,5 @@ The two profiles are classical interoperability options. Citadel's post-quantum 
 The signing feature uses RustCrypto ECDSA 0.17.1 and requires Rust 1.87 or later. The Citadel API and CLI retain their workspace toolchain requirements.
 
 The keystore validates the digest length for the selected curve before requesting private key material. A wrong-length digest leaves the usage counter untouched. The regression test supplies unreadable wrapped key material to distinguish input rejection from an attempted unwrap on both curves.
+
+Both native ECDSA key types support delayed version destruction and whole-key metadata retirement in the documented single-writer file profile. A scheduled version immediately denies signing. Execution retains a permanent version denial before clearing native material. Retirement requires prior destruction and cleared declared holds, and preserves the identity tombstone across stale or missing metadata recovery. Native deadline tests inject elapsed time. [Version destruction](VERSION_DESTRUCTION.md), [Metadata retirement](NATIVE_METADATA_RETIREMENT.md)

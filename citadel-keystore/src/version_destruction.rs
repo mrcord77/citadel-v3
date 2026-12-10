@@ -88,7 +88,11 @@ impl Keystore {
         // This operation only publishes removal of the native leaf material.
         if !matches!(
             meta.key_type,
-            KeyType::DataEncrypting | KeyType::Signing | KeyType::Ed25519
+            KeyType::DataEncrypting
+                | KeyType::Signing
+                | KeyType::EcdsaP256
+                | KeyType::EcdsaP384
+                | KeyType::Ed25519
         ) || meta.versions.iter().any(|v| {
             matches!(v.record_suite, Some(RecordSuite::DualProvider))
                 || matches!(v.secret_key_material, SecretKeyMaterial::LiveKek(_))
@@ -262,7 +266,11 @@ impl Keystore {
         }
         if !matches!(
             meta.key_type,
-            KeyType::DataEncrypting | KeyType::Signing | KeyType::Ed25519
+            KeyType::DataEncrypting
+                | KeyType::Signing
+                | KeyType::EcdsaP256
+                | KeyType::EcdsaP384
+                | KeyType::Ed25519
         ) || meta.versions.iter().any(|v| {
             matches!(v.record_suite, Some(RecordSuite::DualProvider))
                 || matches!(v.secret_key_material, SecretKeyMaterial::LiveKek(_))

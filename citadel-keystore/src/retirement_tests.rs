@@ -87,7 +87,37 @@ impl Fixture {
 
 #[tokio::test]
 async fn ed25519_retirement_preserves_tombstone_after_stale_metadata_restore() {
-    let fixture = Fixture::new_for(KeyType::Ed25519).await;
+    classical_retirement_preserves_tombstone_after_stale_metadata_restore(KeyType::Ed25519).await;
+}
+
+#[tokio::test]
+async fn p256_retirement_preserves_tombstone_after_stale_metadata_restore() {
+    classical_retirement_preserves_tombstone_after_stale_metadata_restore(KeyType::EcdsaP256).await;
+}
+
+#[tokio::test]
+async fn p384_retirement_preserves_tombstone_after_stale_metadata_restore() {
+    classical_retirement_preserves_tombstone_after_stale_metadata_restore(KeyType::EcdsaP384).await;
+}
+
+async fn classical_retirement_preserves_tombstone_after_stale_metadata_restore(kind: KeyType) {
+    let mut fixture = Fixture::new_for(kind).await;
+    let mut rules = citadel_core::StateEnforcer::new();
+    rules.register_key(fixture.key.to_string(), None);
+    let enforcer = Arc::new(RwLock::new(rules));
+    fixture.store.set_enforcer(enforcer.clone());
+    let payload = vec![0x35; if kind == KeyType::EcdsaP384 { 48 } else { 32 }];
+    let cap = enforcer
+        .read()
+        .await
+        .authorize_sign(fixture.key.as_str(), None, &payload)
+        .unwrap();
+    let signed = if kind == KeyType::Ed25519 {
+        fixture.store.sign_message_authorized(&cap, &payload).await
+    } else {
+        fixture.store.sign_digest_authorized(&cap, &payload).await
+    };
+    assert!(signed.is_ok());
     let file = fixture
         .root
         .path()
@@ -109,6 +139,17 @@ async fn ed25519_retirement_preserves_tombstone_after_stale_metadata_restore() {
     assert!(restored.retirement.is_some());
     assert_eq!(restored.state, KeyState::Destroyed);
     assert!(fixture.store.activate(&fixture.key).await.is_err());
+    let cap = enforcer
+        .read()
+        .await
+        .authorize_sign(fixture.key.as_str(), None, &payload)
+        .unwrap();
+    let denied = if kind == KeyType::Ed25519 {
+        fixture.store.sign_message_authorized(&cap, &payload).await
+    } else {
+        fixture.store.sign_digest_authorized(&cap, &payload).await
+    };
+    assert!(denied.is_err());
 }
 
 #[tokio::test]

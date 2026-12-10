@@ -119,7 +119,12 @@ pub(crate) fn metadata_digest(metadata: &crate::KeyMetadata) -> Result<String, s
 pub(crate) fn native_leaf(metadata: &crate::KeyMetadata) -> bool {
     matches!(
         metadata.key_type,
-        KeyType::DataEncrypting | KeyType::Signing | KeyType::Mac | KeyType::Ed25519
+        KeyType::DataEncrypting
+            | KeyType::Signing
+            | KeyType::Mac
+            | KeyType::EcdsaP256
+            | KeyType::EcdsaP384
+            | KeyType::Ed25519
     ) && !metadata.versions.iter().any(|version| {
         matches!(
             version.record_suite,

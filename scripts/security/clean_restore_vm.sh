@@ -32,8 +32,11 @@ cp "$here/clean_restore_guest.py" "$here/replica_revocation.py" "$g/"
 if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
     cp "$here/file_state_recovery.py" "$g/"
 fi
-if [[ ${CITADEL_VM_NATIVE_RETIREMENT:-0} == 1 ]]; then
+if [[ ${CITADEL_VM_NATIVE_RETIREMENT:-0} == 1 || ${CITADEL_VM_ECDSA_RETIREMENT:-0} == 1 ]]; then
     cp "$here/metadata_retirement_live.py" "$g/"
+fi
+if [[ ${CITADEL_VM_ECDSA_RETIREMENT:-0} == 1 ]]; then
+    touch "$g/ecdsa-retirement-enabled"
 fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     cp "$here/ecdsa_signing.py" "$g/"
@@ -143,6 +146,13 @@ if phase == 'prepare':
         receipt = json.loads(Path('/tmp/retirement.json').read_text())
         assert receipt['result'] == 'PASS' and receipt['restore_checks'] == ['stale', 'missing']
         print('NATIVE_RETIREMENT_RESULT ' + json.dumps(receipt, separators=(',', ':')), flush=True)
+        if Path('/ecdsa-retirement-enabled').exists():
+            for key_type in ('EcdsaP256', 'EcdsaP384'):
+                output = '/tmp/retirement-' + key_type + '.json'
+                run('python3', '/metadata_retirement_live.py', '/bin/citadel-api', '/bin/citadel', output, key_type)
+                record = json.loads(Path(output).read_text())
+                assert record['result'] == 'PASS' and record['openssl_signature_verified']
+                print('ECDSA_RETIREMENT_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/ecdsa_signing.py').exists():
         run('python3', '/ecdsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ecdsa.json')
         record = json.loads(Path('/tmp/ecdsa.json').read_text())
@@ -302,6 +312,9 @@ fi
 if [[ ${CITADEL_VM_NATIVE_RETIREMENT:-0} == 1 ]]; then
     grep '^NATIVE_RETIREMENT_RESULT ' "$results/prepare.serial.log" | sed 's/^NATIVE_RETIREMENT_RESULT //' > "$results/native-retirement.json"
 fi
+if [[ ${CITADEL_VM_ECDSA_RETIREMENT:-0} == 1 ]]; then
+    grep '^ECDSA_RETIREMENT_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ECDSA_RETIREMENT_GUEST_RESULT //' > "$results/ecdsa-retirement.jsonl"
+fi
 if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
     grep '^FILE_LIFECYCLE_RESULT ' "$results/prepare.serial.log" | sed 's/^FILE_LIFECYCLE_RESULT //' > "$results/file-lifecycle.json"
 fi
@@ -312,5 +325,5 @@ boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -
 if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
     grep -q '^RELEASE_CLEAN_VM_PASS ' "$results/restore.serial.log"
 fi
-(cd "$results"; find overlay -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum *.serial.log *.host-exit *.raw environment.txt; if [[ -f file-lifecycle.json ]]; then sha256sum file-lifecycle.json; fi; if [[ -f native-retirement.json ]]; then sha256sum native-retirement.json; fi; if [[ -f ecdsa.json ]]; then sha256sum ecdsa.json; fi; if [[ -f ed25519.json ]]; then sha256sum ed25519.json; fi) >"$results/SHA256SUMS"
+(cd "$results"; find overlay -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum *.serial.log *.host-exit *.raw environment.txt; if [[ -f file-lifecycle.json ]]; then sha256sum file-lifecycle.json; fi; if [[ -f native-retirement.json ]]; then sha256sum native-retirement.json; fi; if [[ -f ecdsa.json ]]; then sha256sum ecdsa.json; fi; if [[ -f ed25519.json ]]; then sha256sum ed25519.json; fi; if [[ -f ecdsa-retirement.jsonl ]]; then sha256sum ecdsa-retirement.jsonl; fi) >"$results/SHA256SUMS"
 echo "CLEAN_RESTORE_VM_PASS distinct_boots=$boots source_disk_detached=true"
