@@ -225,7 +225,7 @@ pub(super) async fn create_api_key(
             }
             None => {
                 return err(format!(
-                    "invalid scope '{}' - valid: read, encrypt, data-encrypt, data-decrypt, sign, mac-sign, mac-verify, record-read, record-write, manage, admin",
+                    "invalid scope '{}' - valid: read, encrypt, data-encrypt, data-decrypt, sign, mac-sign, mac-verify, record-read, record-write, outbox-deliver, manage, admin",
                     s
                 ))
                 .into_response()

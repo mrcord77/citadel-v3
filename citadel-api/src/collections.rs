@@ -430,7 +430,7 @@ async fn authorize(
     state: &Shared,
     previous: &AuthContext,
     tenant: Option<&str>,
-    write: bool,
+    required: Scope,
 ) -> Result<AuthContext, Response> {
     if state.collections.unavailable.load(Ordering::SeqCst) {
         return Err(failure(
@@ -447,10 +447,7 @@ async fn authorize(
         .iter()
         .find(|entry| entry.id == previous.key_id && entry.usable_at(jiff::Timestamp::now()))
         .ok_or_else(|| failure(StatusCode::UNAUTHORIZED, "credential inactive"))?;
-    if !has_scope(
-        &entry.scopes,
-        &if write { Scope::Manage } else { Scope::Read },
-    ) {
+    if !has_scope(&entry.scopes, &required) {
         return Err(failure(StatusCode::FORBIDDEN, "insufficient scope"));
     }
     if let Some(tenant) = tenant {
@@ -530,7 +527,7 @@ async fn create(
         target.tenant = target.id.clone();
     }
     let mut catalog = state.collections.catalog.lock().await;
-    if let Err(e) = authorize(&state, &auth, Some(&target.tenant), true).await {
+    if let Err(e) = authorize(&state, &auth, Some(&target.tenant), Scope::Manage).await {
         return e;
     }
     let operation = match state.collections.operation(
@@ -620,7 +617,7 @@ async fn get_resource(
         Err(e) => return e,
     };
     let mut catalog = state.collections.catalog.lock().await;
-    if let Err(e) = authorize(&state, &auth, Some(&target.tenant), false).await {
+    if let Err(e) = authorize(&state, &auth, Some(&target.tenant), Scope::Read).await {
         return e;
     }
     if let Err(error) = state.collections.refresh(&mut catalog) {
@@ -650,7 +647,7 @@ async fn patch_resource(
         return failure(StatusCode::BAD_REQUEST, "invalid labels");
     }
     let mut catalog = state.collections.catalog.lock().await;
-    if let Err(e) = authorize(&state, &auth, Some(&target.tenant), true).await {
+    if let Err(e) = authorize(&state, &auth, Some(&target.tenant), Scope::Manage).await {
         return e;
     }
     let request_body = match serde_json::to_value(&body) {
@@ -727,7 +724,7 @@ async fn list(
         &state,
         &auth,
         (!target.tenant.is_empty()).then_some(target.tenant.as_str()),
-        false,
+        Scope::Read,
     )
     .await
     {
@@ -891,7 +888,7 @@ async fn get_operation(
     {
         return failure(StatusCode::BAD_REQUEST, "invalid operation ID");
     }
-    if let Err(error) = authorize(&state, &auth, Some(&tenant), true).await {
+    if let Err(error) = authorize(&state, &auth, Some(&tenant), Scope::Manage).await {
         return error;
     }
     let database = match database(&state) {
@@ -920,7 +917,7 @@ async fn claim_outbox(
             "outbox lease must be 1 to 60 seconds",
         );
     }
-    if let Err(error) = authorize(&state, &auth, Some(&tenant), true).await {
+    if let Err(error) = authorize(&state, &auth, Some(&tenant), Scope::OutboxDeliver).await {
         return error;
     }
     let owner = match worker_owner(&auth, &body.worker_id) {
@@ -957,7 +954,7 @@ async fn acknowledge_outbox(
         Ok(token) if token.len() == 16 => token,
         _ => return failure(StatusCode::BAD_REQUEST, "invalid outbox lease token"),
     };
-    if let Err(error) = authorize(&state, &auth, Some(&tenant), true).await {
+    if let Err(error) = authorize(&state, &auth, Some(&tenant), Scope::OutboxDeliver).await {
         return error;
     }
     let owner = match worker_owner(&auth, &body.worker_id) {

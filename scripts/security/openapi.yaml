@@ -169,7 +169,7 @@ components:
 
     Scope:
       type: string
-      enum: [read, encrypt, data-encrypt, data-decrypt, sign, mac-sign, mac-verify, record-read, record-write, manage, admin]
+      enum: [read, encrypt, data-encrypt, data-decrypt, sign, mac-sign, mac-verify, record-read, record-write, outbox-deliver, manage, admin]
       description: Native operations accept their separate scopes. Legacy encrypt grants data-encrypt, data-decrypt and sign. MAC and record scopes remain separate; manage does not grant cryptographic use.
 
     GenerateKeyReq:

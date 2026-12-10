@@ -249,6 +249,7 @@ def run(api, output, cli=None):
                 manager_a = identity("manager-a", ["read", "manage"], domains[0])
                 manager_b = identity("manager-b", ["read", "manage"], domains[1])
                 survivor = identity("survivor-a", ["read", "manage"], domains[0])
+                worker = identity("delivery-only-a", ["outbox-deliver"], domains[0])
                 manager_only = identity("manage-only-a", ["manage"], domains[0])
                 reader = identity("reader-a", ["read"], domains[0])
             credentials = root / "credentials.json"
@@ -862,7 +863,7 @@ def run(api, output, cli=None):
                         "--database",
                         str(projection),
                     ],
-                    env=dict(os.environ, CITADEL_API_TOKEN=token_a),
+                    env=dict(os.environ, CITADEL_API_TOKEN=worker["api_key"]),
                     text=True,
                     capture_output=True,
                     timeout=15,
@@ -987,7 +988,7 @@ def run(api, output, cli=None):
                     "/api/auth/keys",
                     body=dict(
                         name="revoked-outbox-worker",
-                        scopes=["read", "manage"],
+                        scopes=["outbox-deliver"],
                         allowed_domains=[domains[0]],
                     ),
                     expected=201,
@@ -996,12 +997,17 @@ def run(api, output, cli=None):
                     a,
                     "POST",
                     ta + "/projects",
-                    victim["api_key"],
+                    token_a,
                     dict(id="revoked-worker-event"),
                     "revoked-worker-event",
                     201,
                 )
-                revoked_delivery = claim(a, victim["api_key"], ta, "revoked-worker", 1)
+                worker_token = victim["api_key"]
+                call(b, "GET", ta, worker_token, expected=403)
+                call(b, "GET", ta + "/operations/revoked-worker-event", worker_token, expected=403)
+                call(b, "POST", ta + "/projects", worker_token, dict(id="unauthorized-project"), expected=403)
+                call(b, "POST", tb + "/outbox/claim", worker_token, dict(worker_id="outside", lease_seconds=1), expected=403)
+                revoked_delivery = claim(a, worker_token, ta, "revoked-worker", 1)
                 call(a, "DELETE", "/api/auth/keys/" + victim["key_id"])
                 ack(b, victim["api_key"], ta, "revoked-worker", revoked_delivery, 401)
                 call(

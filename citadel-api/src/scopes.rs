@@ -19,6 +19,8 @@ pub(super) enum Scope {
     RecordRead,
     #[serde(rename = "record-write")]
     RecordWrite,
+    #[serde(rename = "outbox-deliver")]
+    OutboxDeliver,
     Manage,
     Admin,
 }
@@ -35,6 +37,7 @@ impl Scope {
             "sign" => Some(Scope::Sign),
             "mac-sign" => Some(Scope::MacSign),
             "mac-verify" => Some(Scope::MacVerify),
+            "outbox-deliver" => Some(Scope::OutboxDeliver),
             "manage" => Some(Scope::Manage),
             "admin" => Some(Scope::Admin),
             _ => None,
@@ -52,6 +55,7 @@ impl Scope {
             Scope::Sign => "sign",
             Scope::MacSign => "mac-sign",
             Scope::MacVerify => "mac-verify",
+            Scope::OutboxDeliver => "outbox-deliver",
             Scope::Manage => "manage",
             Scope::Admin => "admin",
         }
@@ -64,6 +68,7 @@ pub(super) fn has_scope(granted: &[Scope], required: &Scope) -> bool {
     }
     // Preserve legacy credentials without giving narrow roles the legacy bundle.
     granted.contains(required)
+        || (*required == Scope::OutboxDeliver && granted.contains(&Scope::Manage))
         || (granted.contains(&Scope::Encrypt)
             && matches!(
                 required,
@@ -93,6 +98,22 @@ pub(super) fn required_scope(path: &str, method: &str) -> Option<Scope> {
         return Some(Scope::Read);
     }
     if path.starts_with("/api/v2/kms/tenants") {
+        if method == "POST" {
+            if let Some((tenant, tail)) = path
+                .strip_prefix("/api/v2/kms/tenants/")
+                .and_then(|p| p.split_once('/'))
+            {
+                if !tenant.is_empty()
+                    && (tail == "outbox/claim"
+                        || tail
+                            .strip_prefix("outbox/")
+                            .and_then(|p| p.split_once('/'))
+                            .is_some_and(|(event, action)| !event.is_empty() && action == "ack"))
+                {
+                    return Some(Scope::OutboxDeliver);
+                }
+            }
+        }
         if path
             .strip_prefix("/api/v2/kms/tenants/")
             .is_some_and(|relative| relative.split('/').nth(1) == Some("operations"))

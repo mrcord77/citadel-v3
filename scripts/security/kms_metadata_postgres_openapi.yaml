@@ -36,7 +36,7 @@ paths:
     - $ref: '#/components/parameters/Tenant'
     post:
       summary: Lease one pending event for the current principal and worker
-      description: Requires manage or admin and current tenant authorization.
+      description: Requires outbox-deliver, manage or admin and current tenant authorization.
       requestBody:
         required: true
         content:
@@ -73,7 +73,7 @@ paths:
       schema: { type: string, pattern: '^[a-f0-9]{32}$' }
     post:
       summary: Acknowledge an event with its current ownership receipt
-      description: Requires manage or admin. The principal, worker and token must
+      description: Requires outbox-deliver, manage or admin. The principal, worker and token must
         match. An identical committed acknowledgement is repeatable.
       requestBody:
         required: true

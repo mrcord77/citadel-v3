@@ -33,7 +33,7 @@ The profile retains at most 10,000 operation receipts per namespace. New operati
 
 ## Outbox delivery
 
-`POST /api/v2/kms/tenants/{tenant}/outbox/claim` accepts `worker_id` and `lease_seconds` from 1 to 60. The worker ID follows resource identifier rules. It returns one event and a random lease token, or `{"event":null}`. Concurrent workers use PostgreSQL row locking and `SKIP LOCKED` to obtain distinct available events. A lease belongs to the authenticated principal and worker ID. Each request checks current tenant authorization and `manage` or `admin` scope.
+`POST /api/v2/kms/tenants/{tenant}/outbox/claim` accepts `worker_id` and `lease_seconds` from 1 to 60. The worker ID follows resource identifier rules. It returns one event and a random lease token, or `{"event":null}`. Concurrent workers use PostgreSQL row locking and `SKIP LOCKED` to obtain distinct available events. A lease belongs to the authenticated principal and worker ID. Give delivery workers `outbox-deliver` scoped to their tenant. This permits claim and acknowledgement. Catalog mutation, metadata reads and operation receipt lookup require their own permissions. Existing `manage` and `admin` credentials retain delivery access.
 
 `POST /api/v2/kms/tenants/{tenant}/outbox/{event}/ack` accepts the worker ID and lease token. The current unexpired owner can acknowledge delivery. Repeating an already committed acknowledgement with the same owner and token succeeds. Expired, replaced, cross-principal and incorrect leases are refused. Revoked credentials cannot acknowledge.
 
