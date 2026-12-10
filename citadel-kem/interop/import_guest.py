@@ -45,6 +45,21 @@ def wrap(job, seed, envelope, success=True):
     return invoke([SERVER, "import-wrap", job, seed, envelope, fingerprint], success)
 
 
+def inspect_job(root, name, phase, published, elapsed=False):
+    job = root / "imports" / name
+    def inventory():
+        return {p.relative_to(job): hashlib.sha256(p.read_bytes()).digest()
+                for p in job.rglob("*") if p.is_file()}
+    before = inventory()
+    result = json.loads(invoke([sys.executable, MANAGER, "status", root, name]).stdout)
+    assert set(result) == {"operation_id", "algorithm", "customer_version", "receipt_state",
+                           "currently_published", "expires", "deadline_elapsed"}
+    assert result["operation_id"] == name and result["receipt_state"] == phase, result
+    assert result["currently_published"] == published and result["deadline_elapsed"] == elapsed, result
+    assert inventory() == before
+    print("IMPORT_STATUS_PASS", result["algorithm"], phase, published, elapsed, flush=True)
+
+
 def activate(root, operation, envelope, success=True):
     return invoke([sys.executable, MANAGER, "activate", root, operation, envelope], success)
 
@@ -188,6 +203,7 @@ def prepare(root):
     ciphertext = bytearray(base64.b64decode(payload["wrapped"], validate=True))
     assert len(ciphertext) == kem_ct_size + 16 + (fixture / "raw-seed").stat().st_size
     print("IMPORT_TRANSPORT", algorithm, descriptor["suite"], flush=True)
+    inspect_job(root, "accepted", "created", False)
     ciphertext[-1] ^= 1
     payload["wrapped"] = base64.b64encode(ciphertext).decode("ascii")
     modified.write_text(json.dumps(payload))
@@ -254,6 +270,8 @@ m.activate(Path(root), 'accepted', Path(envelope))
             assert open_message(root, "accepted", fixture) == version
         if stage == "packet":
             rejection_keeps_old(root, old, old_fixture, "accepted", modified)
+        inspect_job(root, "accepted", "consumed" if stage == "consumed" else "packet-received",
+                    stage in ("activated", "consumed"))
         print("IMPORT_CUT_PASS", algorithm, stage, flush=True)
     activate(root, "accepted", envelope)
     assert open_message(root, "accepted", fixture) == version
@@ -277,6 +295,7 @@ m.activate(Path(root), 'accepted', Path(envelope))
     cancel_envelope = cancel_fixture / "wrapped"
     wrap(root / "imports/cancelled/job.public", cancel_fixture / "raw-seed", cancel_envelope)
     invoke([sys.executable, MANAGER, "cancel", root, "cancelled"])
+    inspect_job(root, "cancelled", "cancelled", False)
     activate(root, "cancelled", cancel_envelope, False)
     assert not (root / "imports/cancelled/job.private").exists()
     assert open_message(root, "accepted", fixture) == version
@@ -290,6 +309,7 @@ m.activate(Path(root), 'accepted', Path(envelope))
     wrap(root / "imports/expired/job.public", expired_fixture / "raw-seed", expired_envelope)
     import time
     time.sleep(1.1)
+    inspect_job(root, "expired", "created", False, elapsed=True)
     activate(root, "expired", expired_envelope, False)
     assert open_message(root, "accepted", fixture) == version
 
@@ -315,6 +335,7 @@ def restore(root):
     invoke([sys.executable, PROVISION, "--recover", root])
     assert open_message(root, "accepted", root / "customer") == version
     assert hashlib.sha256((root / "operations/accepted/credential").read_bytes()).hexdigest() == digest
+    inspect_job(root, "accepted", "consumed", True)
     activate(root, "accepted", root / "customer/wrapped")
     assert open_message(root, "accepted", root / "customer") == version
     # A retained valid ciphertext still gets explicit denial from retired old authority.
