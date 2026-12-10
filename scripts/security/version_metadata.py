@@ -41,9 +41,10 @@ def exercise(api, directory):
 
     def verify(version, current):
         body = call("GET", path + str(version), reader)
-        if set(body) != {"key_id", "version", "created_at", "current", "inventory"} or (
+        if set(body) != {"key_id", "version", "created_at", "current", "inventory", "disabled"} or (
                 body["key_id"], body["version"], body["current"]) != (kid, version, current) or not body["created_at"]:
             raise RuntimeError("Unexpected version metadata")
+        assert body["disabled"] is False
         assert body["inventory"] == {"purpose": "envelope-encryption", "algorithm": "citadel-x25519-mlkem768"}
         return body["created_at"]
 
@@ -113,7 +114,7 @@ def exercise(api, directory):
         assert [v["version"] for v in all_versions["versions"]] == [1, 2, 3]
         assert all_versions["next_page_token"] is None
         for v in all_versions["versions"]:
-            assert set(v) == {"key_id", "version", "created_at", "current", "inventory"}
+            assert set(v) == {"key_id", "version", "created_at", "current", "inventory", "disabled"}
             assert v == call("GET", path + str(v["version"]), reader)
     with server(api, directory, env) as port:
         for candidate_path, expected in inventories.items():
