@@ -949,8 +949,8 @@ paths:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
       - {name: version, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 4294967295}}
+      - {name: checksum, in: query, required: false, schema: {type: string, enum: [crc32c]}}
     get:
-        - {name: checksum, in: query, required: false, schema: {type: string, enum: [crc32c]}}
       summary: Export the public key of a retained signing or asymmetric-decryption version
       parameters:
         - {name: format, in: query, schema: {type: string, enum: [raw, spki-der, spki-pem]}}
