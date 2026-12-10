@@ -1,18 +1,21 @@
 # Native API permissions
 
-New credentials can select `data-encrypt`, `data-decrypt`, `sign`, `mac-sign` or `mac-verify` independently.
+New credentials can select `data-encrypt`, `data-decrypt`, `sign`, `asymmetric-decrypt`, `mac-sign`, `mac-verify`, `key-handle` or `outbox-deliver` independently.
 All require an allowed domain unless the credential has `admin`. Existing domain,
 key-state, purpose and revocation checks still apply.
 
 | Permission | Native operations |
 | --- | --- |
-| data-encrypt | POST /api/keys/:id/encrypt and /api/v2/kms/keys/:id/symmetric-encrypt |
-| data-decrypt | POST /api/decrypt and /api/v2/kms/keys/:id/symmetric-decrypt |
-| sign | POST /api/keys/:id/sign and /api/assertions/issue |
+| data-encrypt | POST /api/keys/:id/encrypt and /api/v2/kms/keys/:id/{symmetric-encrypt,raw-encrypt} |
+| data-decrypt | POST /api/decrypt and /api/v2/kms/keys/:id/{symmetric-decrypt,raw-decrypt} |
+| sign | POST /api/keys/:id/sign, /api/assertions/issue and /api/v2/kms/keys/:id/{sign-digest,sign-message} |
+| asymmetric-decrypt | POST /api/v2/kms/keys/:id/asymmetric-decrypt; RSA-OAEP only in its qualified software profile |
 | mac-sign | POST /api/v2/kms/keys/:id/mac-sign |
 | mac-verify | POST /api/v2/kms/keys/:id/mac-verify; uses secret material |
 | read | Public verification, public key retrieval and metadata reads |
-| manage | Key lifecycle; does not grant cryptographic use |
+| manage | Key lifecycle, version state/primary, rotation/destruction requests, retention/retirement, and named metadata create/patch; does not grant cryptographic use |
+| key-handle | Provision/get/use a named workload handle, subject to its explicit principal/ring/parent/location grant; does not grant direct native-key use |
+| outbox-deliver | Tenant outbox claim and acknowledgement; manage/admin retain delivery access |
 | encrypt | Compatibility bundle granting data-encrypt, data-decrypt and sign |
 | admin | All permissions, subject to existing domain constraints |
 
@@ -30,6 +33,20 @@ ciphertext format changes are introduced.
 This is a partial G40/G50 contract. Tenant/project/ring/key/version IAM policies,
 conditional inheritance, policy revisions and test-permissions operations remain
 open. These API-key scopes are not a claim of full resource IAM parity.
+
+## Bounded live permission qualification
+
+Run `python3 scripts/security/g40_live_authorization.py /path/to/citadel-api /path/to/citadel receipt.json`. It starts disposable real processes with two independent domain hierarchies. Non-admin, single-scope manage callers perform real creation across the supported native purposes, activation, rotation, primary selection, version disable/re-enable, rotation scheduling/cancellation, destruction scheduling/separate approval/restoration/execution, retention enrollment/reference release, revocation, destruction and metadata retirement. Each corresponding other-tenant manager, read-only caller, data-only caller and revoked manager is denied, and the native key, named catalog and separately retained journal/checkpoint state is compared before and after the denied operation. Positive responses are checked against the resulting state; due destruction clears native material and prevents recovery of the original synthetic record.
+
+The due-execution phase explicitly rebases the approved job's timestamps while the service is stopped. It tests real HTTP permission and destruction behavior after restart, not a real 24-hour wait or resistance to a privileged operator editing a clock fixture. Retention clearance applies only to the declared synthetic fixture. This is not evidence that every external copy has been removed.
+
+The same campaign exercises create/patch at each named tenant/project/location/ring/key-binding level; wrong-domain raw-encrypt for both AES sizes; and handle provisioning/encrypt/decrypt in both directions between two actual tenants with distinct configured grants. A denied provisioning call must leave the existing native keys and bindings unchanged. Exact original synthetic invoice bytes are recovered by the authorized workload.
+
+Credential delegation additionally requires literal grant containment. A domain-scoped credential with only admin can use its implied read permission but cannot delegate a read scope it was not explicitly granted. A scoped admin with explicit read can grant read within its own domain; foreign/global grants and foreign credential revocation are denied, and its own delegated credential stops working after revocation. Credential last-used telemetry can change during denied requests, so the test omits only that telemetry field from authority comparisons and preserves all scope/domain/revocation fields. Native/catalog/checkpoint bytes remain exact comparisons.
+
+Key creation remains governed by manage and current domain/parent authority. Optional request idempotency does not broaden those permissions. The in-house campaign qualifies current API-key/domain boundaries. Full hierarchical resource IAM and the global policy/threat/recovery mutation matrix remain separate work. Optional resource-policy layers have their own qualification and do not change what this baseline campaign proves.
+
+Enable the campaign inside the clean guest with `CITADEL_VM_G40=1` when running `scripts/security/clean_restore_vm.sh`. The G40 operations run against real services inside the source guest, including their own service restart. The harness's separate generic recovery boot is not a claim that every G40 fixture was recovered on another physical machine.
 
 ## Rate limiter capacity
 
