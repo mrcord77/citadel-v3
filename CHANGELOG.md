@@ -13,6 +13,8 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ### Fixed
 
+- On a missing distributed credential lookup, authentication reopens the current snapshot once under the publisher lock. Persistent absence continues to deny the request. [Functional checks](docs/CREDENTIAL_REVOCATION_LATENCY.md)
+
 - The Windows validation script now waits on its Cargo process directly, drains both output streams concurrently and checks the exit code before parsing generated credentials.
 
 ### Added

@@ -2,7 +2,6 @@
 
 The [December 9 release record](docs/releases/2026-12-09.md) maps the integrated upgrades to their operating guides and qualification limits.
 
-
 Updated December 9, 2026.
 
 This edition replaces the older alpha-promotion checklist with the implemented
@@ -10,7 +9,9 @@ test paths and their observed scope. The source repository and test commands
 identify the behavior to reproduce. Local evidence archives record each
 executable, source revision, input, output and failed setup attempt.
 
-## Integrated upgrade branch
+## Integrated December 9 upgrades
+
+The repaired source at `2057f35` passed 478 default, 479 HQC-enabled and 511 FIPS-feature workspace tests. Each profile reported eight ignored cases. Separate runs exercised selected ignored cases, and the prepared-token workflow exercised device custody. Counts and individual exclusions appear in the [profile receipt](gauntlet/receipts/integrated-workload/2026-12-09-workspace-profiles.json).
 
 | Milestone | Local evidence and scope |
 | --- | --- |

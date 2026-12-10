@@ -33,7 +33,7 @@ For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{recor
 
 ### What the tests verified
 
-The full Rust workspace runs recorded 461 default, 462 HQC-enabled and 494 FIPS-feature test passes in the December local qualification. Counts overlap across builds. The invoice rehearsal checked exact plaintext, denial, recovery and fresh signatures from restored custodians. Other runs exercised Windows startup, Redis-backed replay, systemd restart, container recreation and Kubernetes pod replacement. Operator diagnostics identify an unavailable provider; a successful authorized invoice read tests decryption end to end. [Validation matrix](VALIDATION_MATRIX.md), [Provider diagnostics](scripts/ops/README.md), [Invoice rehearsal](citadel-kem/hqc/INVOICE_REHEARSAL.md)
+The December 9 workspace runs passed 478 default, 479 HQC-enabled, 511 FIPS-feature tests. Counts overlap across profiles. [Profile results and exclusions](docs/releases/2026-12-09.md#workspace-qualification) The invoice rehearsal checked exact plaintext, denial, recovery and fresh signatures from restored custodians. Other runs exercised Windows startup, Redis-backed replay, systemd restart, container recreation and Kubernetes pod replacement. Operator diagnostics identify an unavailable provider; a successful authorized invoice read tests decryption end to end. [Validation matrix](VALIDATION_MATRIX.md), [Provider diagnostics](scripts/ops/README.md), [Invoice rehearsal](citadel-kem/hqc/INVOICE_REHEARSAL.md)
 
 Physical-site recovery, representative deployment capacity, independent cryptographic review and the private-byte timing assessment remain open. [Security maturity](SECURITY_MATURITY.md), [Timing evidence](TIMING.md)
 

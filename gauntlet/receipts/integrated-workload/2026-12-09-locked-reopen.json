@@ -1,0 +1,63 @@
+{
+  "api_sha256": "65b4eb025b5b3be2a6899746622c4fcbdf79c507e84e40327d9fb7618f7983e9",
+  "cli_sha256": "51a4054a37381c9322c9867dbba768d7a20841a35baa1c880b1f78a470a389c4",
+  "overall_passed": true,
+  "product_revision": "2057f3593c197dc5722e44a98af63064fe91d12e",
+  "test_revision": "b8d4c496ac1327a9aed164436cb22958c52ffde2",
+  "archive_sha256": "fd6f7aebc1e5de6bd12bc52ccb567c3278d59829f380811890a1b2285a8f54cb",
+  "source_of_previous_failure": "5c0afa0dba10567924b6ebba2cbecf3a7018de09",
+  "http_checks": 20,
+  "recovery_checks": 62,
+  "sessions": {
+    "confirmation01": {
+      "control_passed": true,
+      "background_workload_passed": true,
+      "local_budget_passed": true,
+      "failure_count": 0,
+      "traffic": {
+        "first": 8596,
+        "second": 8608
+      },
+      "admin_http": {
+        "count": 32,
+        "p50_ms": 476.682032,
+        "p95_ms": 574.788616,
+        "p99_ms": 613.262754,
+        "max_ms": 613.262754
+      },
+      "host_ack_to_both_denials": {
+        "count": 32,
+        "p50_ms": 663.592496,
+        "p95_ms": 837.249741,
+        "p99_ms": 1040.774907,
+        "max_ms": 1040.774907
+      },
+      "first_writer": "first"
+    },
+    "confirmation02": {
+      "control_passed": true,
+      "background_workload_passed": true,
+      "local_budget_passed": true,
+      "failure_count": 0,
+      "traffic": {
+        "first": 8371,
+        "second": 8354
+      },
+      "admin_http": {
+        "count": 32,
+        "p50_ms": 480.329268,
+        "p95_ms": 680.71973,
+        "p99_ms": 703.742035,
+        "max_ms": 703.742035
+      },
+      "host_ack_to_both_denials": {
+        "count": 32,
+        "p50_ms": 651.5593,
+        "p95_ms": 924.143537,
+        "p99_ms": 936.00128,
+        "max_ms": 936.00128
+      },
+      "first_writer": "second"
+    }
+  }
+}

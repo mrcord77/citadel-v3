@@ -13,7 +13,7 @@ Citadel is an unaudited key management system with a working local deployment re
 - Removing restored release grants prevented reads. Fresh signatures from recovered custodians reopened the original invoice.
 - A disabled provider version stayed disabled through another complete service restore.
 - Separate Docker Compose, systemd and local Kubernetes deployments recovered records while retaining replay and revocation decisions.
-- Default, HQC-enabled and FIPS-feature workspace runs passed 461, 462 and 494 tests respectively. These configurations overlap. Explicit volume, permission, known-answer, compatibility, memory-safety and model checks supplement those runs.
+- The December 9 default, HQC-enabled and FIPS-feature workspace runs passed 478, 479 and 511 tests respectively. These configurations overlap. Explicit volume, permission, known-answer, compatibility, memory-safety and model checks supplement those runs.
 
 The [validation matrix](VALIDATION_MATRIX.md), [invoice acceptance criteria](citadel-kem/hqc/INVOICE_REHEARSAL.md), [deployment validation](deploy/VALIDATION.md) and [upgrade register](citadel-kem/UPGRADE_STATUS.md) define the scope and replay procedures.
 
