@@ -67,7 +67,9 @@ def exercise(api, cli, root, package=None):
     def refused_start(directory):
         result = subprocess.run([api], env=dict(env,CITADEL_DATA_DIR=str(directory),CITADEL_PORT="0"), capture_output=True,timeout=15)
         assert result.returncode != 0
-        return dict(exit=result.returncode,stderr=result.stderr.decode(errors="replace"))
+        message = result.stderr.decode(errors="replace")
+        assert "resource policy does not match current operator checkpoint" in message
+        return dict(exit=result.returncode,stderr=message)
 
     offline(data,"init-revocations")
     with server(api,data,env):
@@ -273,6 +275,8 @@ def restore_package(api,cli,root,package):
     policy.chmod(0o600)
     refused = subprocess.run([api],env=dict(env,CITADEL_DATA_DIR=str(data),CITADEL_PORT="0"),capture_output=True,timeout=15)
     assert refused.returncode != 0
+    refusal = refused.stderr.decode(errors="replace")
+    assert "resource policy does not match current operator checkpoint" in refusal
     policy.write_bytes(bytes.fromhex(fixture["current_policy_hex"]))
     policy.chmod(0o600)
     checked = []
@@ -287,7 +291,7 @@ def restore_package(api,cli,root,package):
             code,value = request(port,"POST",fixture["encrypt"],fixture["worker"],fixture["body"])
             assert code == 403 and "blob" not in value
             checked.append("withdrawn-principal-encrypt-denied")
-    return dict(result="PASS",source_disk_absent=True,stale_policy_start_refused=refused.returncode,
+    return dict(result="PASS",source_disk_absent=True,stale_policy_start_refused=refused.returncode,startup_stderr=refusal,
                 checks=checked,api_sha256=hashlib.sha256(Path(api).read_bytes()).hexdigest(),
                 original_invoice_exact=True,withdrawn_principal_denied=True)
 
