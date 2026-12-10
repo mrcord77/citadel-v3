@@ -8,6 +8,9 @@ The following revisions have local evidence on one physical host. Use the revisi
 
 | User-visible change | What the test showed |
 |---|---|
+| Lost response during key creation | An application can retry the same creation ID or read its saved status. After a VM power cut and recovery with the source disk detached, six retries returned the original key and the authorized recipient recovered the exact message. A withdrawn caller was denied. A blocked audit append can delay the status read. [Creation and recovery](../GENERAL_KEY_CREATION.md) |
+| RSA signatures | The software key signed with RSA-3072 using PKCS1-v1.5 and PSS. OpenSSL independently verified the signatures. The vector campaign checked 20 published cases and rejected 180 altered inputs or verification parameters. [RSA signing](../RSA_SIGNING.md) |
+| Named-key fallback | After a cold restore, the configured fallback recovered the original invoice and encrypted a new message. Inherited project denial blocked the same handle across restart. The two virtual machines ran on one physical host. [Location policy](../LOCATION_POLICY.md) |
 | Damaged public-key export | An independent Go client accepted 28 versioned exports across six algorithms and rejected 252 altered responses in each of WSL and a VM. The server and verifier binaries were identical across these environments. [Client procedure](../PUBLIC_KEY_INTEGRITY.md) |
 | Named project and ring permissions | On feature 4e5f31c, a project denial survived restart and a stale native restore. An authorized colleague recovered the original invoice. The policy file remained under operator control. [Configuration and recovery](../RESOURCE_POLICY.md) |
 | Tenant administration | The G40 campaign at 901ab3d passed 301 HTTP checks on Linux and again in a guest, including 170 rejected operations with unchanged protected state. [Permission coverage](../NATIVE_API_PERMISSIONS.md) |
