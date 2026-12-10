@@ -10,10 +10,13 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import sys
 import tempfile
 
 from replica_revocation import server
 from resource_collections import request
+sys.path.insert(0,str(Path(__file__).resolve().parents[2] / "examples"))
+from ring_usage_report import report
 
 
 def exercise(binary, root):
@@ -165,6 +168,24 @@ def exercise(binary, root):
         assert reopened["key"]["version"] == new_blob["key_version"]
         for blob, expected in ((old_blob, message), (new_blob, message + " revised")):
             assert call(port, "POST", record_path, reader["api_key"], dict(associated, blob=blob))["plaintext"] == expected
+        def inventory_read(path):
+            return call(port, "GET", path, reader["api_key"])
+        summaries = [report(inventory_read, ring, 0, page_size=1) for ring in (first,second)]
+        entries = {row["key_id"]: row for summary in summaries for row in summary["keys"]}
+        assert set(entries) == set(native)
+        live_meta = call(port, "GET", "/api/keys/" + native[0], reader["api_key"])
+        assert entries[native[0]]["usage_count"] == live_meta["usage_count"]
+        assert entries[native[0]]["primary_version"] == new_blob["key_version"]
+        assert all("rotation-age-threshold" in row["alerts"] for row in entries.values())
+        current_state = kms + "/versions/" + str(new_blob["key_version"]) + "/state"
+        current_rev = call(port, "GET", kms + "/primary", credential)["primary_revision"]
+        disabled = call(port, "POST", current_state, credential, {"disabled": True, "expected_revision": current_rev})
+        warning = next(row for row in report(inventory_read, first, 90)["keys"] if row["key_id"] == native[0])
+        assert warning["alerts"] == ["primary-disabled"]
+        call(port, "POST", current_state, credential, {"disabled": False, "expected_revision": disabled["primary_revision"]})
+        status, denied = request(port, "GET", foreign_ring + "?page_size=1", reader["api_key"])
+        assert status == 403 and "resources" not in denied
+        print("PASS scoped inventory, threshold crossing, disabled primary alert and foreign ring denial", flush=True)
         print("PASS stale rotation denied; disabled version stayed unavailable across restart; re-enabled invoice recovered exactly", flush=True)
         call(port, "POST", second, credential, {"id": native[0]}, 409)
         call(port, "DELETE", "/api/auth/keys/" + callers[0]["key_id"], admin)

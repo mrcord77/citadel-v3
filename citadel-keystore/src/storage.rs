@@ -22,6 +22,9 @@ use std::sync::{Mutex, RwLock};
 /// - Your database (production)
 /// - HSM wrapper (compliance)
 pub trait StorageBackend: Send + Sync {
+    /// Whether this backend retains permanent version denials independently of
+    /// recoverable key metadata. Custom backends must explicitly implement this.
+    fn retains_version_denials(&self) -> bool { false }
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError>;
     /// Resolve one bounded parent chain, validating custody on every loaded key.
     /// Backends may hold a consistent authority snapshot until this call returns.
@@ -109,6 +112,8 @@ impl Default for InMemoryBackend {
 }
 
 impl StorageBackend for InMemoryBackend {
+    // Memory-only tests have no retained snapshots. This does not survive restart.
+    fn retains_version_denials(&self) -> bool { true }
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
         let keys = self.keys.read().unwrap();
         Ok(keys.get(id.as_str()).cloned())
@@ -210,6 +215,11 @@ fn journal_error(error: impl std::fmt::Display) -> KeystoreError {
 }
 
 impl FileBackend {
+    #[cfg(test)]
+    pub(crate) fn with_test_authority(dir: &Path, authority: Revocations) -> Self {
+        Self::open(dir.to_path_buf(), Some(authority)).unwrap()
+    }
+
     fn history(&self) -> Result<Option<History>, KeystoreError> {
         self.revocations
             .as_ref()
@@ -236,7 +246,10 @@ impl FileBackend {
     }
 
     pub fn new(dir: impl Into<PathBuf>) -> Result<Self, KeystoreError> {
-        let dir = dir.into();
+        Self::open(dir.into(), Revocations::configured().map_err(journal_error)?)
+    }
+
+    fn open(dir: PathBuf, revocations: Option<Revocations>) -> Result<Self, KeystoreError> {
         std::fs::create_dir_all(&dir)
             .map_err(|e| KeystoreError::StorageError(format!("create dir: {}", e)))?;
 
@@ -273,7 +286,6 @@ impl FileBackend {
             }
         }
 
-        let revocations = Revocations::configured().map_err(journal_error)?;
         if let Some(authority) = &revocations {
             authority.check_location(&dir).map_err(journal_error)?;
             let history = authority.snapshot().map_err(journal_error)?;
@@ -352,6 +364,7 @@ impl FileBackend {
 }
 
 impl StorageBackend for FileBackend {
+    fn retains_version_denials(&self) -> bool { self.revocations.is_some() }
     fn get(&self, id: &KeyId) -> Result<Option<KeyMetadata>, KeystoreError> {
         let history = self.history()?;
         self.get_with_history(id, history.as_ref())
@@ -514,6 +527,7 @@ mod file_backend_concurrency_tests {
             current_version: 1,
             primary_revision: 0,
             rotation_schedule: None,
+            destruction_schedules: Default::default(),
             usage_count,
             tags: HashMap::new(),
         }

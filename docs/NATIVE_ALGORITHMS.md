@@ -25,4 +25,16 @@ python3 scripts/security/version_public_keys.py \
   /absolute/path/to/receipt.json
 ```
 
-The disposable HTTP rehearsal signs an invoice, exports its public key, rotates, verifies the original signature with the historical exported key, rejects a changed invoice and the wrong key, restarts, and repeats verification. It also checks the checksum, exact public fields, domain isolation, scopes, wrong purpose, disabled versions and revocation. The separate verifier executable uses the same pinned ML-DSA implementation. Independent implementation interoperability and the remaining A5 purpose families require additional qualification.
+The disposable HTTP rehearsal signs an invoice, exports its public key, rotates, verifies the original signature with the historical exported key, rejects a changed invoice and the wrong key, restarts, and repeats verification. It also checks the checksum, exact public fields, domain isolation, scopes, wrong purpose, disabled versions and revocation. The Rust verifier uses the same pinned ML-DSA implementation. To check the same fresh
+signatures with the independent Go CIRCL implementation, build the verifier and
+supply both a results file and the additional executable as arguments:
+
+```sh
+(cd citadel-kem && go build -mod=readonly -o /tmp/citadel-verify-mldsa65 ./interop/verify-mldsa65)
+python3 scripts/security/version_public_keys.py target/debug/citadel-api \
+  target/debug/examples/verify_public results.json /tmp/citadel-verify-mldsa65
+```
+
+The Go verifier receives only the public key, message, signature and expected
+verdict. This exercises pure ML-DSA-65 with an empty context. Other purposes
+and algorithms require their own qualification.
