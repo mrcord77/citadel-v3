@@ -105,12 +105,31 @@ authorization, persistence or rotation scheduling. Policy registration is still
 process-local. See `../runs/domain-review-receipt.json` and the refreshed
 `../runs/domain-review-inventory.json` for source hashes and bounded verification.
 
+## Current engineering evidence
+
+Scheduled native key rotation persists the request, rechecks the issuer when due,
+and reconciles on a service restart. This applies to a single writer and one
+scheduled rotation. See [Scheduled rotation](SCHEDULED_ROTATION.md).
+
+The offline native dependency query identifies exact direct child key versions,
+including disabled versions that retain material. Run it against each restored
+backup as well as the live store before assessing retirement. See
+[Native dependencies](NATIVE_DEPENDENCIES.md).
+
+A second service opening the same file store previously appended audit records
+before its writer lease failed. The service now obtains the lease before
+keystore bootstrap. A forced restart and concurrent replay rehearsal covers the
+repair. See [File store recovery](FILE_STATE_RECOVERY.md).
+
+Historical ML-DSA-65 public-key export has separate Rust and Go CIRCL verifiers.
+The SQLite customer-key integration checks both historical and rotated objects
+after restart and revocation. See [Native algorithms](NATIVE_ALGORITHMS.md)
+and [Application integration](../INTEGRATION_GUIDE.md).
+
 ## Remaining work
 
-Continue G07 durable jobs, restart reconciliation and leases; G08 delayed
-destruction; G41 resource policy conditions; and G49 tenant/distributed quotas.
-Keep the existing G06/G07 limitations. Continue reducing API credential and
-keystore lifecycle orchestration size using narrow, behavior-preserving changes.
-External security review (G58), hardware custody, independent-host/operator
-recovery, load/soak, historical timing qualification and certification remain
-open. This map does not close them or authorize a final review-ready marker.
+The Stage 1 register covers 60 requirements. These results apply only to the
+named profiles. Continue the integrated lifecycle, policy, distributed store,
+algorithm and qualification work in the register. Physical hardware custody,
+independent-host/operator recovery, load/soak, historical timing qualification,
+external security review and certification each require their own evidence.
