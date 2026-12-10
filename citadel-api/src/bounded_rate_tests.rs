@@ -292,14 +292,7 @@ mod rate_accounting {
     use super::*;
 
     async fn app() -> Router {
-        // Establish the existing disposable fixture, then freeze refill for exact counts.
-        let _ = test_app().await;
-        std::env::set_var("CITADEL_RATE_LIMIT_BURST", "2");
-        std::env::set_var("CITADEL_RATE_LIMIT_RPS", "0");
-        let app = build_app().await;
-        std::env::set_var("CITADEL_RATE_LIMIT_BURST", "10000");
-        std::env::set_var("CITADEL_RATE_LIMIT_RPS", "1000");
-        app
+        test_app_with_limits("2", "0").await
     }
 
     async fn call(app: &Router, n: u8, authenticated: bool, path: &str) -> Response {

@@ -5090,6 +5090,10 @@ mod integration {
 
     /// Build a test router: dev mode, memory replay, known API key.
     async fn test_app() -> Router {
+        test_app_with_limits("10000", "1000").await
+    }
+
+    async fn test_app_with_limits(burst: &str, rps: &str) -> Router {
         let tmp = std::env::temp_dir().join(format!(
             "citadel-itest-{}-{}",
             std::process::id(),
@@ -5110,8 +5114,8 @@ mod integration {
         std::env::remove_var("CITADEL_REPLAY_STORE");
         // P312: Test apps always get permissive rate limiting so domain test setup
         // (11+ requests in build_two_domain_hierarchy) is never rate-limited.
-        std::env::set_var("CITADEL_RATE_LIMIT_BURST", "10000");
-        std::env::set_var("CITADEL_RATE_LIMIT_RPS", "1000");
+        std::env::set_var("CITADEL_RATE_LIMIT_BURST", burst);
+        std::env::set_var("CITADEL_RATE_LIMIT_RPS", rps);
 
         build_app().await
     }
