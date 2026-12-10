@@ -77,7 +77,7 @@ def exercise(api, cli, root):
         revoked=identity('manage',domains[0]);call('DELETE','/api/auth/keys/'+revoked['key_id'])
         own=managers[0]['api_key']
         denials=[('other-tenant-manage',managers[1]['api_key'],(403,404)),('read-only',reader,(403,)),('data-only',writer,(403,)),('revoked-manage',revoked['api_key'],(401,))]
-        for kind in ('KeyEncrypting','DataEncrypting','EcdsaP256','EcdsaP384','EcdsaSecp256k1','Ed25519','RsaOaep3072Sha256','Mac','Symmetric','RawAes128Gcm','RawAes256Gcm'):
+        for kind in ('KeyEncrypting','DataEncrypting','HybridIdentity','Signing','EcdsaP256','EcdsaP384','EcdsaSecp256k1','Ed25519','RsaOaep3072Sha256','Mac','Symmetric','RawAes128Gcm','RawAes256Gcm'):
             parent=domains[0] if kind=='KeyEncrypting' else parents[0]
             body=dict(name='scoped create',key_type=kind,parent_id=parent)
             created=guarded('create-'+kind,'POST','/api/keys',body,own,denials,(201,))
