@@ -29,6 +29,11 @@ g="$results/overlay"
 cp "$api" "$g/bin/citadel-api"
 cp "$cli" "$g/bin/citadel"
 cp "$here/clean_restore_guest.py" "$here/replica_revocation.py" "$g/"
+if [[ ${CITADEL_VM_RING_MONITOR:-0} == 1 ]]; then
+    mkdir -p "$g/monitor/scripts/security" "$g/monitor/examples"
+    cp "$here/ring_key_metadata.py" "$here/resource_collections.py" "$here/replica_revocation.py" "$g/monitor/scripts/security/"
+    cp "$source_root/examples/ring_usage_report.py" "$source_root/examples/migrate_records_sqlite.py" "$g/monitor/examples/"
+fi
 if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
     cp "$here/file_state_recovery.py" "$g/"
 fi
@@ -187,6 +192,9 @@ if phase == 'prepare':
         record = json.loads(Path('/tmp/ed25519.json').read_text())
         assert record['result'] == 'PASS'
         print('ED25519_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/monitor/scripts/security/ring_key_metadata.py').exists():
+        run('python3', '/monitor/scripts/security/ring_key_metadata.py', '/bin/citadel-api')
+        print('RING_MONITOR_GUEST_PASS', flush=True)
     if Path('/audit_publication_rehearsal.py').exists():
         import tempfile
         from audit_publication_rehearsal import exercise as publish_rehearsal
