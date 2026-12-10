@@ -76,6 +76,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let connection = std::env::var("CITADEL_POSTGRES_URL")?;
     let namespace = std::env::var("CITADEL_POSTGRES_REPLAY_NAMESPACE")?;
     let first = PostgresReplayStore::new(&connection, &namespace)?;
+    let arguments: Vec<String> = std::env::args().collect();
+    if arguments.get(1).map(String::as_str) == Some("--wait-claim") {
+        println!("READY_CLAIM");
+        std::io::stdout().flush()?;
+        std::io::stdin().read_line(&mut String::new())?;
+        let error = first
+            .claim_owned(&[119; 32], Duration::from_secs(60))
+            .unwrap_err();
+        assert!(error.to_string().contains("retained checkpoint required"));
+        println!("PASS cached unprotected adapter refuses claims after checkpoint enrollment");
+        return Ok(());
+    }
+    if arguments.get(1).map(String::as_str) == Some("--claim") {
+        let key = hex::decode(arguments.get(2).ok_or("missing key")?)?;
+        let ttl = arguments.get(3).ok_or("missing TTL")?.parse::<u64>()?;
+        println!(
+            "{}",
+            if first.claim_owned(&key, Duration::from_secs(ttl))?.is_some() {
+                "CLAIMED"
+            } else {
+                "REPLAY"
+            }
+        );
+        return Ok(());
+    }
+    if arguments.get(1).map(String::as_str) == Some("--release-pause") {
+        let key = [113; 32];
+        let claim = first
+            .claim_owned(&key, Duration::from_secs(60))?
+            .ok_or("initial claim refused")?;
+        println!("READY_RELEASE");
+        std::io::stdout().flush()?;
+        std::io::stdin().read_line(&mut String::new())?;
+        assert!(first.release_owned(&key, &claim).is_err());
+        println!("RELEASE_REFUSED");
+        std::io::stdout().flush()?;
+        std::io::stdin().read_line(&mut String::new())?;
+        first.release_owned(&key, &claim)?;
+        assert!(first.claim_owned(&key, Duration::from_secs(60))?.is_some());
+        println!("PASS exact failed-release retry reconciles checkpoint and permits a new claim");
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--deadline") {
         return deadline_probe(first);
     }

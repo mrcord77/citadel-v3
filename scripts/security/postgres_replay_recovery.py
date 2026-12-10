@@ -19,7 +19,7 @@ import time
 from replica_revocation import request, server_process
 
 
-def run(api, probe, output):
+def run(api, probe, output, retained_checkpoint=False):
     results = dict(result="FAIL", requirements=["G44", "G45"], checks=[],
                    started_utc=datetime.now(timezone.utc).isoformat(),
                    api_sha256=hashlib.sha256(api.read_bytes()).hexdigest(),
@@ -30,6 +30,7 @@ def run(api, probe, output):
     name = "citadel-a4-pg-" + secrets.token_hex(5)
     password = secrets.token_hex(24)
     created = False
+    cached = None
 
     def docker(*args):
         return subprocess.check_output(["docker", *args], text=True, stderr=subprocess.STDOUT).strip()
@@ -39,6 +40,24 @@ def run(api, probe, output):
             raise AssertionError(label)
         results["checks"].append(label)
         print("PASS", label, flush=True)
+
+    def sql(statement):
+        return docker("exec", name, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-At", "-c", statement)
+
+    def snapshot(label):
+        raw = subprocess.check_output(["docker", "exec", name, "pg_dump", "-U", "postgres", "--schema=citadel_state", "--clean", "--if-exists"])
+        destination = output.parent / (output.stem + "-" + label + ".sql")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(raw)
+        results.setdefault("snapshots", []).append(dict(file=destination.name, sha256=hashlib.sha256(raw).hexdigest()))
+        return raw
+
+    def restore(raw):
+        subprocess.run(["docker", "exec", "-i", name, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1"], input=raw, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
+
+    def probe_claim(configuration, key, expected):
+        response = subprocess.run([str(probe), "--claim", key, "60"], env=configuration, capture_output=True, text=True, timeout=12)
+        check("direct claim reports " + expected, response.returncode == 0 and response.stdout.strip() == expected)
 
     try:
         results["database_image"] = docker("image", "inspect", "postgres:16-alpine", "--format", "{{.Id}}")
@@ -75,12 +94,32 @@ def run(api, probe, output):
             check(expected, response.returncode != 0 and expected in response.stderr)
 
         with tempfile.TemporaryDirectory(prefix="citadel-pg-replay-") as temporary:
-            first, second = Path(temporary) / "a", Path(temporary) / "b"
+            root = Path(temporary)
+            first, second = root / "a", root / "b"
             startup_refuses([], first, "PostgreSQL replay schema unavailable")
+            pre_enrollment = None
+            cached = None
+            if retained_checkpoint:
+                initialized = subprocess.run([str(api), "--init-postgres-replay"], env=env, capture_output=True)
+                check("original schema-v1 deployment initializes before checkpoint enrollment", initialized.returncode == 0)
+                with server_process(str(api), first, env):
+                    check("original local replay binding has no checkpoint directory", "checkpoint_directory" not in json.loads((first / "postgres-replay-binding.json").read_text()))
+                cached = subprocess.Popen([str(probe), "--wait-claim"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                check("cached schema-v1 adapter is ready before enrollment", cached.stdout.readline().strip() == "READY_CLAIM")
+                pre_enrollment = snapshot("pre-enrollment")
+                retained = root / "retained"
+                retained.mkdir(mode=0o700)
+                env["CITADEL_POSTGRES_REPLAY_CHECKPOINT_DIR"] = str(retained)
             initialization = subprocess.run([str(api), "--init-postgres-replay"], env=env, capture_output=True)
             check("explicit database initialization succeeds", initialization.returncode == 0)
             initialization = subprocess.run([str(api), "--init-postgres-replay"], env=env, capture_output=True)
             check("explicit initialization retry preserves schema", initialization.returncode == 0)
+            if cached is not None:
+                cached.stdin.write("enrolled\n")
+                cached.stdin.flush()
+                stdout, stderr = cached.communicate(timeout=12)
+                results["cached_adapter"] = dict(exit=cached.returncode, stdout=stdout, stderr=stderr)
+                check("cached unprotected adapter denies after enrollment", cached.returncode == 0 and "PASS cached" in stdout)
             with server_process(str(api), first, env) as (a, _):
                 parent = None
                 for kind in ("Root", "Domain", "KeyEncrypting", "DataEncrypting"):
@@ -106,10 +145,14 @@ def run(api, probe, output):
                 outage_blob = encrypt(a)
                 identity_blob = encrypt(a)
                 deadline_blob = encrypt(a)
+                if retained_checkpoint:
+                    rollback_unused_blob = encrypt(a)
+                    publication_blob = encrypt(a)
             shutil.copytree(first, second)
             with server_process(str(api), first, env) as (a, process_a), \
                     server_process(str(api), second, env) as (b, process_b):
                 payload = dict(associated, blob=blob)
+                older = snapshot("before-claim") if retained_checkpoint else None
                 barrier = threading.Barrier(16)
 
                 def contender(index):
@@ -124,6 +167,55 @@ def run(api, probe, output):
                 check("winner recovers exact original invoice", winners[0].get("plaintext") == plaintext)
                 check("fifteen losing claims return no plaintext", all(
                     status == 400 and "plaintext" not in body for status, body in responses if status != 200))
+                if retained_checkpoint:
+                    latest = snapshot("acknowledged-claim")
+                    namespace_hash = hashlib.sha256(name.encode()).hexdigest()
+                    checkpoint = retained / (namespace_hash + ".json")
+                    retained_bytes = checkpoint.read_bytes()
+                    restore(older)
+                    for port in (a, b):
+                        status, body = request(port, "POST", "/api/decrypt", admin, payload)
+                        check("whole stale database restore cannot repeat acknowledged decrypt", status == 400 and "plaintext" not in body)
+                    status, body = request(a, "POST", "/api/decrypt", admin, dict(associated, blob=rollback_unused_blob))
+                    check("stale replay namespace also refuses a fresh message", status == 400 and "plaintext" not in body)
+                    startup_refuses([], root / "stale-new-replica", "PostgreSQL replay retained checkpoint")
+                    startup_refuses(["--init-postgres-replay"], first, "PostgreSQL replay retained checkpoint")
+                    check("stale restore leaves retained checkpoint bytes intact", checkpoint.read_bytes() == retained_bytes)
+                    restore(pre_enrollment)
+                    startup_refuses([], root / "pre-enrollment-replica", "PostgreSQL replay checkpoint requires explicit enrollment")
+                    startup_refuses(["--init-postgres-replay"], first, "PostgreSQL replay retained checkpoint")
+                    check("refused stale migration rolls schema upgrade back", sql("SELECT version FROM citadel_state.schema_version WHERE component='replay'") == "1")
+                    restore(latest)
+                    for port in (a, b):
+                        status, body = request(port, "POST", "/api/decrypt", admin, payload)
+                        check("qualified database recovery preserves replay denial", status == 400 and "plaintext" not in body)
+                    status, body = request(b, "POST", "/api/decrypt", admin, dict(associated, blob=rollback_unused_blob))
+                    check("qualified recovery permits exact previously unclaimed invoice", status == 200 and body.get("plaintext") == plaintext)
+                    without = dict(env)
+                    without.pop("CITADEL_POSTGRES_REPLAY_CHECKPOINT_DIR")
+                    startup_refuses([], root / "unconfigured-replica", "PostgreSQL replay retained checkpoint required", without)
+                    saved = checkpoint.with_suffix(".saved")
+                    checkpoint.rename(saved)
+                    status, body = request(a, "POST", "/api/decrypt", admin, dict(associated, blob=publication_blob))
+                    check("missing replay checkpoint denies without plaintext", status == 400 and "plaintext" not in body)
+                    startup_refuses(["--init-postgres-replay"], first, "PostgreSQL replay retained checkpoint")
+                    saved.rename(checkpoint)
+                    namespace_condition = "namespace=decode('" + namespace_hash + "','hex')"
+                    before_claims = int(sql("SELECT count(*) FROM citadel_state.replay_claims WHERE " + namespace_condition))
+                    before_revision = json.loads(checkpoint.read_text())["revision"]
+                    retained.chmod(0o500)
+                    try:
+                        status, body = request(a, "POST", "/api/decrypt", admin, dict(associated, blob=publication_blob))
+                        check("checkpoint write failure returns no plaintext", status == 400 and "plaintext" not in body)
+                    finally:
+                        retained.chmod(0o700)
+                    committed_revision = int(sql("SELECT checkpoint_revision FROM citadel_state.replay_namespaces WHERE " + namespace_condition))
+                    check("failed checkpoint publication committed one unacknowledged claim", int(sql("SELECT count(*) FROM citadel_state.replay_claims WHERE " + namespace_condition)) == before_claims + 1 and committed_revision > before_revision and json.loads(checkpoint.read_text())["revision"] == before_revision)
+                    for port in (a, b):
+                        status, body = request(port, "POST", "/api/decrypt", admin, dict(associated, blob=publication_blob))
+                        check("exact retry reconciles uncertain claim and retains denial", status == 400 and "plaintext" not in body)
+                    check("exact retries synchronize the same committed generation without duplicate claims", json.loads(checkpoint.read_text())["revision"] == committed_revision and int(sql("SELECT count(*) FROM citadel_state.replay_claims WHERE " + namespace_condition)) == before_claims + 1)
+                    check("validated enrollment upgrades original local replay marker", json.loads((first / "postgres-replay-binding.json").read_text())["checkpoint_directory"] == str(retained))
                 # Alter authenticated context while retaining identical ciphertext,
                 # nonce and tag. The failed attempt must release its own claim.
                 status, body = request(a, "POST", "/api/decrypt", admin,
@@ -210,9 +302,11 @@ def run(api, probe, output):
             startup_refuses([], second, "PostgreSQL replay deployment identity differs", different)
             docker("exec", name, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-c", "CREATE DATABASE replacement")
             replacement = dict(env, CITADEL_POSTGRES_URL=connection.replace("dbname=postgres", "dbname=replacement"))
-            initialized = subprocess.run([str(api), "--init-postgres-replay"], env=replacement, capture_output=True)
+            replacement_initialization = dict(replacement)
+            replacement_initialization.pop("CITADEL_POSTGRES_REPLAY_CHECKPOINT_DIR", None)
+            initialized = subprocess.run([str(api), "--init-postgres-replay"], env=replacement_initialization, capture_output=True)
             check("replacement database initialized with a different authority", initialized.returncode == 0)
-            startup_refuses([], second, "PostgreSQL replay deployment identity differs", replacement)
+            startup_refuses([], second, "PostgreSQL replay checkpoint requires explicit enrollment" if retained_checkpoint else "PostgreSQL replay deployment identity differs", replacement)
             unbound = Path(temporary) / "unbound-copy"
             shutil.copytree(second, unbound)
             (unbound / "postgres-replay-binding.json").unlink()
@@ -232,11 +326,71 @@ def run(api, probe, output):
             results["owned_claim_probe"] = dict(exit=probe_result.returncode, stdout=probe_result.stdout,
                                                 stderr=probe_result.stderr.replace(password, "[password]"))
             check("owner fencing expiry namespace and Tokio probe passes", probe_result.returncode == 0)
+            if retained_checkpoint:
+                release_env = dict(env, CITADEL_POSTGRES_REPLAY_NAMESPACE=name + "-release-failure")
+                initialized = subprocess.run([str(api), "--init-postgres-replay"], env=release_env, capture_output=True)
+                check("release failure namespace initializes", initialized.returncode == 0)
+                release_probe = subprocess.Popen([str(probe), "--release-pause"], env=release_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    check("owner receipt retained before release fault", release_probe.stdout.readline().strip() == "READY_RELEASE")
+                    retained.chmod(0o500)
+                    try:
+                        release_probe.stdin.write("release\n")
+                        release_probe.stdin.flush()
+                        check("release reports checkpoint publication failure", release_probe.stdout.readline().strip() == "RELEASE_REFUSED")
+                    finally:
+                        retained.chmod(0o700)
+                    release_probe.stdin.write("retry\n")
+                    release_probe.stdin.flush()
+                    stdout, stderr = release_probe.communicate(timeout=12)
+                    results["release_failure_probe"] = dict(exit=release_probe.returncode, stdout=stdout, stderr=stderr)
+                    check("exact release retry reconciles committed removal", release_probe.returncode == 0 and "PASS exact failed-release retry" in stdout)
+                finally:
+                    if release_probe.poll() is None:
+                        release_probe.kill()
+                        release_probe.communicate(timeout=5)
+                capacity_name = name + "-capacity"
+                capacity_env = dict(env, CITADEL_POSTGRES_REPLAY_NAMESPACE=capacity_name)
+                initialized = subprocess.run([str(api), "--init-postgres-replay"], env=capacity_env, capture_output=True)
+                check("bounded capacity namespace initializes", initialized.returncode == 0)
+                capacity_hash = hashlib.sha256(capacity_name.encode()).hexdigest()
+                capacity_condition = "namespace=decode('" + capacity_hash + "','hex')"
+                sql("INSERT INTO citadel_state.replay_claims(namespace,replay_key,owner,expires_at) SELECT decode('" + capacity_hash + "','hex'),decode(lpad(to_hex(i),64,'0'),'hex'),decode(repeat('11',16),'hex'),clock_timestamp()+interval '60 seconds' FROM generate_series(0,9999) AS i")
+                probe_claim(capacity_env, "00" * 32, "REPLAY")
+                full = subprocess.run([str(probe), "--claim", "ff" * 32, "60"], env=capacity_env, capture_output=True, text=True, timeout=12)
+                check("full capacity refuses a new claim without growing state", full.returncode != 0 and "capacity exceeded" in full.stderr and sql("SELECT count(*) FROM citadel_state.replay_claims WHERE " + capacity_condition) == "10000")
+                sql("UPDATE citadel_state.replay_claims SET expires_at=clock_timestamp()-interval '1 second' WHERE " + capacity_condition + " AND replay_key=decode(repeat('00',32),'hex')")
+                probe_claim(capacity_env, "ff" * 32, "CLAIMED")
+                check("expired cleanup frees exactly one retained slot", sql("SELECT count(*) FROM citadel_state.replay_claims WHERE " + capacity_condition) == "10000")
+                sql("INSERT INTO citadel_state.replay_claims(namespace,replay_key,owner,expires_at) VALUES (decode('" + capacity_hash + "','hex'),decode(repeat('fe',32),'hex'),decode(repeat('11',16),'hex'),clock_timestamp()+interval '60 seconds')")
+                too_large = subprocess.run([str(api), "--init-postgres-replay"], env=capacity_env, capture_output=True, text=True, timeout=12)
+                check("explicit enrollment refuses an oversized retained claim set", too_large.returncode != 0 and "capacity exceeded" in too_large.stderr)
+                sql("DELETE FROM citadel_state.replay_claims WHERE " + capacity_condition + " AND replay_key=decode(repeat('fe',32),'hex')")
+                capacity_floor = retained / (capacity_hash + ".json")
+                token = json.loads(capacity_floor.read_text())["token"]
+                sql("UPDATE citadel_state.replay_namespaces SET checkpoint_token=decode(repeat('ab',32),'hex') WHERE " + capacity_condition)
+                fork = subprocess.run([str(probe), "--claim", "fd" * 32, "60"], env=capacity_env, capture_output=True, text=True, timeout=12)
+                check("same-generation divergent history token refuses a new claim", fork.returncode != 0 and "checkpoint" in fork.stderr)
+                sql("UPDATE citadel_state.replay_namespaces SET checkpoint_token=decode('" + token + "','hex') WHERE " + capacity_condition)
+                probe_claim(capacity_env, "ff" * 32, "REPLAY")
+                restricted_name = name + "-restricted"
+                restricted_env = dict(env, CITADEL_POSTGRES_REPLAY_NAMESPACE=restricted_name)
+                initialized = subprocess.run([str(api), "--init-postgres-replay"], env=restricted_env, capture_output=True)
+                check("restricted-role namespace explicitly initializes", initialized.returncode == 0)
+                restricted_password = secrets.token_hex(24)
+                sql("CREATE ROLE citadel_replay_runtime LOGIN PASSWORD '" + restricted_password + "'; GRANT USAGE ON SCHEMA citadel_state TO citadel_replay_runtime; GRANT SELECT ON citadel_state.schema_version,citadel_state.replay_namespaces TO citadel_replay_runtime; GRANT UPDATE(checkpoint_revision,checkpoint_token) ON citadel_state.replay_namespaces TO citadel_replay_runtime; GRANT SELECT,INSERT,UPDATE,DELETE ON citadel_state.replay_claims TO citadel_replay_runtime")
+                restricted_env["CITADEL_POSTGRES_URL"] = connection.replace("user=postgres", "user=citadel_replay_runtime").replace("password=" + password, "password=" + restricted_password)
+                probe_claim(restricted_env, "fc" * 32, "CLAIMED")
+                probe_claim(restricted_env, "fc" * 32, "REPLAY")
+                check("runtime role cannot change checkpoint enrollment or schema", sql("SELECT NOT has_column_privilege('citadel_replay_runtime','citadel_state.replay_namespaces','checkpoint_id','UPDATE') AND NOT has_schema_privilege('citadel_replay_runtime','citadel_state','CREATE')") == "t")
+                refused_enrollment = subprocess.run([str(api), "--init-postgres-replay"], env=restricted_env, capture_output=True, text=True, timeout=12)
+                check("runtime role cannot enroll or reset replay authority", refused_enrollment.returncode != 0)
+                results["retained_checkpoint"] = json.loads(checkpoint.read_text())
             docker("exec", name, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
-                   "UPDATE citadel_state.schema_version SET version=2 WHERE component='replay'")
+                   "UPDATE citadel_state.schema_version SET version=999 WHERE component='replay'")
             startup_refuses([], second, "unsupported PostgreSQL replay schema version")
             docker("exec", name, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
-                   "UPDATE citadel_state.schema_version SET version=1 WHERE component='replay'; "
+                   "UPDATE citadel_state.schema_version SET version=" + ("2" if retained_checkpoint else "1") + " WHERE component='replay'; "
                    "ALTER TABLE citadel_state.replay_claims RENAME TO retained_replay_claims")
             startup_refuses([], second, "PostgreSQL replay claims unavailable")
             startup_refuses(["--init-postgres-replay"], second, "PostgreSQL replay claims unavailable")
@@ -253,6 +407,9 @@ def run(api, probe, output):
         results["error"] = str(error).replace(password, "[password]")
         raise
     finally:
+        if cached is not None and cached.poll() is None:
+            cached.kill()
+            cached.communicate(timeout=5)
         if created:
             results["database_removed"] = subprocess.run(["docker", "rm", "--force", name],
                                                          capture_output=True).returncode == 0
@@ -266,5 +423,6 @@ if __name__ == "__main__":
     parser.add_argument("api", type=Path)
     parser.add_argument("probe", type=Path)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--retained-checkpoint", action="store_true")
     args = parser.parse_args()
-    run(args.api.resolve(), args.probe.resolve(), args.output)
+    run(args.api.resolve(), args.probe.resolve(), args.output, args.retained_checkpoint)

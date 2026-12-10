@@ -1,6 +1,7 @@
 """Functional shared catalog, operation ledger and outbox recovery on disposable data."""
 
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from datetime import datetime, timezone
@@ -47,7 +48,7 @@ def request(port, method, path, token, payload=None, operation=None):
         return response.status, body
 
 
-def run(api, output, cli=None, retained_checkpoint=False):
+def run(api, output, cli=None, retained_checkpoint=False, retained_replay_checkpoint=False):
     results = dict(
         result="FAIL",
         started_utc=datetime.now(timezone.utc).isoformat(),
@@ -163,6 +164,10 @@ def run(api, output, cli=None, retained_checkpoint=False):
                 master, admin.encode(), hashlib.sha256
             ).hexdigest(),
         )
+        if retained_replay_checkpoint:
+            replay_retained = output.parent / (output.stem + "-replay-authority")
+            replay_retained.mkdir(parents=True, mode=0o700)
+            env["CITADEL_POSTGRES_REPLAY_CHECKPOINT_DIR"] = str(replay_retained.resolve())
         initialize = initialize_component("--init-postgres-replay", env)
         results["replay_initialization"] = dict(
             exit=initialize.returncode,
@@ -304,6 +309,8 @@ def run(api, output, cli=None, retained_checkpoint=False):
                 "GRANT SELECT,INSERT ON citadel_state.catalog_operations TO citadel_catalog_runtime; "
                 "GRANT SELECT,INSERT,UPDATE ON citadel_state.catalog_outbox TO citadel_catalog_runtime;"
             )
+            if retained_replay_checkpoint:
+                grants += " GRANT UPDATE(checkpoint_revision,checkpoint_token) ON citadel_state.replay_namespaces TO citadel_catalog_runtime;"
             granted = subprocess.run(
                 [
                     "docker",
@@ -518,6 +525,15 @@ def run(api, output, cli=None, retained_checkpoint=False):
                     body=dict(plaintext=message, aad="catalog", context="custody"),
                 )
                 record_payload = dict(blob=record, aad="catalog", context="custody")
+                if retained_replay_checkpoint:
+                    encoded_invoice = base64.b64encode(message.encode()).decode()
+                    one_use = call(a, "POST", f"/api/keys/{data_key}/encrypt", body=dict(plaintext=encoded_invoice, aad="catalog-replay", context="custody"))
+                    one_use_payload = dict(blob=one_use, aad="catalog-replay", context="custody")
+                    recovered = call(b, "POST", "/api/decrypt", body=one_use_payload)
+                    check("combined retained authorities recover the exact one-use invoice", recovered["plaintext"] == encoded_invoice)
+                    call(a, "POST", "/api/decrypt", body=one_use_payload, expected=400)
+                    check("replay generation advances under restricted metadata runtime role", int(sql("SELECT checkpoint_revision FROM citadel_state.replay_namespaces")) > 0)
+
                 check(
                     "second replica recovers the exact encrypted original invoice",
                     call(
@@ -1239,5 +1255,6 @@ if __name__ == "__main__":
     parser.add_argument("--cli", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--retained-checkpoint", action="store_true")
+    parser.add_argument("--retained-replay-checkpoint", action="store_true")
     args = parser.parse_args()
-    run(args.api.resolve(), args.output, args.cli.resolve() if args.cli else None, args.retained_checkpoint)
+    run(args.api.resolve(), args.output, args.cli.resolve() if args.cli else None, args.retained_checkpoint, args.retained_replay_checkpoint)
