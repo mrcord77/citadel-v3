@@ -7,6 +7,27 @@
 //! bound to its sequence position and the stream session — preventing reordering,
 //! truncation, and chunk-substitution attacks.
 //!
+//! # Migrating a legacy stream
+//!
+//! ```rust
+//! use citadel_envelope::{Citadel, Aad, Context};
+//! use citadel_envelope::stream::{StreamEncryptor, StreamDecryptor};
+//!
+//! let cit = Citadel::new();
+//! let (pk, sk) = cit.generate_keypair();
+//! let aad = Aad::raw(b"my-file");
+//! let ctx = Context::for_application("myapp", "prod");
+//!
+//! let mut enc = StreamEncryptor::new(&pk, &aad, &ctx).unwrap();
+//! let header = enc.header().to_vec();
+//! let chunk = enc.encrypt_chunk(b"hello streaming", true, &aad).unwrap();
+//!
+//! let mut dec = StreamDecryptor::from_header(&sk, &header, &aad, &ctx).unwrap();
+//! let (plaintext, done) = dec.decrypt_chunk(&chunk, &aad).unwrap();
+//! assert!(done);
+//! assert_eq!(plaintext, b"hello streaming");
+//! ```
+//!
 //! # Wire format
 //!
 //! ```text
