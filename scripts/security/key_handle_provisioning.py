@@ -18,7 +18,7 @@ import urllib.request
 from replica_revocation import server, server_process
 
 
-def exercise(api, cli, root):
+def exercise(api, cli, root, native_package=False):
     master, admin = secrets.token_bytes(32), secrets.token_hex(32)
     data, journal, checkpoint = (root / name for name in ("data", "journal", "checkpoint"))
     journal.mkdir()
@@ -28,16 +28,18 @@ def exercise(api, cli, root):
                CITADEL_API_KEY_HASH=hmac.new(master, admin.encode(), hashlib.sha256).hexdigest(),
                CITADEL_REVOCATION_DIR=str(journal), CITADEL_CHECKPOINT_DIR=str(checkpoint),
                CITADEL_RATE_LIMIT_RPS="1000", CITADEL_RATE_LIMIT_BURST="10000")
-    checks, interruptions, observations = [], [], []
+    checks, interruptions, observations, commands, recovery_interruptions = [], [], [], [], []
 
     def check(label, condition):
         assert condition, label
         checks.append(label)
 
-    def offline(directory, *arguments):
-        process = subprocess.run([cli, *arguments], env=dict(env, CITADEL_DATA_DIR=str(directory)),
+    def offline(directory, *arguments, expected=0, extra_env=None):
+        process = subprocess.run([cli, *arguments], env=dict(env, CITADEL_DATA_DIR=str(directory), **(extra_env or {})),
                                  capture_output=True, text=True, timeout=60)
-        assert process.returncode == 0, process.stderr
+        commands.append(dict(arguments=list(arguments), exit_code=process.returncode, stdout=process.stdout[-4000:], stderr=process.stderr[-4000:]))
+        assert (process.returncode == 0) == (expected == 0), process.stderr
+        return process
 
     def call(method, path, body=None, token=admin, expected=200):
         req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
@@ -185,14 +187,118 @@ def exercise(api, cli, root):
         catalog = json.loads((data / "resource-collections.json").read_bytes())
         check("Crash retries create no unreferenced native keys", len(call("GET", "/api/keys")) == initial_key_count + len(catalog["handles"]))
 
-    # Keep catalog alongside the native backup. The current native archive format
-    # contains key metadata and requires this separate catalog recovery attachment.
+    # Exercise both the legacy attachment workflow and the supported single-package workflow.
     catalog_copy = (data / "resource-collections.json").read_bytes()
     archive = root / "native-backup.ctdlbak"
-    offline(data, "backup", "create", str(archive))
+    offline(data, "backup", "create-native" if native_package else "create", str(archive))
+    offline(data, "backup", "verify", str(archive))
+    if native_package:
+        archive_digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        offline(data, "backup", "create-native", str(archive), expected=1)
+        check("Creating a package preserves an existing backup file", hashlib.sha256(archive.read_bytes()).hexdigest() == archive_digest)
+        wrong_command_destination = root / "wrong-command"
+        offline(wrong_command_destination, "backup", "restore", str(archive), expected=1)
+        check("Standalone restore cannot silently discard the native catalog", not (wrong_command_destination / "keys").exists()
+              and not (wrong_command_destination / "resource-collections.json").exists())
+        legacy_archive = root / "legacy.ctdlbak"
+        offline(data, "backup", "create", str(legacy_archive))
+        offline(data, "backup", "verify", str(legacy_archive))
+        legacy_destination = root / "legacy-native-command"
+        offline(legacy_destination, "backup", "restore-native", str(legacy_archive), expected=1)
+        check("Native restore requires the native package format", not legacy_destination.exists())
+        original_catalog = (data / "resource-collections.json").read_bytes()
+        (data / "resource-collections.json").unlink()
+        missing_output = root / "missing-catalog.ctdlbak"
+        offline(data, "backup", "create-native", str(missing_output), expected=1)
+        check("Missing catalog refuses package creation without publishing a file", not missing_output.exists())
+        (data / "resource-collections.json").write_bytes(original_catalog)
+        mismatched = json.loads(original_catalog)
+        next(iter(mismatched["handles"].values()))["key_id"] = "f" * 32
+        (data / "resource-collections.json").write_text(json.dumps(mismatched))
+        mixed_output = root / "mixed-source.ctdlbak"
+        offline(data, "backup", "create-native", str(mixed_output), expected=1)
+        check("Catalog with another native identity refuses package creation", not mixed_output.exists())
+        (data / "resource-collections.json").write_bytes(original_catalog)
+        wrong_master_output = root / "wrong-master.ctdlbak"
+        offline(data, "backup", "create-native", str(wrong_master_output), expected=1,
+                extra_env={"CITADEL_MASTER_KEY": secrets.token_hex(32)})
+        check("Wrong source master cannot produce a falsely recoverable package", not wrong_master_output.exists())
+        altered = bytearray(archive.read_bytes())
+        altered[-1] ^= 1
+        corrupt = root / "corrupt.ctdlbak"
+        corrupt.write_bytes(altered)
+        corrupt_destination = root / "corrupt-destination"
+        offline(corrupt_destination, "backup", "restore-native", str(corrupt), expected=1)
+        check("Corrupt package is refused before creating its destination", not corrupt_destination.exists())
+        absent_authority = {"CITADEL_REVOCATION_DIR": "", "CITADEL_CHECKPOINT_DIR": ""}
+        missing_authority_destination = root / "missing-authority"
+        offline(missing_authority_destination, "backup", "restore-native", str(archive), expected=1, extra_env=absent_authority)
+        check("Missing authority is refused before native publication", not missing_authority_destination.exists())
+        other_journal, other_checkpoint = root / "other-journal", root / "other-checkpoint"
+        other_journal.mkdir()
+        other_checkpoint.mkdir()
+        other_authority = {"CITADEL_REVOCATION_DIR": str(other_journal), "CITADEL_CHECKPOINT_DIR": str(other_checkpoint)}
+        offline(root / "other-authority-source", "backup", "init-revocations", extra_env=other_authority)
+        wrong_authority_destination = root / "wrong-authority"
+        offline(wrong_authority_destination, "backup", "restore-native", str(archive), expected=1, extra_env=other_authority)
+        check("Another deployment's authority cannot restore this package", not wrong_authority_destination.exists())
+        offline(data, "backup", "restore-native", str(archive), expected=1)
+        check("Native recovery cannot overwrite a populated source catalog", (data / "resource-collections.json").read_bytes() == original_catalog)
+        with server(api, data, env) as port:
+            running_output = root / "running-source.ctdlbak"
+            offline(data, "backup", "create-native", str(running_output), expected=1)
+            check("A running writer prevents inconsistent native capture", not running_output.exists())
+            check("Refused capture leaves the running invoice usable", call("POST", path + "/decrypt", {"blob": blob, "aad_hex": aad.hex()}, worker) == {"plaintext_hex": plaintext.hex()})
+        alternative = root / "alternative.ctdlbak"
+        offline(data, "backup", "create-native", str(alternative))
+        recovered_interruption = False
+        for attempt in range(1, 6):
+            destination = root / f"interrupted-native-{attempt}"
+            process = subprocess.Popen([cli, "backup", "restore-native", str(archive)],
+                                       env=dict(env, CITADEL_DATA_DIR=str(destination)),
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            deadline = time.monotonic() + 10
+            stopped = False
+            while time.monotonic() < deadline and process.poll() is None:
+                if list((destination / ".native-recovery-stage" / "keys").glob("*.json")):
+                    os.kill(process.pid, signal.SIGSTOP)
+                    stopped = True
+                    break
+                time.sleep(.0005)
+            if stopped:
+                pending = (destination / ".native-restore-in-progress").exists()
+                os.kill(process.pid, signal.SIGKILL)
+            else:
+                pending = False
+                if process.poll() is None:
+                    process.kill()
+            stdout, stderr = process.communicate(timeout=15)
+            recovery_interruptions.append(dict(attempt=attempt, pending=pending, exit_code=process.returncode,
+                                                stdout=stdout.decode(errors="replace"), stderr=stderr.decode(errors="replace")))
+            if not pending:
+                continue
+            blocked = subprocess.run([api], env=dict(env, CITADEL_DATA_DIR=str(destination), CITADEL_PORT="0"),
+                                     capture_output=True, timeout=15)
+            check("Interrupted native restore refuses API startup", blocked.returncode != 0 and b"native recovery is incomplete" in blocked.stderr)
+            offline(destination, "key", "graph", expected=1)
+            offline(destination, "backup", "verify", str(archive))
+            marker = (destination / ".native-restore-in-progress").read_bytes()
+            offline(destination, "backup", "restore-native", str(alternative), expected=1)
+            check("Interrupted recovery requires its original package", (destination / ".native-restore-in-progress").read_bytes() == marker)
+            offline(destination, "backup", "restore-native", str(archive))
+            check("Retry publishes the complete package and clears the fence", not (destination / ".native-restore-in-progress").exists())
+            offline(destination, "backup", "restore-native", str(archive))
+            with server(api, destination, env) as port:
+                check("Interrupted native recovery restores exact invoice through its handle", call("POST", path + "/decrypt", {"blob": blob, "aad_hex": aad.hex()}, worker) == {"plaintext_hex": plaintext.hex()})
+            recovered_interruption = True
+            break
+        check("Observed a real partial native restore and successful retry", recovered_interruption)
     healthy_restore = root / "healthy-restored"
-    offline(healthy_restore, "backup", "restore", str(archive))
-    (healthy_restore / "resource-collections.json").write_bytes(catalog_copy)
+    offline(healthy_restore, "backup", "restore-native" if native_package else "restore", str(archive))
+    if native_package:
+        check("Native package restores exact original catalog bytes", (healthy_restore / "resource-collections.json").read_bytes() == catalog_copy)
+    else:
+        (healthy_restore / "resource-collections.json").write_bytes(catalog_copy)
     with server(api, healthy_restore, env) as port:
         check("Fresh native and catalog restore preserves the handle key identity", call("POST", path, {}, worker)["key_id"] == kid)
         check("Fresh handle restore recovers the exact original invoice", call("POST", path + "/decrypt", {"blob": blob, "aad_hex": aad.hex()}, worker) == {"plaintext_hex": plaintext.hex()})
@@ -202,8 +308,9 @@ def exercise(api, cli, root):
         call("DELETE", "/api/auth/keys/" + workers[0]["key_id"])
         call("POST", path, {}, worker, 401)
     restored = root / "restored"
-    offline(restored, "backup", "restore", str(archive))
-    (restored / "resource-collections.json").write_bytes(catalog_copy)
+    offline(restored, "backup", "restore-native" if native_package else "restore", str(archive))
+    if not native_package:
+        (restored / "resource-collections.json").write_bytes(catalog_copy)
     with server(api, restored, env) as port:
         call("POST", path, {}, worker, 401)
         call("POST", path + "/decrypt", {"blob": blob, "aad_hex": aad.hex()}, worker, 401)
@@ -212,7 +319,7 @@ def exercise(api, cli, root):
         call("POST", f"/api/v2/kms/keys/{kid}/symmetric-decrypt", {"blob": blob, "aad_hex": aad.hex()}, expected=400)
         call("POST", path, {}, stranger, 403)
     check("Stale native and handle restore preserves revoked credential and key denial", True)
-    return dict(result="PASS", checks=checks, http=observations, interruptions=interruptions,
+    return dict(result="PASS", native_package=native_package, checks=checks, http=observations, interruptions=interruptions, recovery_interruptions=recovery_interruptions, offline_commands=commands,
                 api_sha256=hashlib.sha256(Path(api).read_bytes()).hexdigest(),
                 cli_sha256=hashlib.sha256(Path(cli).read_bytes()).hexdigest(),
                 native_backup_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
@@ -221,8 +328,10 @@ def exercise(api, cli, root):
 
 
 if __name__ == "__main__":
+    if sys.argv[4:] not in ([], ["--native-package"]):
+        raise SystemExit("expected API CLI OUTPUT [--native-package]")
     with tempfile.TemporaryDirectory(prefix="citadel-key-handles-") as directory:
-        result = exercise(str(Path(sys.argv[1]).resolve()), str(Path(sys.argv[2]).resolve()), Path(directory))
+        result = exercise(str(Path(sys.argv[1]).resolve()), str(Path(sys.argv[2]).resolve()), Path(directory), native_package=sys.argv[4:] == ["--native-package"])
     text = json.dumps(result, indent=2)
     Path(sys.argv[3]).write_text(text + "\n")
     print(text)

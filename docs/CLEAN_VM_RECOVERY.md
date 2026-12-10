@@ -6,6 +6,14 @@ The recovery guest receives the package disk read-only and never receives the
 source disk. Networking is disabled. Synthetic key material and credentials stay
 inside the private disk images.
 
+Set `CITADEL_VM_NATIVE_PACKAGE=1` to exercise the supported native keys-and-catalog
+workflow. The source guest uses `backup create-native` for both retained
+archives and records a workload handle's encrypted binary invoice. The fresh
+recovery guest uses `backup restore-native` without a catalog-copy step,
+recovers that exact invoice through the original handle and retains the
+credential, revoked-key and replay denial checks. It receives the current
+operator grant policy separately. [Native recovery commands](NATIVE_RECOVERY.md)
+
 The preparation guest creates a Root, Domain, project KEK and two data keys. It
 encrypts unique unread messages, retains two metadata backups, revokes one data
 key, and revokes the bootstrap credential after creating a surviving credential.

@@ -10,7 +10,7 @@ use citadel_keystore::{
     KeyState,
 };
 use clap::Subcommand;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 #[derive(Subcommand, Debug)]
@@ -23,6 +23,13 @@ pub enum BackupAction {
         #[arg(value_name = "OUTPUT")]
         destination: PathBuf,
     },
+    /// Create one authenticated native key and resource-catalog recovery package.
+    CreateNative {
+        #[arg(value_name = "OUTPUT")]
+        destination: PathBuf,
+    },
+    /// Restore a native recovery package into a fresh directory, or resume its interrupted restore.
+    RestoreNative { path: PathBuf },
     /// Verify a backup file can be decrypted and parsed.
     Verify {
         /// Backup file to verify.
@@ -76,6 +83,8 @@ pub async fn run(ctx: &CliContext, action: BackupAction) -> i32 {
             }
         }
         BackupAction::Create { destination } => cmd_create(ctx, &destination).await,
+        BackupAction::CreateNative { destination } => cmd_create_native(ctx, &destination),
+        BackupAction::RestoreNative { path } => cmd_restore_native(ctx, &path),
         BackupAction::Verify { path } => cmd_verify(&path).await,
         BackupAction::Restore {
             path,
@@ -298,5 +307,59 @@ async fn cmd_restore(ctx: &CliContext, path: &PathBuf, dry_run: bool, overwrite:
         1
     } else {
         0
+    }
+}
+
+fn cmd_create_native(ctx: &CliContext, output: &Path) -> i32 {
+    let result = (|| -> Result<(), String> {
+        let master = load_master_key()?;
+        let history = Revocations::configured()
+            .map_err(|e| e.to_string())?
+            .ok_or("native backup requires independently retained authority")?;
+        let deployment = history.deployment().map_err(|e| e.to_string())?;
+        let bound = std::fs::read_to_string(ctx.keys_dir().join(".revocation-authority"))
+            .map_err(|_| "native source is not enrolled")?;
+        if bound != deployment {
+            return Err("native source belongs to another authority".into());
+        }
+        let catalog = std::fs::read(ctx.data_dir.join("resource-collections.json"))
+            .map_err(|_| "native source resource catalog unavailable")?;
+        let storage = FileBackend::new(ctx.keys_dir()).map_err(|e| e.to_string())?;
+        let keys = storage.list().map_err(|e| e.to_string())?;
+        let package =
+            citadel_keystore::backup::create_native_backup(&keys, &catalog, &master, &deployment)?;
+        citadel_keystore::backup::publish_native_backup(output, &package)?;
+        println!(
+            "Native recovery package created with {} keys and its authenticated resource catalog",
+            keys.len()
+        );
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("Native backup refused: {error}");
+            1
+        }
+    }
+}
+
+fn cmd_restore_native(ctx: &CliContext, path: &Path) -> i32 {
+    let result = (|| -> Result<usize, String> {
+        let master = load_master_key()?;
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        citadel_keystore::backup::restore_native_package(&ctx.data_dir, &bytes, &master)
+    })();
+    match result {
+        Ok(count) => {
+            println!(
+                "Native package restored: {count} recoverable keys and its authenticated catalog"
+            );
+            0
+        }
+        Err(error) => {
+            eprintln!("Native restore refused: {error}");
+            1
+        }
     }
 }

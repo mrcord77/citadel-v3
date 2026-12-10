@@ -37,5 +37,12 @@ Native workload key handles add a dedicated `key-handle` scope, exact
 credential/ring/KEK grants and per-operation deployment-location checks. The
 file catalog retains a key identity before generation so concurrent requests
 and interrupted provisioning resume the same key. Published keys with missing
-material require recovery. The native backup and resource catalog are retained
-as separate recovery artifacts. [Configuration and functional replay](../WORKLOAD_KEY_HANDLES.md)
+material require recovery. The supported native recovery package authenticates the key metadata and
+resource catalog together. Its restore resumes behind a startup fence. [Configuration and functional replay](../WORKLOAD_KEY_HANDLES.md)
+
+
+`backup create-native` and `backup restore-native` provide the native file
+profile's consistent keys-and-catalog workflow. Current credential, journal,
+checkpoint and custody authority remain separately retained. Standalone
+version 1 and 2 backups keep their existing commands and format.
+[Native recovery and interruption handling](../NATIVE_RECOVERY.md)

@@ -137,6 +137,18 @@ async fn main() {
 
     let cli = Cli::parse();
     let ctx = CliContext::new(cli.data_dir, cli.output.as_deref().unwrap_or("text"));
+    if !matches!(
+        &cli.command,
+        Commands::Backup {
+            action: backup::BackupAction::RestoreNative { .. }
+                | backup::BackupAction::Verify { .. }
+        }
+    ) {
+        if let Err(error) = citadel_keystore::backup::ensure_native_ready(&ctx.data_dir) {
+            eprintln!("Cannot access store: {error}");
+            std::process::exit(1);
+        }
+    }
 
     // This read-only query acquires its own exclusive existing fences. It must
     // precede bootstrap/custody dispatch and the ordinary shared directory lease.
@@ -192,6 +204,7 @@ async fn main() {
         Commands::Backup { action } => matches!(
             action,
             backup::BackupAction::InitRevocations
+                | backup::BackupAction::CreateNative { .. }
                 | backup::BackupAction::Restore { dry_run: false, .. }
         ),
         _ => false,
