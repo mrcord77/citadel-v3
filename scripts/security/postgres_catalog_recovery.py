@@ -1,7 +1,6 @@
 """Functional shared catalog, operation ledger and outbox recovery on disposable data."""
 
 import argparse
-import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from datetime import datetime, timezone
@@ -48,7 +47,7 @@ def request(port, method, path, token, payload=None, operation=None):
         return response.status, body
 
 
-def run(api, output):
+def run(api, output, cli=None):
     results = dict(
         result="FAIL",
         started_utc=datetime.now(timezone.utc).isoformat(),
@@ -64,6 +63,19 @@ def run(api, output):
     )
     name, password = "citadel-catalog-" + secrets.token_hex(5), secrets.token_hex(24)
     created = False
+    if cli:
+        results["cli_sha256"] = hashlib.sha256(cli.read_bytes()).hexdigest()
+
+    def initialize_component(command, configuration):
+        with tempfile.TemporaryDirectory(
+            prefix="citadel-catalog-initialization-"
+        ) as directory:
+            return subprocess.run(
+                [str(api), command],
+                env=dict(configuration, CITADEL_DATA_DIR=directory, CITADEL_PORT="0"),
+                capture_output=True,
+                timeout=12,
+            )
 
     def docker(*args):
         return subprocess.check_output(
@@ -150,9 +162,7 @@ def run(api, output):
                 master, admin.encode(), hashlib.sha256
             ).hexdigest(),
         )
-        initialize = subprocess.run(
-            [str(api), "--init-postgres-replay"], env=env, capture_output=True
-        )
+        initialize = initialize_component("--init-postgres-replay", env)
         results["replay_initialization"] = dict(
             exit=initialize.returncode,
             stderr=initialize.stderr.decode(errors="replace").replace(
@@ -255,9 +265,7 @@ def run(api, output):
             )
             check("missing catalog schema refuses startup", failed.returncode != 0)
             for _ in range(2):
-                initialized = subprocess.run(
-                    [str(api), "--init-postgres-catalog"], env=env, capture_output=True
-                )
+                initialized = initialize_component("--init-postgres-catalog", env)
                 check(
                     "catalog initialization and retry succeed",
                     initialized.returncode == 0,
@@ -311,6 +319,41 @@ def run(api, output):
                     server_process(str(api), first, env)
                 )
                 b, _ = servers.enter_context(server_process(str(api), second, env))
+                results["health"] = call(a, "GET", "/health")
+                if cli:
+                    audit_before = (first / "citadel-audit.jsonl").read_bytes()
+                    busy = subprocess.run(
+                        [str(cli), "--data-dir", str(first), "key", "rotate", data_key],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    check(
+                        "PostgreSQL catalog retains local native-key writer exclusion",
+                        busy.returncode != 0 and "writer lease" in busy.stderr,
+                    )
+                    check(
+                        "refused offline native mutation leaves audit unchanged",
+                        (first / "citadel-audit.jsonl").read_bytes() == audit_before,
+                    )
+                    inspected = subprocess.run(
+                        [
+                            str(cli),
+                            "--data-dir",
+                            str(first),
+                            "key",
+                            "inspect",
+                            data_key,
+                        ],
+                        env=env,
+                        capture_output=True,
+                        timeout=15,
+                    )
+                    check(
+                        "read-only native CLI inspection works with PostgreSQL catalog",
+                        inspected.returncode == 0,
+                    )
                 call(
                     a,
                     "POST",
@@ -1064,6 +1107,7 @@ def run(api, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("api", type=Path)
+    parser.add_argument("--cli", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    run(args.api.resolve(), args.output)
+    run(args.api.resolve(), args.output, args.cli.resolve() if args.cli else None)
