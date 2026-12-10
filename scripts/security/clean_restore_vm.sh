@@ -90,6 +90,7 @@ fi
 rekey=0
 if [[ -n ${REKEY_HELPER:-} ]]; then
     rekey=1
+    cp "$here/conditional_rekey.py" "$g/"
     cp "$REKEY_HELPER" "$g/bin/citadel-rekey-artifact"
     cp "$source_root/scripts/offline_master_rekey.py" "$g/"
     ldd "$REKEY_HELPER" | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
@@ -246,6 +247,10 @@ if phase == 'prepare':
         print('RAW_GCM_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/rsa_oaep_recovery.py').exists():
         run('python3', '/rsa_oaep_recovery.py', 'prepare')
+    if rekey:
+        run('python3', '/conditional_rekey.py', '/bin/citadel-api', '/bin/citadel', '/bin/citadel-rekey-artifact',
+            '/tmp/conditional-rekey.json', '--coordinator', '/offline_master_rekey.py')
+        print('CONDITIONAL_REKEY_RESULT ' + Path('/tmp/conditional-rekey.json').read_text().replace('\n', ''), flush=True)
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
         os.environ.update(CITADEL_REVOCATION_DIR='/source/state/journal',
@@ -447,6 +452,9 @@ if [[ $witness == 1 ]]; then
         grep -q "^AUDIT_WITNESS_RESTORE archive=$index missing=denied stale=denied current=accepted" "$results/restore.serial.log"
     done
 fi
+if (( rekey )); then
+    grep '^CONDITIONAL_REKEY_RESULT ' "$results/prepare.serial.log" | sed 's/^CONDITIONAL_REKEY_RESULT //' > "$results/conditional-rekey.json"
+fi
 boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -u | wc -l)
 [[ "$boots" == "${#phases[@]}" ]]
 if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
@@ -456,7 +464,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in file-lifecycle.json native-retirement.json ecdsa.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json; do
+    for receipt in conditional-rekey.json file-lifecycle.json native-retirement.json ecdsa.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"
