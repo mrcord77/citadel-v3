@@ -43,3 +43,5 @@ cargo test --locked -p citadel-keystore --lib keystore::mac -- --test-threads=1
 ```
 
 The HTTP scenario repeats narrow permissions, wrong-purpose denial, altered messages and tags, concurrent calls, historical verification after rotation and restart, disabled-version restoration and revocation for each algorithm. It inspects persisted metadata to confirm that all generated MAC versions have KEK-wrapped secret material and preserve the selected algorithm. It also removes a disposable wrapping-parent file, verifies denial, restores it and checks that the original tag is recovered.
+
+The native operation rechecks capability TTL and any attached validity window after waiting for key ownership and custody, before starting cryptographic work. Expired queued requests withhold results. [Execution authorization](EXECUTION_AUTHORIZATION.md)

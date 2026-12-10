@@ -2112,7 +2112,8 @@ impl Keystore {
         self.enforce_authorized_domain(authz.domain(), &KeyId::new(&blob.key_id))
             .await
             .map_err(DecryptError)?;
-        self.decrypt_for(blob, aad, context, purpose).await
+        self.decrypt_with_authorization(blob, aad, context, purpose, Some(authz))
+            .await
     }
 
     /// Offline single-writer operation. Commit all affected versions and the future
@@ -2710,6 +2711,7 @@ impl Keystore {
         .await
     }
 
+    #[cfg(test)]
     async fn encrypt_for(
         &self,
         key_id: &KeyId,
@@ -2718,7 +2720,23 @@ impl Keystore {
         context: &Context,
         purpose: CiphertextPurpose<'_>,
     ) -> Result<EncryptedBlob, EncryptError> {
+        self.encrypt_with_authorization(key_id, plaintext, aad, context, purpose, None)
+            .await
+    }
+
+    async fn encrypt_with_authorization(
+        &self,
+        key_id: &KeyId,
+        plaintext: &[u8],
+        aad: &Aad,
+        context: &Context,
+        purpose: CiphertextPurpose<'_>,
+        authorization: Option<&citadel_core::AuthorizedContext>,
+    ) -> Result<EncryptedBlob, EncryptError> {
         let _guard = self.lock_mutation(key_id).await;
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(EncryptError)?;
         self.audit_health()
             .map_err(|e| EncryptError(e.to_string()))?;
         let mut meta = self
@@ -2825,6 +2843,10 @@ impl Keystore {
 
         let bound_aad = purpose.bound_aad(&domain_id, key_id, version.version, aad);
 
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(EncryptError)?;
+
         let ciphertext = self
             .seal_for_version(version, plaintext, &bound_aad, context)
             .map_err(EncryptError)?;
@@ -2883,6 +2905,20 @@ impl Keystore {
                 )
             }
         }
+    }
+
+    async fn check_execution_freshness(
+        &self,
+        authz: Option<&citadel_core::AuthorizedContext>,
+    ) -> Result<(), String> {
+        if let Some(authz) = authz {
+            let enforcer = self
+                .enforcer
+                .as_ref()
+                .ok_or("keystore has no bound StateEnforcer")?;
+            authz.check_freshness(&*enforcer.read().await)?;
+        }
+        Ok(())
     }
 
     /// P217 — keystore-side cross-domain rejection (defense in depth).
@@ -2952,7 +2988,7 @@ impl Keystore {
         self.enforce_authorized_domain(authz.domain(), &key_id)
             .await
             .map_err(EncryptError)?;
-        self.encrypt_for(&key_id, plaintext, aad, context, purpose)
+        self.encrypt_with_authorization(&key_id, plaintext, aad, context, purpose, Some(authz))
             .await
     }
 
@@ -2967,6 +3003,7 @@ impl Keystore {
             .await
     }
 
+    #[cfg(test)]
     async fn decrypt_for(
         &self,
         blob: &EncryptedBlob,
@@ -2974,8 +3011,23 @@ impl Keystore {
         context: &Context,
         purpose: CiphertextPurpose<'_>,
     ) -> Result<Vec<u8>, DecryptError> {
+        self.decrypt_with_authorization(blob, aad, context, purpose, None)
+            .await
+    }
+
+    async fn decrypt_with_authorization(
+        &self,
+        blob: &EncryptedBlob,
+        aad: &Aad,
+        context: &Context,
+        purpose: CiphertextPurpose<'_>,
+        authorization: Option<&citadel_core::AuthorizedContext>,
+    ) -> Result<Vec<u8>, DecryptError> {
         let key_id = KeyId::new(&blob.key_id);
         let _guard = self.lock_mutation(&key_id).await;
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(DecryptError)?;
         self.audit_health()
             .map_err(|_| DecryptError("operation failed".into()))?;
 
@@ -3171,6 +3223,13 @@ impl Keystore {
                 // P016: Release replay claim on unwrap failure (after claim succeeded)
                 release_claim();
                 tracing::warn!(key_id = %key_id, error = %e, "decrypt: key unwrap failed");
+                DecryptError("operation failed".into())
+            })?;
+
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(|_| {
+                release_claim();
                 DecryptError("operation failed".into())
             })?;
 
@@ -3602,15 +3661,29 @@ impl Keystore {
         authz
             .require_sign_for_payload(authz.key_id(), message)
             .map_err(SignError)?;
-        self.sign(&key_id, message).await
+        self.sign_with_authorization(&key_id, message, Some(authz))
+            .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn sign(
         &self,
         key_id: &KeyId,
         message: &[u8],
     ) -> Result<SignedPayload, SignError> {
+        self.sign_with_authorization(key_id, message, None).await
+    }
+
+    async fn sign_with_authorization(
+        &self,
+        key_id: &KeyId,
+        message: &[u8],
+        authorization: Option<&citadel_core::AuthorizedContext>,
+    ) -> Result<SignedPayload, SignError> {
         let _guard = self.lock_mutation(key_id).await;
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(SignError)?;
         self.audit_health().map_err(|e| SignError(e.to_string()))?;
         let meta = self
             .get(key_id)
@@ -3672,6 +3745,10 @@ impl Keystore {
             ));
             SignError(reason)
         })?;
+
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(SignError)?;
 
         // P372: Delegate to citadel-signer — single ML-DSA algorithm surface.
         let sig_bytes = citadel_signer::dsa::sign_message(&seed_bytes, message)
@@ -3863,6 +3940,10 @@ mod version_destruction;
 #[cfg(test)]
 #[path = "operation_audit_tests.rs"]
 mod operation_audit_tests;
+
+#[cfg(test)]
+#[path = "execution_authorization_tests.rs"]
+mod execution_authorization_tests;
 
 #[path = "managed_aes.rs"]
 mod managed_aes;

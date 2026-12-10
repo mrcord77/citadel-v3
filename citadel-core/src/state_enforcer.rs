@@ -272,11 +272,25 @@ impl AuthorizedContext {
             return Err("StateEnforcer denied: capability token is invalid or forged".into());
         }
 
-        // P008: Check context has not expired using configurable TTL + clock skew
+        self.check_freshness(enforcer)
+    }
+
+    /// Recheck time bounds after waiting for execution ownership or custody.
+    /// This does not consume or authenticate the token. Call only after validate().
+    pub fn check_freshness(&self, enforcer: &StateEnforcer) -> Result<(), String> {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .map_err(|_| "StateEnforcer denied: authorization clock unavailable")?
             .as_millis() as u64;
+        self.check_freshness_at(enforcer, now_ms)
+    }
+
+    fn check_freshness_at(&self, enforcer: &StateEnforcer, now_ms: u64) -> Result<(), String> {
+        if self.capability.enforcer_generation != enforcer.generation {
+            return Err("StateEnforcer denied: enforcer generation changed".into());
+        }
+
+        // P008: Check context has not expired using configurable TTL + clock skew
         if self.not_before_ms.is_some_and(|start| now_ms < start)
             || self.expires_at_ms.is_some_and(|end| now_ms >= end)
         {
@@ -1740,5 +1754,30 @@ mod external_time_window_tests {
             .restrict_time_window(Some(moment.saturating_sub(1_000)), Some(moment + 60_000))
             .validate(&enforcer)
             .is_ok());
+    }
+
+    #[test]
+    fn execution_freshness_checks_fake_time_without_consuming_again() {
+        let (enforcer, context) = context();
+        context.validate(&enforcer).unwrap();
+        let end = context.timestamp_ms + enforcer.ttl_ms + enforcer.clock_skew_ms;
+        context.check_freshness_at(&enforcer, end).unwrap();
+        assert!(context.check_freshness_at(&enforcer, end + 1).is_err());
+        assert!(context
+            .validate(&enforcer)
+            .unwrap_err()
+            .contains("invalid or forged"));
+
+        let (enforcer, context) = self::context();
+        let start = context.timestamp_ms + 100;
+        let end = start + 100;
+        let context = context.restrict_time_window(Some(start), Some(end));
+        assert!(context.check_freshness_at(&enforcer, start - 1).is_err());
+        context.check_freshness_at(&enforcer, start).unwrap();
+        context.check_freshness_at(&enforcer, end - 1).unwrap();
+        assert!(context.check_freshness_at(&enforcer, end).is_err());
+        assert!(context
+            .check_freshness_at(&StateEnforcer::new(), start)
+            .is_err());
     }
 }

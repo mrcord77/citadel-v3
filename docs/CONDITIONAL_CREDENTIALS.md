@@ -39,3 +39,5 @@ python3 scripts/security/credential_validity.py target/debug/citadel-api target/
 ```
 
 The live test uses real wall-clock deadlines and deliberately holds HTTP request bodies across expiry. It checks exact invoice recovery, future activation, credential expiry, both orders of token versus credential expiry, restart, external authority outages, stripped policy and permanent revocation across a stale credential restore. Its issuer keys and records are disposable fixtures.
+
+The native operation rechecks capability TTL and any attached validity window after waiting for key ownership and custody, before starting cryptographic work. Expired queued requests withhold results. [Execution authorization](EXECUTION_AUTHORIZATION.md)

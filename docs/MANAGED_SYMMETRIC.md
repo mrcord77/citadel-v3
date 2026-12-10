@@ -42,3 +42,5 @@ python3 scripts/security/managed_aes_recovery.py /path/to/citadel-api /path/to/c
 ```
 
 The HTTP rehearsal stores ciphertext in SQLite, recovers exact synthetic invoices after rotation, offline parent migration and encrypted backup restoration, and verifies credential and key revocation. It also checks malformed inputs, wrong purpose, changed AAD and tags, concurrent nonce generation, size limits and wrapping-custody outage. A separate three-invocation case restores a two-invocation backup after the third invocation and checks refusal of a fourth, exact historical reads and refusal during retained-authority outage.
+
+The native operation rechecks capability TTL and any attached validity window after waiting for key ownership and custody, before starting cryptographic work. Expired queued requests withhold results. [Execution authorization](EXECUTION_AUTHORIZATION.md)
