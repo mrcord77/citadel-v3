@@ -155,6 +155,9 @@ jobs:
       - name: Verify credential denials survive internal and shared table restores
         run: python3 scripts/security/retained_internal_credentials.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/retained-credential-restore.json"
 
+      - name: Verify retained backups preserve historical wrapping dependencies
+        run: python3 scripts/security/retained_wrapping_dependencies.py target/debug/citadel-api target/debug/citadel --output "$RUNNER_TEMP/retained-wrapping-dependencies.json"
+
   # ── Volume and stress tests ──────────────────────────────────────────
   stress-tests:
     name: Stress Tests
