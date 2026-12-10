@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import socket
 import tempfile
 import time
 
@@ -17,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from replica_revocation import request, server
 
 
-def run(binary, store):
+def run(binary, store, tenant_admission):
     signer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     outsider = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     admin, master = secrets.token_hex(24), secrets.token_bytes(32)
@@ -67,6 +68,10 @@ def run(binary, store):
     conf = dict(issuer=issuer,audience=audience,kid="dec",rsa_exponent="AQAB",
                 rsa_modulus=base64.urlsafe_b64encode(modulus.to_bytes(256,"big")).decode().rstrip("="),workloads=bindings)
     env["CITADEL_WORKLOAD_TRUST_JSON"] = json.dumps(conf)
+    if tenant_admission:
+        env["CITADEL_TENANT_ADMISSION_JSON"] = json.dumps([
+            dict(tenant="billing", max_active=1, credentials=[b["credential_id"] for b in bindings[:2]]),
+            dict(tenant="ops", max_active=2, credentials=[bindings[2]["credential_id"], "ck_bootstrap"])])
     encrypt = f"/api/v1/keys/{parent}/records/receipt/encrypt"
     decrypt = "/api/v1/records/receipt/decrypt"
     fields = dict(aad="billing",context="federated")
@@ -78,6 +83,22 @@ def run(binary, store):
         assert call("POST",decrypt,reader,read_body)["plaintext"] == invoice
         call("GET","/api/auth/keys",reader,expected=401)
         call("POST",decrypt,issue("other-reader","record-read"),read_body,400)
+        if tenant_admission:
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as held:
+                payload = json.dumps(dict(fields, plaintext=invoice)).encode()
+                headers = (f"POST {encrypt} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {writer}\r\n"
+                           f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
+                           "Expect: 100-continue\r\nConnection: close\r\n\r\n")
+                held.sendall(headers.encode())
+                with held.makefile("rb") as stream:
+                    assert stream.readline().split()[1] == b"100" and stream.readline() == b"\r\n"
+                    denied = call("POST",decrypt,reader,read_body,503)
+                    assert denied["error"] == "tenant active request capacity exhausted"
+                    call("GET","/api/auth/keys",admin)
+                    held.sendall(payload)
+                    assert stream.readline().split()[1] == b"200"
+                    stream.read()
+            assert call("POST",decrypt,reader,read_body)["plaintext"] == invoice
         offline = store / "authority-offline"
         authority.rename(offline)
         try:
@@ -110,6 +131,7 @@ def run(binary, store):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("api",type=Path)
+    parser.add_argument("--tenant-admission", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        run(str(args.api.resolve()),Path(temp))
+        run(str(args.api.resolve()),Path(temp),args.tenant_admission)

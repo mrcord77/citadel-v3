@@ -188,7 +188,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y python3-jwt python3-cryptography
       - run: cargo build --locked -p citadel-api --bin citadel-api --features workload-tokens
-      - run: /usr/bin/python3 scripts/security/workload_tokens.py target/debug/citadel-api
+      - run: /usr/bin/python3 scripts/security/workload_tokens.py target/debug/citadel-api --tenant-admission
 
   stress-tests:
     name: Stress Tests
