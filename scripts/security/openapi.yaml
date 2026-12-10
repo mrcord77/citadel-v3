@@ -32,6 +32,38 @@ components:
       scheme: bearer
 
   schemas:
+    MacSignRequest:
+      type: object
+      additionalProperties: false
+      required: [payload_hex]
+      properties:
+        payload_hex: {type: string, maxLength: 1048576, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+    MacVerifyRequest:
+      type: object
+      additionalProperties: false
+      required: [payload_hex, key_version, mac_hex]
+      properties:
+        payload_hex: {type: string, maxLength: 1048576, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        mac_hex: {type: string, pattern: '^[0-9a-fA-F]{64}$'}
+    MacTag:
+      type: object
+      additionalProperties: false
+      required: [key_id, key_version, algorithm, mac_hex]
+      properties:
+        key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        algorithm: {const: hmac-sha256}
+        mac_hex: {type: string, pattern: '^[0-9a-f]{64}$'}
+    MacVerification:
+      type: object
+      additionalProperties: false
+      required: [key_id, key_version, algorithm, valid]
+      properties:
+        key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        algorithm: {const: hmac-sha256}
+        valid: {type: boolean}
     ScheduledRotation:
       type: object
       additionalProperties: false
@@ -368,6 +400,54 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v2/kms/keys/{id}/mac-sign:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Compute a full HMAC-SHA256 tag using the current primary
+      description: Requires mac-sign scope and domain access. Keys have the immutable Mac purpose. Exact decoded message bytes are authenticated.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MacSignRequest'}
+      responses:
+        '200':
+          description: Computed tag and exact version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MacTag'}
+        '400': {description: Invalid request}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Required mac-sign scope denied}
+        '404': {description: MAC key unavailable including wrong purpose, domain or state}
+        '413': {description: Request body or decoded MAC payload exceeds limit}
+        '503': {description: Custody, storage, authority or admission unavailable}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+  /api/v2/kms/keys/{id}/mac-verify:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Verify a full HMAC-SHA256 tag with its exact retained version
+      description: Requires mac-verify scope and domain access. Verification uses secret key material. Invalid tags return valid false for an available version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MacVerifyRequest'}
+      responses:
+        '200':
+          description: Verification decision for the named version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MacVerification'}
+        '400': {description: Invalid request including truncated tags or version zero}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Required mac-verify scope denied}
+        '404': {description: MAC key unavailable including wrong purpose, domain, version or state}
+        '413': {description: Request body or decoded MAC payload exceeds limit}
+        '503': {description: Custody, storage, authority or admission unavailable}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
   /api/v2/kms/algorithms:
     get:
       summary: List native keystore algorithm contracts

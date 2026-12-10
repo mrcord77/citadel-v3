@@ -89,6 +89,8 @@ pub enum OperationType {
     /// Stateless — uses only the public verifying key from KeyVersion.public_key_hex.
     /// Does not access secret key material.
     Verify,
+    /// Symmetric MAC operation. Verification also requires secret-key access.
+    Mac,
 }
 
 /// P329: ReplayToken removed — replay authority belongs to ReplayStore::claim()
@@ -120,9 +122,49 @@ pub enum OperationParams {
     },
     /// P363 — Signature verification params.
     Verify,
+    Mac {
+        request_hash: [u8; 32],
+    },
+}
+
+fn mac_request_hash(message: &[u8], verification: Option<(u32, &[u8])>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"citadel-mac-authorization-v1");
+    hash.update((message.len() as u64).to_be_bytes());
+    hash.update(message);
+    match verification {
+        None => hash.update([0]),
+        Some((version, tag)) => {
+            hash.update([1]);
+            hash.update(version.to_be_bytes());
+            hash.update((tag.len() as u64).to_be_bytes());
+            hash.update(tag);
+        }
+    }
+    hash.finalize().into()
 }
 
 impl AuthorizedContext {
+    /// Bind MAC authorization to its key, message, mode, version and candidate tag.
+    pub fn require_mac_for(
+        &self,
+        key_id: &str,
+        message: &[u8],
+        verification: Option<(u32, &[u8])>,
+    ) -> Result<(), String> {
+        if !matches!(self.operation, OperationType::Mac)
+            || self.key_id != key_id
+            || self.lifecycle_state != LifecycleState::Active
+        {
+            return Err("MAC authorization does not match key or operation".into());
+        }
+        match self.operation_params {
+            OperationParams::Mac { request_hash }
+                if request_hash == mac_request_hash(message, verification) => Ok(()),
+            _ => Err("MAC authorization does not match request".into()),
+        }
+    }
     /// P254/P261: Private constructor - ONLY StateEnforcer can create
     ///
     /// Requires capability token which cannot be forged.
@@ -644,6 +686,29 @@ impl StateEnforcer {
             domain.map(|s| s.to_string()),
             LifecycleState::Active,
             OperationParams::Sign { payload_hash },
+        ))
+    }
+
+    /// Authorize one exact MAC request. Its operation is distinct from signing.
+    pub fn authorize_mac(
+        &self,
+        key_id: &str,
+        domain: Option<&str>,
+        message: &[u8],
+        verification: Option<(u32, &[u8])>,
+    ) -> Result<AuthorizedContext, DenialReason> {
+        if let Some(denial) = self.validate_key(key_id, domain) {
+            return Err(denial);
+        }
+        Ok(AuthorizedContext::new(
+            self.generate_capability_token(),
+            OperationType::Mac,
+            key_id.to_string(),
+            domain.map(str::to_string),
+            LifecycleState::Active,
+            OperationParams::Mac {
+                request_hash: mac_request_hash(message, verification),
+            },
         ))
     }
 

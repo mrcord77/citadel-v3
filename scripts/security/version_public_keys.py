@@ -65,7 +65,7 @@ def exercise(api, verifier, root):
         catalog = call("GET", "/api/v2/kms/algorithms")
         assert catalog["scope"] == "native-keystore"
         assert {a["id"] for a in catalog["algorithms"]} == {
-            "citadel-x25519-mlkem768", "citadel-p384-mlkem1024", "ml-dsa-65"}
+            "citadel-x25519-mlkem768", "citadel-p384-mlkem1024", "ml-dsa-65", "hmac-sha256"}
         call("GET", "/api/v2/kms/algorithms", "invalid", status=401)
         domain = key("Domain", key("Root"))
         other = key("Domain", key("Root"))

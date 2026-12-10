@@ -118,6 +118,9 @@ jobs:
       - name: Verify historical key version metadata and tenant isolation
         run: python3 scripts/security/version_metadata.py target/debug/citadel-api
 
+      - name: Verify MAC purpose isolation, rotation, restart and custody failures
+        run: python3 scripts/security/mac_recovery.py target/debug/citadel-api
+
       - name: Verify historical public keys with a separate signature verifier
         run: |
           cargo build --locked -p citadel-signer --example verify_public

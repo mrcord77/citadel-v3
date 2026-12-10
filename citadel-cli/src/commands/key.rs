@@ -186,6 +186,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "dek" | "dataencrypting" => Some(KeyType::DataEncrypting),
         "hybrid-id" | "hybrididentity" => Some(KeyType::HybridIdentity),
         "signing" | "sign" => Some(KeyType::Signing),
+        "mac" | "hmac" => Some(KeyType::Mac),
         _ => None,
     }
 }

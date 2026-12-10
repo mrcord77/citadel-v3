@@ -488,6 +488,7 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
         KeyType::DataEncrypting,
         KeyType::HybridIdentity,
         KeyType::Signing,
+        KeyType::Mac,
     ] {
         for suite in [
             None,
@@ -573,6 +574,8 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             }
             let expected_algorithm = if kind == KeyType::Signing {
                 NativeAlgorithm::MlDsa65
+            } else if kind == KeyType::Mac {
+                NativeAlgorithm::HmacSha256
             } else if matches!(suite, Some(RecordSuite::P384)) {
                 NativeAlgorithm::P384MlKem1024
             } else {
@@ -580,6 +583,7 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             };
             let expected_purpose = match kind {
                 KeyType::Signing => NativePurpose::AsymmetricSign,
+                KeyType::Mac => NativePurpose::Mac,
                 KeyType::Root | KeyType::Domain | KeyType::KeyEncrypting => {
                     NativePurpose::HierarchyProtection
                 }
@@ -618,6 +622,10 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 let secret = ks.unwrap_key_version(&id, version, 0).await.unwrap();
                 let public = hex::decode(&version.public_key_hex).unwrap();
                 match expected_algorithm {
+                    NativeAlgorithm::HmacSha256 => {
+                        assert!(public.is_empty());
+                        assert_eq!(secret.len(), 32);
+                    }
                     NativeAlgorithm::MlDsa65 => {
                         let sig = citadel_signer::dsa::sign_message(&secret, b"inventory").unwrap();
                         assert!(
@@ -652,5 +660,5 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             cases += 1;
         }
     }
-    assert_eq!(cases, 13);
+    assert_eq!(cases, 14);
 }

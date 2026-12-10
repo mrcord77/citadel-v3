@@ -145,6 +145,13 @@ pub enum AuditAction {
         key_version: u32,
         valid: bool,
     },
+    /// Secret-dependent MAC use. Candidate tags and messages are omitted.
+    MacPerformed {
+        key_version: u32,
+        payload_bytes: usize,
+        verification: bool,
+        valid: Option<bool>,
+    },
 }
 
 /// A structured audit event.

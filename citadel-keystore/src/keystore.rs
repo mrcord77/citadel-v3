@@ -1474,7 +1474,11 @@ impl Keystore {
         let id = KeyId::generate();
         let now = Timestamp::now();
 
-        let (public_key_hex, sk_bytes) = self.encryption_keypair(record_suite);
+        let (public_key_hex, sk_bytes) = if key_type == KeyType::Mac {
+            (String::new(), Self::mac_key_bytes().map_err(GenerateError)?)
+        } else {
+            self.encryption_keypair(record_suite)
+        };
 
         // V2: decide wrapping strategy based on parent key type.
         let (material, wrapping_key_id, wrapping_key_version) = self
@@ -1798,6 +1802,8 @@ impl Keystore {
             let (pk, seed) = citadel_signer::dsa::generate_keypair()
                 .map_err(|e| RotateError(KeystoreError::StorageError(e.to_string())))?;
             (hex::encode(pk), Zeroizing::new(seed.to_vec()))
+        } else if meta.key_type == KeyType::Mac {
+            (String::new(), Self::mac_key_bytes().map_err(RotateError)?)
         } else {
             self.encryption_keypair(record_suite)
         };
@@ -1970,7 +1976,7 @@ impl Keystore {
             }
             if !matches!(
                 key.key_type,
-                KeyType::DataEncrypting | KeyType::Signing | KeyType::HybridIdentity
+                KeyType::DataEncrypting | KeyType::Signing | KeyType::HybridIdentity | KeyType::Mac
             ) || self
                 .resolve_domain_for_key(&key.id)
                 .await
@@ -3603,3 +3609,7 @@ mod native_inventory_tests;
 
 #[path = "scheduled_rotation.rs"]
 mod scheduled_rotation;
+
+#[path = "mac.rs"]
+mod mac;
+pub use mac::MacOutput;
