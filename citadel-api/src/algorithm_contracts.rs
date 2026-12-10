@@ -29,7 +29,7 @@ pub(super) async fn algorithms() -> Json<serde_json::Value> {
             {"id":"ml-dsa-65", "purposes":["asymmetric-sign"],
              "format":"FIPS-204-raw", "operations":["sign","verify","public-key"],
              "message_semantics":"pure ML-DSA, empty context, no prehash",
-             "public_key_formats":["FIPS-204-raw","SubjectPublicKeyInfo-DER"],
+             "public_key_formats":["FIPS-204-raw","SubjectPublicKeyInfo-DER","SubjectPublicKeyInfo-PEM"],
              "public_key_bytes":1952, "signature_bytes":3309, "generation":true}
         ]
     }))
@@ -49,6 +49,7 @@ enum Format {
     #[default]
     Raw,
     SpkiDer,
+    SpkiPem,
 }
 
 #[derive(Deserialize)]
@@ -115,18 +116,36 @@ pub(super) async fn public_key(
         Ok(bytes) if bytes.len() == 1952 => bytes,
         _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-    let (format, bytes) = match query.format {
+    let mut response = serde_json::json!({
+        "key_id":key_id, "version":version, "purpose":"asymmetric-sign", "algorithm":"ml-dsa-65"
+    });
+    let (format, payload) = match query.format {
         Format::Raw => ("FIPS-204-raw", bytes),
-        Format::SpkiDer => match citadel_signer::dsa::public_key_spki_der(&bytes) {
-            Ok(encoded) => ("SubjectPublicKeyInfo-DER", encoded),
-            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        },
+        Format::SpkiDer | Format::SpkiPem => {
+            let Ok(der) = citadel_signer::dsa::public_key_spki_der(&bytes) else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
+            if matches!(query.format, Format::SpkiPem) {
+                let Ok(pem) =
+                    pem_rfc7468::encode_string("PUBLIC KEY", pem_rfc7468::LineEnding::LF, &der)
+                else {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                };
+                ("SubjectPublicKeyInfo-PEM", pem.into_bytes())
+            } else {
+                ("SubjectPublicKeyInfo-DER", der)
+            }
+        }
     };
-    Json(serde_json::json!({
-        "key_id":key_id, "version":version, "purpose":"asymmetric-sign",
-        "algorithm":"ml-dsa-65", "format":format, "encoding":"hex",
-        "public_key_hex":hex::encode(&bytes), "public_key_bytes":bytes.len(),
-        "sha256":hex::encode(Sha256::digest(&bytes))
-    }))
-    .into_response()
+    response["format"] = format.into();
+    response["public_key_bytes"] = payload.len().into();
+    response["sha256"] = hex::encode(Sha256::digest(&payload)).into();
+    if matches!(query.format, Format::SpkiPem) {
+        response["encoding"] = "pem".into();
+        response["public_key_pem"] = String::from_utf8(payload).expect("PEM is ASCII").into();
+    } else {
+        response["encoding"] = "hex".into();
+        response["public_key_hex"] = hex::encode(payload).into();
+    }
+    Json(response).into_response()
 }

@@ -594,8 +594,8 @@ paths:
     get:
       summary: Export the public key of a retained signing version
       parameters:
-        - {name: format, in: query, schema: {type: string, enum: [raw, spki-der], default: raw}}
-      description: Requires read scope and domain access. Enabled versions of active or rotated ML-DSA-65 signing keys only. SHA-256 covers the decoded public bytes.
+        - {name: format, in: query, schema: {type: string, enum: [raw, spki-der, spki-pem], default: raw}}
+      description: Requires read scope and domain access. Enabled versions of active or rotated ML-DSA-65 signing keys only. SHA-256 covers the decoded raw or DER bytes, or the exact ASCII PEM text including its final newline.
       responses:
         '200':
           description: Historical or current signing public key
@@ -604,20 +604,28 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [key_id, version, purpose, algorithm, format, encoding, public_key_hex, public_key_bytes, sha256]
+                required: [key_id, version, purpose, algorithm, format, encoding, public_key_bytes, sha256]
                 properties:
                   key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
                   version: {type: integer, minimum: 1}
                   purpose: {const: asymmetric-sign}
                   algorithm: {const: ml-dsa-65}
-                  format: {enum: [FIPS-204-raw, SubjectPublicKeyInfo-DER]}
-                  encoding: {const: hex}
+                  format: {enum: [FIPS-204-raw, SubjectPublicKeyInfo-DER, SubjectPublicKeyInfo-PEM]}
+                  encoding: {enum: [hex, pem]}
                   public_key_hex: {type: string, pattern: '^[0-9a-f]+$'}
-                  public_key_bytes: {enum: [1952, 1974]}
+                  public_key_bytes: {enum: [1952, 1974, 2726]}
+                  public_key_pem: {type: string, minLength: 2726, maxLength: 2726}
                   sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
                 oneOf:
-                  - properties: {format: {const: FIPS-204-raw}, public_key_bytes: {const: 1952}, public_key_hex: {minLength: 3904, maxLength: 3904}}
-                  - properties: {format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 1974}, public_key_hex: {minLength: 3948, maxLength: 3948}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {encoding: {const: hex}, format: {const: FIPS-204-raw}, public_key_bytes: {const: 1952}, public_key_hex: {minLength: 3904, maxLength: 3904}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 1974}, public_key_hex: {minLength: 3948, maxLength: 3948}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 2726}}
         '400':
           description: Unsupported public key format
         '401':

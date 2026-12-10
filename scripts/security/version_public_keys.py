@@ -1,4 +1,5 @@
 """Exercise historical ML-DSA public export and a separate local verifier."""
+import base64
 import hashlib
 import hmac
 import json
@@ -51,15 +52,26 @@ def exercise(api, verifier, root, circl=None):
         assert exported["sha256"] == hashlib.sha256(der).hexdigest() and exported["encoding"] == "hex"
         assert der.endswith(bytes.fromhex(public["public_key_hex"])) and exported["version"] == public["version"]
         evidence["spki_version_" + str(public["version"])] = exported
+        armored = call("GET", f"{base}/{public['version']}/public-key?format=spki-pem", reader)
+        pem = armored["public_key_pem"].encode("ascii")
+        lines = pem.splitlines()
+        assert lines[0] == b"-----BEGIN PUBLIC KEY-----" and lines[-1] == b"-----END PUBLIC KEY-----"
+        assert base64.b64decode(b"".join(lines[1:-1]), validate=True) == der
+        assert len(pem) == armored["public_key_bytes"] and hashlib.sha256(pem).hexdigest() == armored["sha256"]
+        assert armored["format"] == "SubjectPublicKeyInfo-PEM" and armored["encoding"] == "pem"
+        evidence["pem_version_" + str(public["version"])] = armored
         if openssl_mldsa:
             (root / "key.der").write_bytes(der)
+            (root / "key.pem").write_bytes(pem)
             (root / "message.bin").write_bytes(payload)
             (root / "signature.bin").write_bytes(bytes.fromhex(signed["signature_hex"]))
-            result = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", "DER",
-                                     "-inkey", str(root/"key.der"), "-rawin", "-in", str(root/"message.bin"),
-                                     "-sigfile", str(root/"signature.bin")], capture_output=True)
-            assert result.returncode == (0 if valid else 1), (result.returncode, result.stderr)
-            checks.append(f"OpenSSL DER public key and signature expected valid={valid}")
+            for serialization in ("DER", "PEM"):
+                result = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", serialization,
+                                         "-inkey", str(root / ("key." + serialization.lower())), "-rawin",
+                                         "-in", str(root/"message.bin"), "-sigfile", str(root/"signature.bin")],
+                                        capture_output=True)
+                assert result.returncode == (0 if valid else 1), (result.returncode, result.stderr)
+                checks.append(f"OpenSSL {serialization} public key and signature expected valid={valid}")
         target = root / "verify.json"
         target.write_text(json.dumps(fixture))
         subprocess.run([verifier, str(target)], check=True)

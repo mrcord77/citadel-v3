@@ -55,6 +55,7 @@ sha2 = "0.10"
 hmac = "0.12"
 subtle = "2"
 hex = "0.4"
+pem-rfc7468 = { version = "=1.0.0", features = ["alloc"] }
 getrandom = "0.2"
 zeroize = "1.7"
 
