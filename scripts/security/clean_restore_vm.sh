@@ -50,6 +50,10 @@ fi
 if [[ ${CITADEL_VM_AUDIT_CHECKPOINT:-0} == 1 ]]; then
     cp "$here/audit_checkpoint_recovery.py" "$here/replica_revocation.py" "$g/"
 fi
+if [[ ${CITADEL_VM_NATIVE_PACKAGE:-0} == 1 ]]; then
+    CITADEL_VM_KEY_HANDLES=1
+    touch "$g/native-package-test"
+fi
 if [[ ${CITADEL_VM_KEY_HANDLES:-0} == 1 ]]; then
     cp "$here/key_handle_provisioning.py" "$g/"
 fi
@@ -185,7 +189,10 @@ if phase == 'prepare':
             record = exercise(Path('/bin/citadel-api'), Path('/bin/citadel'), Path(temp))
         print('AUDIT_CHECKPOINT_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/key_handle_provisioning.py').exists():
-        run('python3', '/key_handle_provisioning.py', '/bin/citadel-api', '/bin/citadel', '/tmp/key-handles.json')
+        command = ['python3', '/key_handle_provisioning.py', '/bin/citadel-api', '/bin/citadel', '/tmp/key-handles.json']
+        if Path('/native-package-test').exists():
+            command.append('--native-package')
+        run(*command)
         record = json.loads(Path('/tmp/key-handles.json').read_text())
         assert record['result'] == 'PASS'
         print('KEY_HANDLES_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
@@ -355,6 +362,10 @@ if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
 fi
 grep -q '^CLEAN_RESTORE_PASS archive=0 ' "$results/restore.serial.log"
 grep -q '^CLEAN_RESTORE_PASS archive=1 ' "$results/restore.serial.log"
+if [[ ${CITADEL_VM_NATIVE_PACKAGE:-0} == 1 ]]; then
+    grep -q '^NATIVE_HANDLE_CLEAN_RESTORE_PASS archive=0 exact=true source_disk_absent=true' "$results/restore.serial.log"
+    grep -q '^NATIVE_HANDLE_CLEAN_RESTORE_PASS archive=1 exact=true source_disk_absent=true' "$results/restore.serial.log"
+fi
 boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -u | wc -l)
 [[ "$boots" == "${#phases[@]}" ]]
 if [[ -n ${RELEASE_CANDIDATE:-} ]]; then

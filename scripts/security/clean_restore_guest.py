@@ -102,9 +102,37 @@ def prepare(api, cli, source):
     shutil.move(data / "api-keys.json", credentials)
     credentials.chmod(0o600)
     env = environment(root, credentials, journal, checkpoint)
+    native_handle = None
+    native_package = Path("/native-package-test").exists()
+    if native_package:
+        with server(api, data, env) as port:
+            prefix = "/api/v2/kms/tenants"
+            for collection, identifier in [(prefix, domain), (prefix + f"/{domain}/projects", "billing"),
+                (prefix + f"/{domain}/projects/billing/locations", "lab-a"),
+                (prefix + f"/{domain}/projects/billing/locations/lab-a/key-rings", "invoices")]:
+                status, body = request(port, "POST", collection, survivor, {"id": identifier})
+                assert status == 201, body
+            status, identity = request(port, "POST", "/api/auth/keys", survivor,
+                {"name":"invoice-workload", "scopes":["key-handle"], "allowed_domains":[domain]})
+            assert status == 201, identity
+        ring = f"tenants/{domain}/projects/billing/locations/lab-a/key-rings/invoices"
+        policy = source / "handle-policy.json"
+        policy.write_text(json.dumps({"deployment_location":"lab-a", "grants":[
+            {"principal":identity["key_id"], "ring":ring, "parent_key":kek}]}))
+        env["CITADEL_KEY_HANDLE_POLICY"] = str(policy)
+        handle_path = "/api/v2/kms/" + ring + "/key-handles/invoice-store"
+        invoice = b"fresh kernel invoice 306\0USD\xff"
+        with server(api, data, env) as port:
+            status, handle = request(port, "POST", handle_path, identity["api_key"], {})
+            assert status == 200, handle
+            status, ciphertext = request(port, "POST", handle_path + "/encrypt", identity["api_key"],
+                {"plaintext_hex":invoice.hex(),"aad_hex":""})
+            assert status == 200, ciphertext
+        native_handle = dict(path=handle_path, token=identity["api_key"], key_id=handle["key_id"],
+                             plaintext_hex=invoice.hex(), blob=ciphertext)
     backups = [source / f"retained-{index}.ctdlbak" for index in range(2)]
     for path in backups:
-        backup_command(cli, data, env, "create", path)
+        backup_command(cli, data, env, "create-native" if native_package else "create", path)
     with server(api, data, env) as port:
         assert request(port, "POST", f"/api/keys/{terminal}/revoke", survivor,
                        dict(reason="clean restore fixture"))[0] == 200
@@ -112,7 +140,7 @@ def prepare(api, cli, source):
         assert request(port, "GET", "/api/auth/keys", bootstrap)[0] == 401
     fixture = dict(survivor=survivor, survivor_id=survivor_id, revoked=bootstrap,
                    control=control, terminal=terminal, records=records,
-                   credential_probes=credential_probes, probes=probes)
+                   credential_probes=credential_probes, probes=probes, native_handle=native_handle)
     (source / "fixture.json").write_text(json.dumps(fixture))
     (source / "tokens.json").write_text(json.dumps({survivor_id: survivor}))
     manifest = dict(data_dir=str(data), master=str(root), next_master=str(source / "next.key"),
@@ -141,6 +169,8 @@ def export_package(source, package, api):
             shutil.copytree(item, package / name)
         else:
             shutil.copy2(item, package / name)
+    if fixture.get("native_handle"):
+        shutil.copy2(source / "handle-policy.json", package / "handle-policy.json")
     shutil.copy2(source / "data" / "replay.json", package / "replay.json")
     hashes = {str(path.relative_to(package)): hashlib.sha256(path.read_bytes()).hexdigest()
               for path in sorted(package.rglob("*")) if path.is_file()}
@@ -167,10 +197,22 @@ def restore(api, cli, package):
                 shutil.copy2(item, work / name)
         env = environment(work / "root.key", work / "api-keys.json",
                           work / "journal", work / "checkpoint")
+        native_handle = fixture.get("native_handle")
+        if native_handle:
+            shutil.copy2(package / "handle-policy.json", work / "handle-policy.json")
+            env["CITADEL_KEY_HANDLE_POLICY"] = str(work / "handle-policy.json")
         data = work / "data"
-        backup_command(cli, data, env, "restore", package / f"retained-{index}.ctdlbak")
+        restore_action = "restore-native" if native_handle else "restore"
+        backup_command(cli, data, env, restore_action, package / f"retained-{index}.ctdlbak")
         shutil.copy2(package / "replay.json", data / "replay.json")
         with server(api, data, env) as port:
+            if native_handle:
+                status, handle = request(port, "POST", native_handle["path"], native_handle["token"], {})
+                assert status == 200 and handle["key_id"] == native_handle["key_id"], (status, handle)
+                status, body = request(port, "POST", native_handle["path"] + "/decrypt", native_handle["token"],
+                    {"blob":native_handle["blob"], "aad_hex":""})
+                assert status == 200 and body == {"plaintext_hex":native_handle["plaintext_hex"]}, (status, body)
+                print(f"NATIVE_HANDLE_CLEAN_RESTORE_PASS archive={index} exact=true source_disk_absent=true", flush=True)
             assert request(port, "GET", "/api/auth/keys", fixture["revoked"])[0] == 401
             status, body = request(port, "POST", "/api/decrypt", fixture["revoked"],
                                    dict(blob=fixture["credential_probes"][index], aad="archive", context="clean-restore"))
@@ -197,7 +239,7 @@ def restore(api, cli, package):
         # must now decrypt, identifying the cause of their prior denials despite
         # the API's intentionally uniform public error message.
         without_claims = work / "no-replay-control"
-        backup_command(cli, without_claims, env, "restore", package / f"retained-{index}.ctdlbak")
+        backup_command(cli, without_claims, env, restore_action, package / f"retained-{index}.ctdlbak")
         with server(api, without_claims, env) as port:
             for name in ("consumed", "live"):
                 status, body = request(port, "POST", "/api/decrypt", fixture["survivor"],

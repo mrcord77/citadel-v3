@@ -3398,6 +3398,8 @@ async fn build_app_for_store(data_dir: String, rate_rps: f64, rate_burst: u32) -
         "custody approval requires Linux"
     );
     std::fs::create_dir_all(&data_dir).expect("cannot create data directory");
+    citadel_keystore::backup::ensure_native_ready(std::path::Path::new(&data_dir))
+        .expect("native recovery is incomplete");
     #[cfg(target_os = "linux")]
     let anchor = custody_approval::anchor(std::path::Path::new(&data_dir))
         .expect("invalid custody enrollment");

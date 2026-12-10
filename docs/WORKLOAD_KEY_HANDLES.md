@@ -75,15 +75,17 @@ Existing schema 1 and 2 catalogs retain their original serialization while the
 handle map is empty. A named handle blocks metadata retirement of its key.
 Older binaries that do not support schema 3 require a compatible recovery plan.
 
-Stop writers before taking a consistent recovery set. Retain the native
-encrypted backup **and** `resource-collections.json`, the workload policy,
-credential authority, journal and checkpoint. The current native backup archive
-contains key metadata. Its catalog attachment must be retained separately.
-Restore the catalog alongside the matching native key metadata and attach the
-current independent denial authority before allowing workload access. Keep
-the operator policy under the same deployment change controls as other service
-configuration. An independently rolled-back catalog can lose later handle
-reservations, so this profile requires consistent offline snapshots.
+Stop the service and run `citadel backup create-native OUTPUT`. The resulting
+version 3 package authenticates the matching native keys and resource catalog
+together. Run `citadel backup restore-native PACKAGE` against a fresh data
+directory to restore both. An interrupted restore fences service startup and
+resumes with the same package. The independently retained credential authority,
+current journal and checkpoint, custody key and deployment policy stay under
+operator control. [Native recovery workflow](NATIVE_RECOVERY.md)
+
+The earlier standalone backup commands retain their key-only format. Their
+historical catalog attachments remain relevant when recovering those older
+artifacts. New native packages contain their catalog internally.
 
 The deployment location is an operator-declared boundary enforced by the
 service. A service configured for another location refuses these handles.
