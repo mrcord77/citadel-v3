@@ -6,10 +6,13 @@ use citadel_keystore::{
 };
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
+#[path = "catalog_checkpoint.rs"]
+mod checkpoint;
 
 pub(super) struct Database {
     connection: Arc<PostgresReplayStore>,
     namespace: Vec<u8>,
+    checkpoint: Option<checkpoint::Checkpoint>,
 }
 
 #[derive(Clone)]
@@ -96,6 +99,7 @@ impl Database {
         Ok(Self {
             connection: Arc::new(connection),
             namespace,
+            checkpoint: checkpoint::Checkpoint::configured()?,
         })
     }
 
@@ -108,6 +112,8 @@ impl Database {
             generation: 0,
         })
         .map_err(|_| "cannot encode initial catalog")?;
+        let checkpoint = database.checkpoint.clone();
+        let identity = database.connection.state_identity();
         database.connection.state_transaction(move |transaction| {
             transaction.execute("SELECT pg_advisory_xact_lock(86184004311002)", &[]).map_err(|_| database_error())?;
             let exists: bool = transaction.query_one("SELECT to_regclass('citadel_state.catalog_schema') IS NOT NULL", &[])
@@ -120,6 +126,12 @@ impl Database {
                 if partial { return Err(database_error()); }
                 transaction.batch_execute(include_str!("catalog_schema.sql")).map_err(|_| database_error())?;
             }
+            let version: i32 = transaction.query_one("SELECT version FROM citadel_state.catalog_schema WHERE singleton=true", &[])
+                .map_err(|_| database_error())?.get(0);
+            if version == 1 {
+                transaction.batch_execute("ALTER TABLE citadel_state.catalog_enrollments ADD COLUMN checkpoint_id text; UPDATE citadel_state.catalog_schema SET version=2 WHERE singleton=true")
+                    .map_err(|_| database_error())?;
+            }
             Self::validate(transaction)?;
             let enrolled = transaction.query_opt("SELECT namespace FROM citadel_state.catalog_enrollments WHERE namespace=$1", &[&&namespace[..]])
                 .map_err(|_| database_error())?.is_some();
@@ -131,9 +143,23 @@ impl Database {
                 transaction.execute("INSERT INTO citadel_state.catalogs (namespace,revision,payload) VALUES ($1,0,$2)", &[&&namespace[..], &empty])
                     .map_err(|_| database_error())?;
             }
-            read_catalog(transaction, &namespace, false)?;
-            Ok(())
-        }).map_err(|error| error.to_string())
+            let catalog = read_catalog(transaction, &namespace, true)?;
+            let enrolled_checkpoint: Option<String> = transaction.query_one(
+                "SELECT checkpoint_id FROM citadel_state.catalog_enrollments WHERE namespace=$1", &[&&namespace[..]])
+                .map_err(|_| database_error())?.get(0);
+            match checkpoint {
+                Some(checkpoint) => {
+                    let mut locked = checkpoint.lock(true)?;
+                    let id = locked.enroll(&identity, enrolled_checkpoint.as_deref(), &catalog)?;
+                    transaction.execute("UPDATE citadel_state.catalog_enrollments SET checkpoint_id=$2 WHERE namespace=$1", &[&&namespace[..], &id])
+                        .map_err(|_| database_error())?;
+                    // Hold the checkpoint lease through the database commit.
+                    Ok(Some(locked))
+                }
+                None if enrolled_checkpoint.is_some() => Err(database_error()),
+                None => Ok(None),
+            }
+        }).map(|_| ()).map_err(|error| error.to_string())
     }
 
     fn validate(transaction: &mut StateTransaction<'_>) -> Result<(), ReplayError> {
@@ -144,7 +170,7 @@ impl Database {
             )
             .map_err(|_| database_error())?
             .get(0);
-        if version != 1 {
+        if version != 2 {
             return Err(database_error());
         }
         transaction
@@ -155,7 +181,7 @@ impl Database {
             .map_err(|_| database_error())?;
         transaction
             .query(
-                "SELECT namespace FROM citadel_state.catalog_enrollments LIMIT 0",
+                "SELECT namespace,checkpoint_id FROM citadel_state.catalog_enrollments LIMIT 0",
                 &[],
             )
             .map_err(|_| database_error())?;
@@ -168,7 +194,10 @@ impl Database {
 
     pub fn bind(&self, path: &FsPath) -> Result<(), String> {
         let (namespace, authority) = self.connection.state_identity();
-        let expected = serde_json::json!({"backend":"postgres","version":1,"namespace":namespace,"authority":authority});
+        let mut expected = serde_json::json!({"backend":"postgres","version":1,"namespace":namespace,"authority":authority});
+        if let Some(checkpoint) = &self.checkpoint {
+            expected["checkpoint_path"] = serde_json::json!(checkpoint.path());
+        }
         match std::fs::symlink_metadata(path) {
             Ok(metadata) => {
                 if !metadata.is_file() || metadata.len() > 1024 {
@@ -179,6 +208,21 @@ impl Database {
                 )
                 .map_err(|_| "invalid PostgreSQL catalog binding")?;
                 if actual != expected {
+                    let mut previous = expected.clone();
+                    previous
+                        .as_object_mut()
+                        .ok_or("invalid catalog binding")?
+                        .remove("checkpoint_path");
+                    if self.checkpoint.is_some() && actual == previous {
+                        // load() already verified the database enrollment and
+                        // retained checkpoint before an existing local binding
+                        // acquires its checkpoint configuration.
+                        return persist(
+                            path,
+                            &serde_json::to_vec(&expected)
+                                .map_err(|_| "cannot encode catalog binding")?,
+                        );
+                    }
                     return Err("catalog deployment identity differs or historical catalog requires migration".into());
                 }
                 Ok(())
@@ -191,22 +235,56 @@ impl Database {
         }
     }
 
+    fn transaction<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut StateTransaction<'_>) -> Result<T, ReplayError> + Send + 'static,
+    ) -> Result<T, ReplayError> {
+        let namespace = self.namespace.clone();
+        let identity = self.connection.state_identity();
+        let locked = self
+            .checkpoint
+            .as_ref()
+            .map(|checkpoint| checkpoint.lock(false))
+            .transpose()?;
+        let (value, catalog, mut locked) = self.connection.state_transaction(move |transaction| {
+            Self::validate(transaction)?;
+            let expected: Option<String> = transaction.query_one(
+                "SELECT checkpoint_id FROM citadel_state.catalog_enrollments WHERE namespace=$1", &[&&namespace[..]])
+                .map_err(|_| database_error())?.get(0);
+            match &locked {
+                Some(checkpoint) => {
+                    let catalog = read_catalog(transaction, &namespace, true)?;
+                    checkpoint.check(&identity, expected.as_deref(), &catalog)?;
+                }
+                None if expected.is_some() => return Err(database_error()),
+                None => (),
+            }
+            let value = operation(transaction)?;
+            let catalog = locked.as_ref().map(|_| read_catalog(transaction, &namespace, false)).transpose()?;
+            Ok((value, catalog, locked))
+        })?;
+        // The transaction has committed. Publish the retained generation before
+        // a caller can receive a successful read, mutation or operation receipt.
+        if let (Some(checkpoint), Some(catalog)) = (&mut locked, &catalog) {
+            checkpoint.advance(catalog)?;
+        }
+        Ok(value)
+    }
+
     pub fn load(&self) -> Result<Catalog, Response> {
         let namespace = self.namespace.clone();
-        self.connection
-            .state_transaction(move |transaction| {
-                Self::validate(transaction)?;
-                read_catalog(transaction, &namespace, false)
-            })
-            .map_err(|_| unavailable())
+        self.transaction(move |transaction| {
+            Self::validate(transaction)?;
+            read_catalog(transaction, &namespace, false)
+        })
+        .map_err(|_| unavailable())
     }
 
     pub fn prior(&self, operation: &Operation) -> Result<Option<Response>, Response> {
         let operation = operation.clone();
         let namespace = self.namespace.clone();
         let stored = self
-            .connection
-            .state_transaction(move |transaction| {
+            .transaction(move |transaction| {
                 Self::validate(transaction)?;
                 receipt(transaction, &namespace, &operation).map(|stored| (stored, operation))
             })
@@ -246,7 +324,7 @@ impl Database {
         let mut random = [0u8; 16];
         getrandom::getrandom(&mut random).map_err(|_| unavailable())?;
         let event_id = hex::encode(random);
-        let outcome = self.connection.state_transaction(move |transaction| {
+        let outcome = self.transaction(move |transaction| {
             Self::validate(transaction)?;
             let current = read_catalog(transaction, &namespace, true)?;
             if let Some(stored) = receipt(transaction, &namespace, &operation)? {
@@ -296,8 +374,7 @@ impl Database {
             digest: Vec::new(),
         };
         let stored = self
-            .connection
-            .state_transaction(move |transaction| {
+            .transaction(move |transaction| {
                 Self::validate(transaction)?;
                 receipt(transaction, &namespace, &operation)
             })
@@ -317,7 +394,7 @@ impl Database {
         let namespace = self.namespace.clone();
         let mut token = [0u8; 16];
         getrandom::getrandom(&mut token).map_err(|_| unavailable())?;
-        self.connection.state_transaction(move |transaction| {
+        self.transaction(move |transaction| {
             Self::validate(transaction)?;
             let row = transaction.query_opt("WITH candidate AS (
                 SELECT event_id FROM citadel_state.catalog_outbox
@@ -351,7 +428,7 @@ impl Database {
         token: Vec<u8>,
     ) -> Result<(), Response> {
         let namespace = self.namespace.clone();
-        let result = self.connection.state_transaction(move |transaction| {
+        let result = self.transaction(move |transaction| {
             Self::validate(transaction)?;
             let row = transaction.query_opt("SELECT lease_owner,lease_token,lease_until>clock_timestamp(),acknowledged_at IS NOT NULL
                 FROM citadel_state.catalog_outbox WHERE namespace=$1 AND tenant=$2 AND event_id=$3 FOR UPDATE",
