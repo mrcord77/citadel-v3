@@ -194,13 +194,15 @@ def restore_package(api, cli, root, package):
             checked.append(dict(algorithm=case["public"]["algorithm"], result="restored-signature-verified"))
         for case in cases["revoked"]:
             code,result = request(port,"POST",f'/api/v2/kms/keys/{case["key_id"]}/sign-digest',custody["admin"],case["digest"])
-            assert code in (400,403) and "signature_hex" not in result
-            checked.append(dict(key_id=case["key_id"], result="revocation-denied"))
+            assert code in (400,403), (code, result)
+            assert not isinstance(result, dict) or "signature_hex" not in result
+            checked.append(dict(key_id=case["key_id"], result="revocation-denied", http_status=code))
         active = cases["canaries"][-1]
         for token in cases["revoked_credentials"]:
             code,result = request(port,"POST",f'/api/v2/kms/keys/{active["key_id"]}/sign-digest',token,{"digest_hex":active["digest_hex"]})
-            assert code == 401 and "signature_hex" not in result
-            checked.append(dict(result="revoked-credential-denied"))
+            assert code == 401, (code, result)
+            assert not isinstance(result, dict) or "signature_hex" not in result
+            checked.append(dict(result="revoked-credential-denied", http_status=code))
     return dict(result="PASS", source_disk_absent=True, checks=checked,
                 api_sha256=hashlib.sha256(Path(api).read_bytes()).hexdigest())
 
