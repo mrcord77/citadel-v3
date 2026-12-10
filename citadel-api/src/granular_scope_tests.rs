@@ -3,6 +3,20 @@
 mod granular_scopes {
     use super::*;
 
+    #[test]
+    fn mac_permissions_apply_only_to_key_operations() {
+        for (name, scope) in [("mac-sign", Scope::MacSign), ("mac-verify", Scope::MacVerify)] {
+            let key_operation = format!("/api/v2/kms/keys/example/{name}");
+            assert_eq!(required_scope(&key_operation, "POST"), Some(scope));
+            assert_eq!(required_scope(&key_operation, "GET"), Some(Scope::Read));
+            let ring = format!("/api/v2/kms/tenants/t/projects/p/locations/l/key-rings/{name}");
+            assert_eq!(required_scope(&ring, "GET"), Some(Scope::Read));
+            assert_eq!(required_scope(&ring, "PATCH"), Some(Scope::Manage));
+            let credential = format!("/api/auth/keys/{name}");
+            assert_eq!(required_scope(&credential, "DELETE"), Some(Scope::Admin));
+        }
+    }
+
     #[tokio::test]
     async fn conditional_rotation_http_contract_and_isolation() {
         let app = test_app().await;

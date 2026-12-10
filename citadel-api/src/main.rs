@@ -146,8 +146,20 @@ fn has_scope(granted: &[Scope], required: &Scope) -> bool {
 }
 
 fn required_scope(path: &str, method: &str) -> Option<Scope> {
-    if path.ends_with("/mac-sign") { return Some(Scope::MacSign); }
-    if path.ends_with("/mac-verify") { return Some(Scope::MacVerify); }
+    if method == "POST" {
+        if let Some((key_id, operation)) = path
+            .strip_prefix("/api/v2/kms/keys/")
+            .and_then(|suffix| suffix.split_once('/'))
+        {
+            if !key_id.is_empty() {
+                match operation {
+                    "mac-sign" => return Some(Scope::MacSign),
+                    "mac-verify" => return Some(Scope::MacVerify),
+                    _ => {}
+                }
+            }
+        }
+    }
     if path == "/" || path == "/health" {
         return None;
     }
