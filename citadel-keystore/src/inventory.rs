@@ -23,6 +23,12 @@ pub enum NativeAlgorithm {
     MlDsa65,
     #[serde(rename = "hmac-sha256")]
     HmacSha256,
+    #[serde(rename = "hmac-sha384")]
+    HmacSha384,
+    #[serde(rename = "hmac-sha512")]
+    HmacSha512,
+    #[serde(rename = "hmac-sha224")]
+    HmacSha224,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +62,12 @@ impl KeyVersion {
         let algorithm = if key_type == KeyType::Signing {
             NativeAlgorithm::MlDsa65
         } else if key_type == KeyType::Mac {
-            NativeAlgorithm::HmacSha256
+            match self.mac_algorithm.unwrap_or_default() {
+                crate::types::MacAlgorithm::Sha224 => NativeAlgorithm::HmacSha224,
+                crate::types::MacAlgorithm::Sha256 => NativeAlgorithm::HmacSha256,
+                crate::types::MacAlgorithm::Sha384 => NativeAlgorithm::HmacSha384,
+                crate::types::MacAlgorithm::Sha512 => NativeAlgorithm::HmacSha512,
+            }
         } else {
             match self.record_suite.unwrap_or_default() {
                 RecordSuite::X25519 | RecordSuite::DualProvider => NativeAlgorithm::X25519MlKem768,
