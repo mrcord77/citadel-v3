@@ -3,7 +3,7 @@ No fault or dynamic result is simulated. Requires a built candidate; current fas
 """
 import argparse, concurrent.futures, hashlib, hmac, json, os, secrets, subprocess, tempfile, time
 from pathlib import Path
-from general_key_creation import request, send_without_read
+from signing_creation_transport import request, send_without_read
 from replica_revocation import server_process
 
 PROFILES = (('Signing','mldsa65',None),('MlDsa87','mldsa87',None),
@@ -15,6 +15,23 @@ def signing_input(kid,kind,message,digest):
  if kind in ('Signing','MlDsa87'):return f'/api/keys/{kid}/sign',{'payload_hex':message.hex()}
  if digest:return f'/api/v2/kms/keys/{kid}/sign-digest',{'digest_hex':hashlib.new(digest,message).hexdigest()}
  return f'/api/v2/kms/keys/{kid}/sign-message',{'message_hex':message.hex()}
+
+def verify_signature(call,root,openssl,kid,kind,digest,message,signed,credential):
+ if kind in ('Signing','MlDsa87'):
+  verify=dict(key_id=kid,key_version=1,signature_hex=signed['signature_hex'],payload_hex=message.hex())
+  assert call('POST','/api/verify',verify,credential)['valid'] is True
+  assert call('POST','/api/verify',dict(verify,payload_hex=b'changed'.hex()),credential)['valid'] is False
+  return 'native-verification-valid-and-changed-message-rejected'
+ pub=call('GET',f'/api/v2/kms/keys/{kid}/versions/1/public-key?format=spki-pem',token=credential)['public_key_pem']
+ (root/'public.pem').write_text(pub);(root/'sig').write_bytes(bytes.fromhex(signed['signature_hex']));(root/'message').write_bytes(message)
+ if digest:
+  command=[openssl,'dgst','-'+digest,'-verify',str(root/'public.pem'),'-signature',str(root/'sig')]
+  if kind=='RsaPss3072Sha256':command += ['-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:32','-sigopt','rsa_mgf1_md:sha256']
+  command += [str(root/'message')]
+ else:command=[openssl,'pkeyutl','-verify','-rawin','-pubin','-inkey',str(root/'public.pem'),'-sigfile',str(root/'sig'),'-in',str(root/'message')]
+ subprocess.run(command,check=True,capture_output=True,timeout=120)
+ (root/'message').write_bytes(b'changed');assert subprocess.run(command,capture_output=True,timeout=120).returncode!=0
+ return 'independent-openssl-valid-and-changed-message-rejected'
 
 def run(api,cli,root,openssl='openssl',include_slh=False):
  root.mkdir(mode=0o700);data=root/'data';master=secrets.token_bytes(32);admin=secrets.token_hex(32)
@@ -43,21 +60,7 @@ def run(api,cli,root,openssl='openssl',include_slh=False):
   call('POST',f'/api/keys/{kid}/activate',{})
   message=b'G13 recovered native signing\x00\xff';path,body=signing_input(kid,kind,message,digest)
   signed=call('POST',path,body,manager);assert signed['key_id']==kid and signed['key_version']==1
-  if kind in ('Signing','MlDsa87'):
-   verify=dict(key_id=kid,key_version=1,signature_hex=signed['signature_hex'],payload_hex=message.hex())
-   assert call('POST','/api/verify',verify,manager)['valid'] is True
-   assert call('POST','/api/verify',dict(verify,payload_hex=b'changed'.hex()),manager)['valid'] is False
-   return 'native-verification-valid-and-changed-message-rejected'
-  pub=call('GET',f'/api/v2/kms/keys/{kid}/versions/1/public-key?format=spki-pem',token=manager)['public_key_pem']
-  (root/'public.pem').write_text(pub);(root/'sig').write_bytes(bytes.fromhex(signed['signature_hex']));(root/'message').write_bytes(message)
-  if digest:
-   command=[openssl,'dgst','-'+digest,'-verify',str(root/'public.pem'),'-signature',str(root/'sig')]
-   if kind=='RsaPss3072Sha256':command += ['-sigopt','rsa_padding_mode:pss','-sigopt','rsa_pss_saltlen:32','-sigopt','rsa_mgf1_md:sha256']
-   command += [str(root/'message')]
-  else:command=[openssl,'pkeyutl','-verify','-rawin','-pubin','-inkey',str(root/'public.pem'),'-sigfile',str(root/'sig'),'-in',str(root/'message')]
-  subprocess.run(command,check=True,capture_output=True,timeout=120)
-  (root/'message').write_bytes(b'changed');assert subprocess.run(command,capture_output=True,timeout=120).returncode!=0
-  return 'independent-openssl-valid-and-changed-message-rejected'
+  return verify_signature(call,root,openssl,kid,kind,digest,message,signed,manager)
  with server_process(api,data,env) as (port,_):
   domain=create('Domain',create('Root'));parent=create('KeyEncrypting',domain)
   identity=call('POST','/api/auth/keys',dict(name='creator',scopes=['manage','read','sign'],allowed_domains=[domain]),codes=(201,));manager=identity['api_key'];principal=identity['key_id']

@@ -94,6 +94,9 @@ fi
 if [[ ${CITADEL_VM_GENERAL_CREATION:-0} == 1 ]]; then
     cp "$here/general_key_creation.py" "$here/general_key_creation_recovery.py" "$g/"
 fi
+if [[ ${CITADEL_VM_SIGNING_CREATION:-0} == 1 ]]; then
+    cp "$here/signing_provisioning.py" "$here/signing_provisioning_recovery.py" "$here/signing_creation_transport.py" "$g/"
+fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     cp "$here/ecdsa_signing.py" "$g/"
 fi
@@ -408,6 +411,11 @@ if phase == 'prepare':
     if Path('/create-with-policy').exists():
         run('python3', '/create_with_policy.py', '/bin/citadel-api', '/bin/citadel', '/tmp/create-with-policy.json')
         print('CREATE_WITH_POLICY ' + json.dumps(json.loads(Path('/tmp/create-with-policy.json').read_text()), separators=(',', ':')), flush=True)
+    if Path('/signing_provisioning_recovery.py').exists():
+        run('python3', '/signing_provisioning_recovery.py', 'prepare', '/bin/citadel-api', '/bin/citadel', '/source/signing-create.json', '--source', '/source/signing-create.work', '--package', '/package/signing-create')
+        body=Path('/source/signing-create.json').read_bytes()
+        assert json.loads(body)['result']=='PASS'
+        print('SIGNING_CREATION_PREPARE_SHA256 '+hashlib.sha256(body).hexdigest(),flush=True)
     if Path('/general_key_creation.py').exists():
         suite_args = ['--record-suite','p384-mlkem1024'] if Path('/general-create-p384').exists() else []
         run('python3','/general_key_creation.py','/bin/citadel-api','/bin/citadel','/source/general-create.json','--package','/package/general-create-recovery',*suite_args)
@@ -528,6 +536,17 @@ else:
         assert record['result'] == 'PASS' and record['source_disk_absent']
         print('RAW_GCM_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'restore')
+    if Path('/signing_provisioning_recovery.py').exists():
+        run('python3', '/signing_provisioning_recovery.py', 'restore', '/bin/citadel-api', '/bin/citadel', '/tmp/signing-create-restored.json', '--package', '/package/signing-create', '--root', '/tmp/signing-create-restored', '--require-source-detached')
+        body=Path('/tmp/signing-create-restored.json').read_bytes()
+        record=json.loads(body)
+        assert record['result']=='PASS' and record['source_disk_absent']
+        import base64
+        encoded=base64.b64encode(body).decode('ascii')
+        chunks=[encoded[i:i+120] for i in range(0,len(encoded),120)]
+        for index,chunk in enumerate(chunks):
+            print(f'SIGNING_CREATION_RESTORE_CHUNK {index}/{len(chunks)} {chunk}',flush=True)
+        print('SIGNING_CREATION_RESTORE_SHA256 '+hashlib.sha256(body).hexdigest(),flush=True)
     if Path('/general_key_creation_recovery.py').exists():
         run('python3','/general_key_creation_recovery.py')
     if Path('/destruction_wall_clock.py').exists():
@@ -697,6 +716,12 @@ fi
 if [[ ${CITADEL_VM_CREATE_WITH_POLICY:-0} == 1 ]]; then
     grep '^CREATE_WITH_POLICY ' "$results/prepare.serial.log" | sed 's/^CREATE_WITH_POLICY //' > "$results/create-with-policy.json"
 fi
+if [[ ${CITADEL_VM_SIGNING_CREATION:-0} == 1 ]]; then
+    debugfs -R 'cat /signing-create.json' "$results/source.raw" > "$results/signing-create.json"
+    actual=$(sha256sum "$results/signing-create.json" | cut -d ' ' -f1)
+    grep -Eq "^SIGNING_CREATION_PREPARE_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
+    python3 "$here/signing_creation_receipt.py" "$results/restore.serial.log" "$results/signing-create-restored.json"
+fi
 if [[ ${CITADEL_VM_GENERAL_CREATION:-0} == 1 ]]; then
     grep '^GENERAL_CREATION_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^GENERAL_CREATION_GUEST_RESULT //' > "$results/general-creation.json"
     grep '^GENERAL_CREATION_RECOVERY_RESULT ' "$results/restore.serial.log" | sed 's/^GENERAL_CREATION_RECOVERY_RESULT //' > "$results/general-creation-recovery.json"
@@ -738,7 +763,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in slh.json slh-restore.json dotnet-client.json java-client.json policy-checkpoint.json policy-checkpoint-restore.json location-primary.json location-fallback.json rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
+    for receipt in signing-create.json signing-create-restored.json slh.json slh-restore.json dotnet-client.json java-client.json policy-checkpoint.json policy-checkpoint-restore.json location-primary.json location-fallback.json rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"

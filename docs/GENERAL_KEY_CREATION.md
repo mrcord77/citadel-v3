@@ -83,3 +83,26 @@ python3 scripts/security/signing_provisioning.py API CLI SLH_RECEIPT.json --incl
 The functional script is designed to observe real concurrent matching creates, an altered-purpose retry, forbidden creators and parameters, discarded responses, actual key-material fingerprints, status/restart, a hard process cut after material persistence while audit is blocked, exact resumption, signatures and withdrawal. Classical signatures are independently verified by OpenSSL with a changed-message negative control. ML-DSA uses the existing native verification endpoint and a changed-message control; independent ML-DSA provider qualification remains in the original algorithm packet. It uses real Linux FIFO/process controls, and it treats a missed interruption boundary as a failed control.
 
 Only Windows native rustfmt parsing, source/static checks and Python/client request checks are recorded for this new segment so far. Compilation, Rust tests, live executable runs, feature-on/off cases, native backup restoration and VM execution remain pending host recovery. No earlier result qualifies this new code automatically.
+
+### Native catalog restore rehearsal for signing
+
+The added `signing_provisioning_recovery.py` program exports a real native catalog-attached archive with one completed and one post-material/pre-publication reservation for each of the eight default signing profiles. Each pending reservation is observed with material on disk while its required audit append is blocked; the service process is killed and the audit path repaired. The retained package includes only synthetic custody/credential material, the archive and newer independent credential/revocation authorities. Keep that package private; its public receipts contain no fixture credentials.
+
+A same-runner fresh-directory check is runnable in Linux CI:
+
+```sh
+python3 scripts/security/signing_provisioning_recovery.py same-runner API CLI RECOVERY.json
+```
+
+It hides the original source path, restores into a new directory using only the package, checks both original completed and reserved status markers, resumes each operation twice without changing any original key material or increasing key count, verifies the original completed signatures, produces and verifies fresh signatures for every recovered key, restarts and repeats the checks. A revoked creator and a key revoked after archive creation remain refused using the separately retained current authorities. This check expressly reports a fresh directory on the same runner, not a detached disk or independent host.
+
+The existing source-detached VM harness has a new hook:
+
+```sh
+CITADEL_VM_SIGNING_CREATION=1 CITADEL_VM_ACCEL=kvm \
+  bash scripts/security/clean_restore_vm.sh BASE_INPUTS API CLI NEW_RESULTS
+```
+
+The prepare guest writes the package to the explicit recovery disk. The restore guest never receives the source disk and requires `/source` to be absent. It independently restores the signing catalog and runs the same exact-identity/material/status/signature/withdrawal checks. The prepare receipt uses disk extraction and a serial SHA256 check. The restore package stays mounted read-only: its public receipt travels in numbered bounded serial chunks with strict completeness/uniqueness and SHA256 validation. A lost or changed chunk fails evidence collection. This default hook exercises eight profiles. The standalone same-runner command may add `--include-slh --openssl VERIFIED_OPENSSL35` when the candidate was built with SLH support; a source-detached SLH guest needs a separately staged capable verifier.
+
+Minimal targeted Rust filters are `signing_reservation_encoding_is_closed_and_preserves_legacy_requests` and `reserved_signing_recovers_required_audit_failure_without_replacing_material`, in the `citadel-keystore` package. Existing `reserved_dek_retries_preserve_real_material_and_withdrawal` and `required_generation_audit_failure_resumes_without_replacement` remain the backwards-compatibility checks. Windows AST, shell parsing and static package-path/command checks pass for this follow-up. All Linux/runtime results remain pending execution; adding the hook does not establish a restore pass.
