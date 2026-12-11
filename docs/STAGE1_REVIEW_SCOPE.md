@@ -42,7 +42,7 @@ Admission holds an owned semaphore permit across the downstream future. Completi
 error, cancellation and timeout release it. A deadline cannot interrupt blocking
 work or undo a committed mutation. Body limits count collected bytes, not total
 process memory. The rate middleware charges IP/global budgets; authenticated
-credential charging remains in `auth_middleware`. Earlier charges are not refunded.
+credential charging and per-operation tenant admission are in [request authorization](../citadel-api/src/request_authorization.rs). Earlier charges are not refunded.
 
 The extraction moves the production block verbatim except for `pub(super)`
 visibility. The receipt checks that equivalence, unchanged router assembly and
