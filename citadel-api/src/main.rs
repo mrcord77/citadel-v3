@@ -586,6 +586,7 @@ mod record_inspector;
 mod collections;
 mod device_enrollment;
 mod device_root;
+mod external_connections;
 
 struct AppState {
     rotation_scheduler: rotation_schedule::Scheduler,
@@ -1545,8 +1546,10 @@ async fn health(State(state): State<Shared>) -> impl IntoResponse {
                 .into_response();
         }
         body["root_custody"] = serde_json::json!({
-            "provider": "pkcs11-v1", "non_exportable": true,
-            "physical_hardware_validated": false
+            "provider": device.provider_name(), "non_exportable": true,
+            "physical_hardware_validated": false,
+            "hardware_backed": device.capabilities().hardware_backed,
+            "protection": if device.provider_name() == "openbao-transit-v1" { "external-software" } else { "device" }
         });
     }
     Json(body).into_response()
@@ -3429,6 +3432,10 @@ async fn build_app_for_store(data_dir: String, rate_rps: f64, rate_burst: u32) -
             get(key_versions::get_primary).post(key_versions::set_primary),
         )
         .route("/api/v2/kms/keys/:id/rotate", post(key_versions::rotate))
+        .route(
+            "/api/v2/kms/external-connection/verify",
+            post(external_connections::verify),
+        )
         .route(
             "/api/v2/kms/keys/:id/rotation-schedule/cancel",
             post(rotation_schedule::cancel),

@@ -3,12 +3,15 @@ use citadel_keystore::DeviceRootProvider;
 use std::{path::Path, sync::Arc};
 
 pub(crate) fn configured() -> Result<Option<Arc<DeviceRootProvider>>, String> {
-    if std::env::var("CITADEL_PROFILE").as_deref() != Ok("device-root") {
+    let profile = std::env::var("CITADEL_PROFILE").unwrap_or_default();
+    if profile != "device-root" && profile != "external-root" {
         if ["CITADEL_DEVICE_CONFIG", "CITADEL_DEVICE_HELPER"]
             .iter()
             .any(|k| std::env::var_os(k).is_some())
         {
-            return Err("device configuration requires CITADEL_PROFILE=device-root".into());
+            return Err(
+                "device configuration requires CITADEL_PROFILE=device-root or external-root".into(),
+            );
         }
         return Ok(None);
     }
@@ -39,8 +42,14 @@ pub(crate) fn configured() -> Result<Option<Arc<DeviceRootProvider>>, String> {
     }
     let helper = std::env::var_os("CITADEL_DEVICE_HELPER").ok_or("missing device helper")?;
     let config = std::env::var_os("CITADEL_DEVICE_CONFIG").ok_or("missing device config")?;
-    Ok(Some(Arc::new(DeviceRootProvider::open(
-        Path::new(&helper),
-        Path::new(&config),
-    )?)))
+    let provider = DeviceRootProvider::open(Path::new(&helper), Path::new(&config))?;
+    let expected = if profile == "external-root" {
+        "openbao-transit-v1"
+    } else {
+        "pkcs11-v1"
+    };
+    if provider.provider_name() != expected {
+        return Err("custody protocol does not match selected profile".into());
+    }
+    Ok(Some(Arc::new(provider)))
 }

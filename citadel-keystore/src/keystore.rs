@@ -590,7 +590,8 @@ impl Keystore {
         provider: Arc<crate::device_root::DeviceRootProvider>,
     ) -> Result<Self, String> {
         provider.probe()?;
-        let store = Self::with_custody(storage, audit, None, Some(provider), Some("pkcs11-v1"));
+        let name = provider.provider_name();
+        let store = Self::with_custody(storage, audit, None, Some(provider), Some(name));
         store.check_custody_inventory().map_err(|e| e.to_string())?;
         Ok(store)
     }
@@ -603,7 +604,7 @@ impl Keystore {
                         (
                             Some(device),
                             Some(crate::hierarchy::WrappingMode::HsmBacked { provider, key_ref }),
-                        ) => provider != "pkcs11-v1" || key_ref != device.identity(),
+                        ) => provider != device.provider_name() || key_ref != device.identity(),
                         _ => true,
                     }
                 }
@@ -642,7 +643,7 @@ impl Keystore {
             self.device_root
                 .as_ref()
                 .map(|provider| crate::hierarchy::WrappingMode::HsmBacked {
-                    provider: "pkcs11-v1".into(),
+                    provider: provider.provider_name().into(),
                     key_ref: provider.identity().into(),
                 })
         } else {

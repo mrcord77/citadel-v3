@@ -224,7 +224,11 @@ impl WrappingMode {
                 algorithm
             ),
             WrappingMode::HsmBacked { provider, key_ref } => {
-                format!("hsm:{}/{}", provider, key_ref)
+                if provider == "openbao-transit-v1" {
+                    format!("external-software:{}/{}", provider, key_ref)
+                } else {
+                    format!("hsm:{}/{}", provider, key_ref)
+                }
             }
         }
     }
