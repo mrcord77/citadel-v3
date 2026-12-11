@@ -6,6 +6,8 @@ Development on the Stage 1 branch includes additional key management and recover
 
 The optional PostgreSQL profile coordinates replay claims and resource metadata across local API processes. Resource mutations retain idempotent results and delivery events in the same transaction. Each replica uses its configured native key store. [Transactional metadata and outbox](docs/POSTGRES_CATALOG.md)
 
+The opt-in [patched software dependency profile](docs/DEPENDENCY_PROFILES.md) exports a separate locked build while preserving the historical FIPS source resolution and ML-KEM decision.
+
 ## Quick start
 
 Start the disposable development service from this repository:
