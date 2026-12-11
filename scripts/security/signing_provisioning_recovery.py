@@ -132,7 +132,7 @@ def restore(api,cli,package,root,openssl='openssl',require_source_detached=False
     assert hashlib.sha256(Path(api).read_bytes()).hexdigest()==fixture['api_sha256']
     assert hashlib.sha256(Path(cli).read_bytes()).hexdigest()==fixture['cli_sha256']
     offline(cli,data,env,'restore-native',str(root/'native.ctdlbak'))
-    http=[];checks=[];status_polls=[];message=bytes.fromhex(fixture['message_hex'])
+    http=[];checks=[];status_polls=[];availability_controls=[];message=bytes.fromhex(fixture['message_hex'])
     def call(method,path,body=None,token=None,operation=None,codes=(200,)):
         code,value=request(port,method,path,fixture['admin'] if token is None else token,body,operation,timeout=120)
         http.append(dict(method=method,path=path,status=code));assert code in codes,(http[-1],value,codes);return value
@@ -168,11 +168,27 @@ def restore(api,cli,package,root,openssl='openssl',require_source_detached=False
                 verified=verify_signature(call,root,openssl,entry['key_id'],entry['kind'],entry['digest'],message,signature,fixture['survivor'])
                 checks.append(dict(profile=entry['kind'],operation=entry['operation'],initial_status=expected,restart=restart,material_sha256=before,verification=verified))
             assert len(list((data/'keys').glob('*.json')))==count,'restore retry minted an extra key'
+            # Unknown missing material is storage unavailability, not a retained
+            # permanent denial. Withhold it temporarily and prove no replacement
+            # or catalog mutation occurs, then repair and recover the same key.
+            healthy=next(x for x in fixture['entries'] if x['ready'])
+            key_path=data/'keys'/f"{healthy['key_id']}.json";held=root/'withheld-key.json'
+            catalog_before=(data/'resource-collections.json').read_bytes()
+            key_path.rename(held)
+            try:
+                unavailable=call('POST','/api/keys',healthy['request'],fixture['survivor'],healthy['operation'],(503,))
+                assert unavailable.get('error')=='created key unavailable' and 'key_id' not in unavailable
+                assert not key_path.exists(),'unavailable ready identity was recreated'
+                assert (data/'resource-collections.json').read_bytes()==catalog_before
+            finally:held.rename(key_path)
+            assert call('POST','/api/keys',healthy['request'],fixture['survivor'],healthy['operation'],(201,))=={'key_id':healthy['key_id']}
+            assert fingerprint(data,healthy['key_id'])==healthy['material_sha256']
+            availability_controls.append(dict(restart=restart,unknown_missing_material_status=503,repaired_same_identity=True,catalog_unchanged=True))
             denied=call('POST','/api/keys',fixture['withdrawn']['request'],fixture['survivor'],fixture['withdrawn']['operation'],(409,))
             assert 'key_id' not in denied
             for method,path,body,operation in [('GET','/api/v2/kms/key-creation-operations/revoked-creator',None,None),('POST','/api/keys',fixture['revoked_request'],'revoked-creator')]:
                 denied=call(method,path,body,fixture['revoked_creator'],operation,(401,));assert 'key_id' not in denied
-    return dict(result='PASS',phase='restore',source_disk_absent=require_source_detached,native_archive_restored=True,profiles=sorted({x['kind'] for x in fixture['entries']}),checks=checks,http=http,status_polls=status_polls,service_restarts=1,exact_material_preserved=True,no_extra_keys=True,withdrawn_key_denied=True,revoked_creator_denied=True,api_sha256=fixture['api_sha256'])
+    return dict(result='PASS',phase='restore',source_disk_absent=require_source_detached,native_archive_restored=True,profiles=sorted({x['kind'] for x in fixture['entries']}),checks=checks,http=http,status_polls=status_polls,availability_controls=availability_controls,service_restarts=1,exact_material_preserved=True,no_extra_keys=True,withdrawn_key_denied=True,revoked_creator_denied=True,api_sha256=fixture['api_sha256'])
 
 
 if __name__=='__main__':
