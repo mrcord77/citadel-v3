@@ -1,49 +1,38 @@
-name: Patched software candidate
+name: Signing provisioning qualification
 on:
-  push:
-    paths:
-      - '.github/workflows/software-candidate.yml'
-      - 'scripts/release/**'
-      - 'scripts/dependency_profiles.py'
-      - 'profiles/**'
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
-  build-and-verify:
+  qualify:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-go@v6
         with:
-          go-version-file: citadel-kem/go.mod
-          cache-dependency-path: citadel-kem/go.sum
-      - name: Build and challenge the signed software profile using a disposable signer
-        env:
-          GOTOOLCHAIN: local
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - name: Check busy versus failed status classification
+        run: cargo test --locked -j 2 -p citadel-api only_busy_creation_status_is_retryable
+      - name: Build exact default software candidate
+        run: cargo build --locked -j 2 -p citadel-api -p citadel-cli --bins
+      - name: Repeat every signing profile with original public checks
+        shell: bash
         run: |
-          set -euo pipefail
-          cd "$GITHUB_WORKSPACE"
-          c="$RUNNER_TEMP/candidate"
-          pub="$RUNNER_TEMP/fixture.pub"
-          key="$RUNNER_TEMP/fixture.pem"
-          umask 077
-          openssl genpkey -algorithm ED25519 -out "$key"
-          openssl pkey -in "$key" -pubout -out "$pub"
-          python3 scripts/release/candidate.py build --dependency-profile software-patched --repo . --output "$c" --target "$RUNNER_TEMP/cargo-target" --signing-key "$key"
-          rm -- "$key"
-          verify=(python3 scripts/release/candidate.py verify --candidate "$c" --public-key "$pub" --source-commit "$GITHUB_SHA")
-          "${verify[@]}" --expected-dependency-profile software-patched
-          if "${verify[@]}" --expected-dependency-profile source-lock; then exit 1; fi
-          python3 scripts/release/rehearse.py --candidate "$c" --public-key "$pub" --source-commit "$GITHUB_SHA" --results "$RUNNER_TEMP/verification"
-          python3 scripts/security/record_quickstart.py --binary "$c/bin/citadel-api" | tee "$RUNNER_TEMP/verification/invoice.txt"
-          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/patched-candidate.tar.gz" candidate fixture.pub verification
+          mkdir -p "$RUNNER_TEMP/signing-qualification"
+          git rev-parse HEAD > "$RUNNER_TEMP/signing-qualification/source.txt"
+          sha256sum target/debug/citadel-api target/debug/citadel > "$RUNNER_TEMP/signing-qualification/binaries.sha256"
+          for run in 1 2 3; do
+            python3 scripts/security/signing_provisioning.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-qualification/run-$run.json" 2>&1 | tee "$RUNNER_TEMP/signing-qualification/run-$run.log"
+          done
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: software-candidate-fixture
-          path: ${{ runner.temp }}/patched-candidate.tar.gz
-          retention-days: 7
+          name: signing-provisioning-qualification
+          path: ${{ runner.temp }}/signing-qualification
