@@ -165,6 +165,12 @@ async fn load(
 // creation_lock serializes all job writers. Commit merges into the latest catalog
 // and never holds the catalog lock across authorization or native async calls.
 async fn save(state: &Shared, name: &str, job: Job) -> Result<(), Response> {
+    #[cfg(all(test, target_os = "linux"))]
+    if job.phase == Phase::Completed {
+        crate::integration::native_import_process_barrier("native-write");
+    }
+    #[cfg(all(test, target_os = "linux"))]
+    let rehearsal_phase = serde_json::to_value(job.phase).unwrap();
     let mut catalog = state.collections.catalog.lock().await;
     if state.collections.unavailable.load(Ordering::SeqCst) {
         return Err(unavailable());
@@ -174,6 +180,8 @@ async fn save(state: &Shared, name: &str, job: Job) -> Result<(), Response> {
     next.imports.insert(name.into(), job);
     validate_catalog(&next).map_err(|_| unavailable())?;
     *catalog = state.collections.commit(next)?;
+    #[cfg(all(test, target_os = "linux"))]
+    crate::integration::native_import_process_barrier(rehearsal_phase.as_str().unwrap());
     Ok(())
 }
 

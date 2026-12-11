@@ -52,3 +52,58 @@ The explicit HTTP test needs Linux, cached Python cryptography, and disposable i
 Next integration must run real process cuts after reserved/prepared/staged/publishing/native-write/final-commit, concurrent same and conflicting submissions, credential/scope withdrawal during work, audit and storage uncertainty, expiry during publication, parent rotation/destruction gates, backup/restore with exact original AES invoices, and missing/changed retained stages. Repeat default native and API regression and the route/OpenAPI validator. Keep G13 changes separate when resolving shared catalog files. No successful result from these unexecuted tests is inferred.
 
 Existing provider seed import remains unchanged. Customer fixture work is limited here to accepting actual authenticated issuer strings and testing their exact binding. Its nine Python tests are local evidence only.
+
+## Linux process rehearsal candidate (G12 continuation)
+
+Run from this branch with the coordinator's existing offline cache and target directory:
+
+```sh
+CITADEL_TEST_PYTHON=python3 bash scripts/security/replay_native_import_process.sh /absolute/new/disposable/g12-run
+# Optional cargo feature/profile flags follow the output directory argument.
+```
+
+The wrapper retains revision, dirty patch/status, build JSON/errors/exit, replay
+stdout/errors/exit and the exact test executable SHA-256. It refuses an existing
+output directory. The Python runner creates a disposable file store and independent
+revocation/checkpoint directories, launches only the ignored test worker by exact
+name, and sends actual router requests through stdin. No sockets are opened.
+`CITADEL_*` settings inherited from the coordinator are removed from child workers;
+the worker uses only the existing public integration-test credentials.
+
+The barriers and worker exist only under `cfg(test)` on Linux. Barriers after
+catalog commits hold reserved, prepared, staged, publishing and completed phases;
+the native-write barrier is before the completed catalog write, after native
+publication and the final authorization check. The supervisor observes the marker,
+retains the catalog, sends SIGKILL, waits for exit -9, and opens a new process.
+No abort control is compiled into production. These are process cuts at explicit
+durable boundaries, not arbitrary filesystem power-loss simulation or a cut inside
+the audit syscall. The maximum hold is 60 seconds.
+
+Individual outcomes and every request/response are retained. Assertions cover:
+
+- Reserved identity and exact prepared descriptor recovery; original accepted
+  packet resumption after staged/publishing/native-write/completed cuts.
+- Four concurrent identical submissions and two valid conflicting ciphertext
+  packets (one success, one 409), followed by exact-result retry.
+- Independent Python cryptography AES-256-GCM invoices generated before submit,
+  decrypted through the managed AES route before and after restore. Fixtures use
+  public synthetic key bytes 00..1f and a unique deterministic nonce per job.
+- Quiescent exact file-store snapshot, byte-hash comparison, original source
+  directory detached by rename, and a new restored store path. Independent
+  authorities stay current in their original directories. This is file-profile
+  snapshot recovery, not native archive-format or cross-host qualification.
+- Grant withdrawn between killed publication and reopen: submit/status 403 and
+  no native material; reinstatement permits exact recovery. Durable cancellation.
+- Ordinary version rotation makes completed import retries unavailable; missing
+  completed native material is preserved separately and is never regenerated.
+- Real elapsed expiry after a publishing cut denies resumption without activation;
+  ordinary parent rotation after preparation denies submission after reopen.
+
+The test router intentionally uses memory replay, as the existing integration
+fixture does. This rehearsal is not credential-store, replay-store, PostgreSQL,
+production executable, signing, physical custody or location certification.
+Credential/scope withdrawal during a running append, audit/storage syscall
+uncertainty, elapsed expiry inside an append, parent destruction, damaged stages
+and the wider handoff matrix remain explicit separate gates. Do not infer G12
+closure or human-review readiness from this subset. Windows static checks do not
+qualify the child worker; Linux compilation and all individual outcomes are pending.

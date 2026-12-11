@@ -4644,3 +4644,5 @@ async fn auth_domain_statemachine_key_lifecycle_after_apikey_revoke() {
 include!("mldsa_policy_tests.rs");
 
 include!("native_import_http_tests.rs");
+#[cfg(target_os = "linux")]
+include!("native_import_process_tests.rs");
