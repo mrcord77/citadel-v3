@@ -20,7 +20,7 @@ The Python 3 example creates a fresh key hierarchy and scoped credentials in the
 
 ## What it does
 
-For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{record_id}/encrypt`. Send JSON strings for `plaintext`, `aad` and `context`. Store the returned blob with the record ID and those two associated strings. A reader posts the blob, AAD and context to `/api/v1/records/{record_id}/decrypt`. Citadel returns the original UTF-8 string after it verifies the caller's access and the record binding. The application enforces per-record permissions within an authorized domain. Legacy single-use messages use a separate decrypt operation and replay store. [Integration guide](INTEGRATION_GUIDE.md)
+For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{record_id}/encrypt`. Send JSON strings for `plaintext`, `aad` and `context`. Store the returned blob with the record ID and those two associated strings. A reader posts the blob, AAD and context to `/api/v1/records/{record_id}/decrypt`. Citadel returns the original UTF-8 string after it verifies the caller's access and the record binding. The application enforces per-record permissions within an authorized domain. Legacy single-use messages use a separate decrypt operation and replay store. [Integration guide](INTEGRATION_GUIDE.md) | [Java example](examples/java/README.md) | [.NET example](examples/dotnet/README.md)
 
 ## Architecture
 
