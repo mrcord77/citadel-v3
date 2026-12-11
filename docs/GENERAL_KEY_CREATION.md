@@ -1,8 +1,8 @@
 # Retrying general native key creation
 
-`POST /api/keys` accepts an optional `Idempotency-Key` header for native `DataEncrypting` and `Mac` keys beneath an active native KEK. Keep the same header value, credential identity and request when the caller loses a response. The result remains `201 {"key_id":"..."}` and the newly generated key remains pending until the normal activation operation. Requests without the header keep their existing behavior, including creating a new identity on each call.
+`POST /api/keys` accepts an optional `Idempotency-Key` header for native `DataEncrypting`, `Mac` and signing keys beneath an active native KEK. Keep the same header value, credential identity and request when the caller loses a response. The result remains `201 {"key_id":"..."}` and the newly generated key remains pending until the normal activation operation. Requests without the header keep their existing behavior, including creating a new identity on each call.
 
-Header values contain 1–128 ASCII letters, digits, underscores or hyphens. Send exactly one header. The opt-in profile accepts a bounded nonempty name, parent KEK ID and optional policy ID. DataEncrypting accepts either native record suite. Mac accepts HMAC-SHA224, SHA256, SHA384 or SHA512 and defaults to SHA256. A digest change on retry returns 409. Wrapping-suite overrides, other key types and the experimental suite are refused by this profile. It requires single-writer file metadata. Distributed PostgreSQL provisioning is not covered and refuses this opt-in operation.
+Header values contain 1–128 ASCII letters, digits, underscores or hyphens. Send exactly one header. The opt-in profile accepts a bounded nonempty name, parent KEK ID and optional policy ID. DataEncrypting accepts either native record suite. Mac accepts HMAC-SHA224, SHA256, SHA384 or SHA512 and defaults to SHA256. A digest change on retry returns 409. Signing accepts ML-DSA-65/87, P-256/P-384/secp256k1, RSA-PSS/PKCS1-SHA256 and Ed25519; pure SLH-DSA requires its explicit build feature. Signing rejects record/wrapping suite and MAC-algorithm parameters. A selected signing policy must be registered and apply to the immutable purpose. Wrapping-suite overrides, remaining key types and the experimental suite are refused by this profile. It requires single-writer file metadata. Distributed PostgreSQL provisioning is not covered and refuses this opt-in operation.
 
 The existing manage scope and owning-domain restrictions still apply. The service refreshes credential authority and checks the parent/domain before reserving and again before delivering the result. A key-handle credential does not gain general creation access. Conditional or workload credentials remain subject to their existing route restrictions.
 
@@ -25,7 +25,7 @@ CITADEL_VM_GENERAL_CREATION=1 bash scripts/security/clean_restore_vm.sh BASE_INP
 
 The disposable ext4 VM test measures actual behavior: concurrent retries, conflicting requests, a caller that never reads its response, a hard process cut after key material is committed but before audit/publication completes, failed audit append, unavailable material, credential/key/parent withdrawal, and exact record encryption/decryption. It checks actual wrapped-material fingerprints and rejects mismatched archive metadata. The second guest receives only the retained native package, replays a surviving creator's operation without minting another key, recovers its original canary, and refuses the withdrawn creator before and after service restart. A host run on C: that could not create the required FIFO is retained as an environment/control failure, not counted as a pass.
 
-These results cover the opt-in default native DEK/file profile. Other generation algorithms, distributed provisioning and a second physical computer require their own implementations and qualification.
+These results cover the opt-in default native DEK/file profile. The newer signing provisioning extension has its own source tests and rehearsal below. Distributed provisioning and a second physical computer require separate implementation/qualification.
 
 With inherited resource policy enabled, the parent KEK needs an eligible named binding. Current inherited denials also apply to retries. To exercise concurrent retries, a policy update, service restart, recovery of the original invoice and the separate crash-cut rehearsal in a disposable guest, set `CITADEL_VM_CREATE_WITH_POLICY=1` on the existing VM command.
 
@@ -50,3 +50,36 @@ python3 scripts/security/check_creation_status_contract.py NEW_RESULTS/general-c
 ## Record suite and retries
 
 Omitting `record_suite` and selecting `x25519-mlkem768` explicitly refer to the same request. Select `p384-mlkem1024` to reserve a P-384 key. Retrying a reserved operation with a different suite returns HTTP 409. The native backup validates the original key version against its reservation. Existing default-suite reservations retain their earlier representation. Restore a catalog containing P-384 reservations with a version that understands those reservations. The experimental dual-provider profile remains outside this operation.
+
+## Resumable native signing provisioning
+
+The signing extension uses the same `201 {"key_id":"..."}` result and the existing credential-scoped operation-status API. The initial key remains pending. A matching repeat has the same purpose, parent, name and policy ID. Switching a curve, signing family, RSA padding profile or policy on the same operation returns409. Feature-disabled SLH and unknown/inapplicable selected signing policies return400 before adding a reservation. No automatic algorithm fallback is performed. Manage/domain/inherited-policy checks run before reserving and again before delivery; status repeats the same admission checks. This is single-writer native software custody with an ordinary active KEK; PostgreSQL, device custody and live-provider parents remain outside the reserved generation profile.
+
+A closed `signing` request variant binds the exact signing type. Earlier default DEK, P-384 and MAC serializations and the operation-index domain separator stay unchanged. Newly written signing reservations require a reader that understands this variant. Never run an older writer against the new catalog or its native backup. Native backup validates the immutable signing purpose and first version against the reservation. This source extension has not yet qualified fresh-VM backup recovery for signing reservations.
+
+ML-DSA-65's existing generator now has an internal explicit-identity entry point, preserving its existing public generation interface. The reservation selects that ID before generating/wrapping the32-byte seed. Other signing types use their existing maintained provider generation paths with the reserved ID. Retries after committed material never regenerate that material. A required creation audit fault withholds success, and resuming confirms the original bytes. A lost client response can be recovered through status or an identical POST. Disabled algorithms and unavailable policies are not silently substituted.
+
+A small compatible standard-library client is provided:
+
+```sh
+export CITADEL_API_TOKEN=YOUR_EXISTING_MANAGE_CREDENTIAL
+python3 examples/resumable_signing_key.py --base-url https://kms.example \
+  --operation invoices-signing-001 --parent KEK_ID --name invoices --key-type Ed25519
+python3 examples/resumable_signing_key.py --base-url https://kms.example \
+  --operation invoices-signing-001 --status
+```
+
+Keep the same operation, credential identity and arguments on retry. The client rejects non-loopback plaintext HTTP. It does not activate keys, cancel operations, retain secrets or introduce an SDK compatibility claim.
+
+### Qualification commands and current state
+
+```sh
+cargo test --locked -p citadel-keystore reserved_generation
+python3 scripts/security/signing_provisioning.py API CLI RECEIPT.json
+# Separately for the opt-in profile, with an independently capable OpenSSL build:
+python3 scripts/security/signing_provisioning.py API CLI SLH_RECEIPT.json --include-slh --openssl OPENSSL_3_5_OR_NEWER
+```
+
+The functional script is designed to observe real concurrent matching creates, an altered-purpose retry, forbidden creators and parameters, discarded responses, actual key-material fingerprints, status/restart, a hard process cut after material persistence while audit is blocked, exact resumption, signatures and withdrawal. Classical signatures are independently verified by OpenSSL with a changed-message negative control. ML-DSA uses the existing native verification endpoint and a changed-message control; independent ML-DSA provider qualification remains in the original algorithm packet. It uses real Linux FIFO/process controls, and it treats a missed interruption boundary as a failed control.
+
+Only Windows native rustfmt parsing, source/static checks and Python/client request checks are recorded for this new segment so far. Compilation, Rust tests, live executable runs, feature-on/off cases, native backup restoration and VM execution remain pending host recovery. No earlier result qualifies this new code automatically.

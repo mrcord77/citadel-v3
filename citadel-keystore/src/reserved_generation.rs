@@ -1,4 +1,4 @@
-//! Durable identities for the bounded native DEK creation profile.
+//! Durable identities for bounded native DEK, MAC and signing creation.
 use super::*;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,10 @@ pub struct CreationReservation<Request = CreationSpec> {
 #[serde(untagged, deny_unknown_fields)]
 pub enum NativeCreationRequest {
     Default(CreationSpec),
+    Signing {
+        signing: CreationSpec,
+        signing_key_type: NativeSigningType,
+    },
     P384 {
         p384_mlkem1024: CreationSpec,
     },
@@ -29,6 +33,52 @@ pub enum NativeCreationRequest {
         mac: CreationSpec,
         algorithm: MacAlgorithm,
     },
+}
+
+/// Closed immutable purposes accepted by the native software resumable workflow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NativeSigningType {
+    Signing,
+    MlDsa87,
+    EcdsaP256,
+    EcdsaP384,
+    EcdsaSecp256k1,
+    RsaPss3072Sha256,
+    RsaPkcs13072Sha256,
+    Ed25519,
+    SlhDsaSha2128s,
+}
+impl NativeSigningType {
+    pub fn from_key_type(kind: KeyType) -> Option<Self> {
+        Some(match kind {
+            KeyType::Signing => Self::Signing,
+            KeyType::MlDsa87 => Self::MlDsa87,
+            KeyType::EcdsaP256 => Self::EcdsaP256,
+            KeyType::EcdsaP384 => Self::EcdsaP384,
+            KeyType::EcdsaSecp256k1 => Self::EcdsaSecp256k1,
+            KeyType::RsaPss3072Sha256 => Self::RsaPss3072Sha256,
+            KeyType::RsaPkcs13072Sha256 => Self::RsaPkcs13072Sha256,
+            KeyType::Ed25519 => Self::Ed25519,
+            KeyType::SlhDsaSha2128s => Self::SlhDsaSha2128s,
+            _ => return None,
+        })
+    }
+    pub fn key_type(self) -> KeyType {
+        match self {
+            Self::Signing => KeyType::Signing,
+            Self::MlDsa87 => KeyType::MlDsa87,
+            Self::EcdsaP256 => KeyType::EcdsaP256,
+            Self::EcdsaP384 => KeyType::EcdsaP384,
+            Self::EcdsaSecp256k1 => KeyType::EcdsaSecp256k1,
+            Self::RsaPss3072Sha256 => KeyType::RsaPss3072Sha256,
+            Self::RsaPkcs13072Sha256 => KeyType::RsaPkcs13072Sha256,
+            Self::Ed25519 => KeyType::Ed25519,
+            Self::SlhDsaSha2128s => KeyType::SlhDsaSha2128s,
+        }
+    }
+    pub fn available(self) -> bool {
+        self != Self::SlhDsaSha2128s || cfg!(feature = "slh-signing")
+    }
 }
 
 impl AsRef<CreationSpec> for CreationSpec {
@@ -42,6 +92,7 @@ impl AsRef<CreationSpec> for NativeCreationRequest {
         match self {
             Self::Default(spec)
             | Self::Mac { mac: spec, .. }
+            | Self::Signing { signing: spec, .. }
             | Self::P384 {
                 p384_mlkem1024: spec,
             } => spec,
@@ -53,6 +104,9 @@ impl NativeCreationRequest {
     pub fn key_type(&self) -> KeyType {
         match self {
             Self::Mac { .. } => KeyType::Mac,
+            Self::Signing {
+                signing_key_type, ..
+            } => signing_key_type.key_type(),
             Self::Default(_) | Self::P384 { .. } => KeyType::DataEncrypting,
         }
     }
@@ -70,6 +124,9 @@ impl NativeCreationRequest {
                     && key.parent_id.as_ref().map(KeyId::as_str) == Some(spec.parent_key.as_str())
                     && key.policy_id.as_ref().map(PolicyId::as_str) == spec.policy_id.as_deref()
                     && key.versions.first().is_some_and(|version| match self {
+                        Self::Signing { .. } => {
+                            version.record_suite.is_none() && version.mac_algorithm.is_none()
+                        }
                         Self::Mac { algorithm, .. } => {
                             version.mac_algorithm.unwrap_or_default() == *algorithm
                                 && version.record_suite.is_none()
@@ -85,7 +142,7 @@ impl NativeCreationRequest {
     }
     fn suite(&self) -> Option<RecordSuite> {
         match self {
-            Self::Default(_) | Self::Mac { .. } => None,
+            Self::Default(_) | Self::Mac { .. } | Self::Signing { .. } => None,
             Self::P384 { .. } => Some(RecordSuite::P384),
         }
     }
@@ -155,6 +212,7 @@ impl Keystore {
         let spec = request.as_ref();
         if !native_id(id.as_str())
             || !spec.valid()
+            || matches!(request, NativeCreationRequest::Signing{signing_key_type,..} if !signing_key_type.available())
             || !reservation_index(reservation)
             || self.device_root.is_some()
             || self.master_key.is_none()
@@ -195,18 +253,28 @@ impl Keystore {
                 )));
             }
         } else {
-            self.generate_with_parameters(
-                GenerationIdentity {
-                    id: id.clone(),
-                    name: spec.name.clone(),
-                },
-                request.key_type(),
-                spec.policy_id.as_ref().map(PolicyId::new),
-                Some(parent),
-                request.suite(),
-                request.mac_algorithm(),
-            )
-            .await?;
+            let identity = GenerationIdentity {
+                id: id.clone(),
+                name: spec.name.clone(),
+            };
+            if request.key_type() == KeyType::Signing {
+                self.generate_signing_key_with_identity(
+                    identity,
+                    spec.policy_id.as_ref().map(PolicyId::new),
+                    parent,
+                )
+                .await?;
+            } else {
+                self.generate_with_parameters(
+                    identity,
+                    request.key_type(),
+                    spec.policy_id.as_ref().map(PolicyId::new),
+                    Some(parent),
+                    request.suite(),
+                    request.mac_algorithm(),
+                )
+                .await?;
+            }
         }
         let meta = self.get(&id).await.map_err(GenerateError)?;
         self.record_required_operation(AuditEvent::key_event(
@@ -349,5 +417,116 @@ mod tests {
                 ..
             }
         )));
+    }
+    #[test]
+    fn signing_reservation_encoding_is_closed_and_preserves_legacy_requests() {
+        let spec = CreationSpec {
+            name: "signing".into(),
+            parent_key: "ab".repeat(16),
+            policy_id: None,
+        };
+        let legacy = serde_json::to_value(&spec).unwrap();
+        let decoded: NativeCreationRequest = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), legacy);
+        for kind in [
+            NativeSigningType::Signing,
+            NativeSigningType::MlDsa87,
+            NativeSigningType::EcdsaP256,
+            NativeSigningType::EcdsaP384,
+            NativeSigningType::EcdsaSecp256k1,
+            NativeSigningType::RsaPss3072Sha256,
+            NativeSigningType::RsaPkcs13072Sha256,
+            NativeSigningType::Ed25519,
+            NativeSigningType::SlhDsaSha2128s,
+        ] {
+            assert_eq!(
+                NativeSigningType::from_key_type(kind.key_type()),
+                Some(kind)
+            );
+            let request = NativeCreationRequest::Signing {
+                signing: spec.clone(),
+                signing_key_type: kind,
+            };
+            let encoded = serde_json::to_value(&request).unwrap();
+            assert_eq!(
+                serde_json::from_value::<NativeCreationRequest>(encoded.clone()).unwrap(),
+                request
+            );
+            let mut invalid = encoded;
+            invalid["signing_key_type"] = serde_json::json!("DataEncrypting");
+            assert!(serde_json::from_value::<NativeCreationRequest>(invalid).is_err());
+        }
+        assert!(NativeSigningType::from_key_type(KeyType::DataEncrypting).is_none());
+    }
+
+    #[tokio::test]
+    async fn reserved_signing_recovers_required_audit_failure_without_replacing_material() {
+        struct AppendFailure;
+        impl AuditSinkSync for AppendFailure {
+            fn record(&self, _: AuditEvent) {}
+            fn try_record(&self, _: AuditEvent) -> std::io::Result<()> {
+                Err(std::io::Error::other(
+                    "injected signing creation audit failure",
+                ))
+            }
+        }
+        let (mut ks, parent) = fixture().await;
+        for kind in [
+            NativeSigningType::Signing,
+            NativeSigningType::MlDsa87,
+            NativeSigningType::EcdsaP256,
+            NativeSigningType::EcdsaP384,
+            NativeSigningType::EcdsaSecp256k1,
+            NativeSigningType::RsaPss3072Sha256,
+            NativeSigningType::RsaPkcs13072Sha256,
+            NativeSigningType::Ed25519,
+        ] {
+            let id = KeyId::generate();
+            let request = NativeCreationRequest::Signing {
+                signing: CreationSpec {
+                    name: format!("resume-{kind:?}"),
+                    parent_key: parent.to_string(),
+                    policy_id: None,
+                },
+                signing_key_type: kind,
+            };
+            let operation = "53".repeat(32);
+            ks.audit = Arc::new(AppendFailure);
+            assert!(ks
+                .provision_reserved_native_key(id.clone(), &request, &operation)
+                .await
+                .is_err());
+            let before = ks.get(&id).await.unwrap();
+            assert!(request.matches(&before));
+            assert!(!before.versions[0].public_key_hex.is_empty());
+            let material = serde_json::to_value(&before.versions).unwrap();
+            ks.audit = Arc::new(InMemoryAuditSink::new());
+            assert_eq!(
+                ks.provision_reserved_native_key(id.clone(), &request, &operation)
+                    .await
+                    .unwrap(),
+                id
+            );
+            assert_eq!(
+                serde_json::to_value(&ks.get(&id).await.unwrap().versions).unwrap(),
+                material
+            );
+            let conflicting = NativeCreationRequest::Signing {
+                signing: request.as_ref().clone(),
+                signing_key_type: if kind == NativeSigningType::Ed25519 {
+                    NativeSigningType::EcdsaP256
+                } else {
+                    NativeSigningType::Ed25519
+                },
+            };
+            assert!(ks
+                .provision_reserved_native_key(id.clone(), &conflicting, &operation)
+                .await
+                .is_err());
+            assert_eq!(
+                serde_json::to_value(&ks.get(&id).await.unwrap().versions).unwrap(),
+                material
+            );
+        }
     }
 }

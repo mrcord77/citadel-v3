@@ -5,6 +5,8 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Extend opt-in resumable native provisioning to immutable software signing purposes with the existing operation status contract and explicit unsupported-profile rejection. Qualification pending; see docs/GENERAL_KEY_CREATION.md.
+
 - Native key creation now resumes both supported record suites and all four HMAC digest choices after caller loss or interruption. Existing default-suite archives remain readable. [Retry and recovery](docs/GENERAL_KEY_CREATION.md)
 - PostgreSQL catalog schema 3 records delivery leases and acknowledgements in the retained generation. Run the explicit catalog initializer during upgrade. [Migration and recovery](docs/POSTGRES_CATALOG.md)
 - A configured independent file checkpoint preserves bounded native signing usage across stale key restores. [Signing budgets](docs/MLDSA_POLICY_ACCOUNTING.md)

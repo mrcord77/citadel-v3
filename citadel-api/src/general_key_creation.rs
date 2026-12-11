@@ -1,7 +1,7 @@
-//! Opt-in idempotency for general native DEK creation.
+//! Opt-in idempotency for native DEK, MAC and signing creation.
 use super::*;
 use citadel_keystore::keystore::reserved_generation::{
-    CreationReservation, CreationSpec, NativeCreationRequest,
+    CreationReservation, CreationSpec, NativeCreationRequest, NativeSigningType,
 };
 
 pub(super) fn validate(catalog: &Catalog) -> Result<(), String> {
@@ -62,7 +62,9 @@ async fn current(
     parent: &KeyId,
     request: &NativeCreationRequest,
 ) -> Result<String, Response> {
-    let operation = if request.key_type() == KeyType::Mac {
+    let operation = if NativeSigningType::from_key_type(request.key_type()).is_some() {
+        super::super::Operation::CreateSigningKey
+    } else if request.key_type() == KeyType::Mac {
         super::super::Operation::CreateMacKey
     } else {
         super::super::Operation::CreateDek
@@ -95,6 +97,23 @@ async fn current(
             "creation parent unavailable",
         ));
     }
+    if NativeSigningType::from_key_type(request.key_type()).is_some() {
+        if let Some(id) = &request.as_ref().policy_id {
+            let Some(policy) = state.keystore.get_policy(&PolicyId::new(id)) else {
+                return Err(failure(
+                    StatusCode::BAD_REQUEST,
+                    "signing creation policy unavailable",
+                ));
+            };
+            if !policy.applies_to.contains(&request.key_type()) || policy.max_usage_count == Some(0)
+            {
+                return Err(failure(
+                    StatusCode::BAD_REQUEST,
+                    "signing creation policy inapplicable",
+                ));
+            }
+        }
+    }
     Ok(domain.to_string())
 }
 pub(crate) async fn generate(
@@ -114,19 +133,24 @@ pub(crate) async fn generate(
         );
     }
     let key_type = parse_key_type(&req.key_type);
+    let signing_type = key_type.and_then(NativeSigningType::from_key_type);
+    let signing_parameters = signing_type.is_some_and(|kind| kind.available())
+        && req.algorithm.is_none()
+        && req.record_suite.is_none();
     if req.wrapping_suite.is_some()
-        || !matches!(
-            (key_type, req.algorithm, req.record_suite),
-            (Some(KeyType::Mac), _, None)
-                | (
-                    Some(KeyType::DataEncrypting),
-                    None,
-                    None | Some(
-                        citadel_keystore::types::RecordSuite::X25519
-                            | citadel_keystore::types::RecordSuite::P384
+        || !(signing_parameters
+            || matches!(
+                (key_type, req.algorithm, req.record_suite),
+                (Some(KeyType::Mac), _, None)
+                    | (
+                        Some(KeyType::DataEncrypting),
+                        None,
+                        None | Some(
+                            citadel_keystore::types::RecordSuite::X25519
+                                | citadel_keystore::types::RecordSuite::P384
+                        )
                     )
-                )
-        )
+            ))
     {
         return failure(
             StatusCode::BAD_REQUEST,
@@ -145,15 +169,22 @@ pub(crate) async fn generate(
         );
     }
     let parent = KeyId::new(&spec.parent_key);
-    let spec = match (key_type, req.record_suite) {
-        (Some(KeyType::Mac), None) => NativeCreationRequest::Mac {
-            mac: spec,
-            algorithm: req.algorithm.unwrap_or_default(),
-        },
-        (_, Some(citadel_keystore::types::RecordSuite::P384)) => NativeCreationRequest::P384 {
-            p384_mlkem1024: spec,
-        },
-        _ => NativeCreationRequest::Default(spec),
+    let spec = if let Some(signing_key_type) = signing_type {
+        NativeCreationRequest::Signing {
+            signing: spec,
+            signing_key_type,
+        }
+    } else {
+        match (key_type, req.record_suite) {
+            (Some(KeyType::Mac), None) => NativeCreationRequest::Mac {
+                mac: spec,
+                algorithm: req.algorithm.unwrap_or_default(),
+            },
+            (_, Some(citadel_keystore::types::RecordSuite::P384)) => NativeCreationRequest::P384 {
+                p384_mlkem1024: spec,
+            },
+            _ => NativeCreationRequest::Default(spec),
+        }
     };
     // This mutex is exclusive to general creation. No catalog or native path
     // acquires it in reverse order. Authorization may itself inspect the catalog.
