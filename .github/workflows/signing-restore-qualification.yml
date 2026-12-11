@@ -1,0 +1,39 @@
+name: Signing archive recovery qualification
+on:
+  workflow_dispatch:
+  push:
+    branches: [stage1/signing-restore-repair]
+    paths:
+      - .github/workflows/signing-restore-qualification.yml
+      - scripts/security/signing_provisioning_recovery.py
+      - scripts/security/signing_provisioning.py
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build exact default software candidate
+        run: cargo build --locked -j 2 -p citadel-api -p citadel-cli --bins
+      - name: Qualify all eight signing profiles
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/signing-restore-qualification"
+          git rev-parse HEAD > "$RUNNER_TEMP/signing-restore-qualification/source.txt"
+          sha256sum target/debug/citadel-api target/debug/citadel > "$RUNNER_TEMP/signing-restore-qualification/binaries.sha256"
+          python3 scripts/security/signing_provisioning.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-restore-qualification/provisioning.json" 2>&1 | tee "$RUNNER_TEMP/signing-restore-qualification/provisioning.log"
+          for run in 1 2; do
+            python3 scripts/security/signing_provisioning_recovery.py same-runner "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-restore-qualification/restore-$run.json" 2>&1 | tee "$RUNNER_TEMP/signing-restore-qualification/restore-$run.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signing-restore-qualification
+          path: ${{ runner.temp }}/signing-restore-qualification
