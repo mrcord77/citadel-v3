@@ -40,6 +40,17 @@ pub fn acquire_store_writer(directory: &Path) -> Result<std::fs::File, String> {
 /// - Your database (production)
 /// - HSM wrapper (compliance)
 pub trait StorageBackend: Send + Sync {
+    /// Reserve a signature charge. Custom and unretained backends preserve metadata-only accounting.
+    fn reserve_mldsa_usage(
+        &self,
+        _id: &KeyId,
+        observed: u64,
+        limit: Option<u64>,
+    ) -> Result<Option<u64>, KeystoreError> {
+        Ok(observed
+            .checked_add(1)
+            .filter(|n| *n <= limit.unwrap_or(u64::MAX)))
+    }
     /// Reserve an AES invocation outside recoverable metadata. File-backed use
     /// requires independently retained authority. Custom backends deny by default.
     fn reserve_managed_aes_usage(
@@ -517,6 +528,21 @@ impl FileBackend {
 }
 
 impl StorageBackend for FileBackend {
+    fn reserve_mldsa_usage(
+        &self,
+        id: &KeyId,
+        observed: u64,
+        limit: Option<u64>,
+    ) -> Result<Option<u64>, KeystoreError> {
+        match &self.revocations {
+            Some(authority) => authority
+                .reserve_mldsa_usage(id.as_str(), observed, limit)
+                .map_err(journal_error),
+            None => Ok(observed
+                .checked_add(1)
+                .filter(|n| *n <= limit.unwrap_or(u64::MAX))),
+        }
+    }
     fn reserve_managed_aes_usage(
         &self,
         id: &KeyId,

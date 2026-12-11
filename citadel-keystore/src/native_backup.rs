@@ -245,9 +245,12 @@ pub(super) fn validate_catalog(catalog: &Value, inventory: &[KeyMetadata]) -> Re
     }
     let mut creation_keys: BTreeSet<String> = handle_keys.into_iter().map(str::to_string).collect();
     for (index, value) in creations {
-        use crate::keystore::reserved_generation::{reservation_index, CreationReservation};
-        let entry: CreationReservation = serde_json::from_value(value.clone())
-            .map_err(|_| "invalid native creation reservation")?;
+        use crate::keystore::reserved_generation::{
+            reservation_index, CreationReservation, NativeCreationRequest,
+        };
+        let entry: CreationReservation<NativeCreationRequest> =
+            serde_json::from_value(value.clone())
+                .map_err(|_| "invalid native creation reservation")?;
         if !reservation_index(index)
             || !entry.valid()
             || !creation_keys.insert(entry.key_id.clone())
@@ -255,7 +258,7 @@ pub(super) fn validate_catalog(catalog: &Value, inventory: &[KeyMetadata]) -> Re
             return Err("invalid or duplicate native creation identity".into());
         }
         let parent = keys
-            .get(entry.request.parent_key.as_str())
+            .get(entry.request.as_ref().parent_key.as_str())
             .ok_or("native creation parent is absent")?;
         if parent.key_type != KeyType::KeyEncrypting {
             return Err("native creation parent is not a KEK".into());

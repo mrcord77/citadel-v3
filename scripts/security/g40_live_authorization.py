@@ -13,7 +13,7 @@ import tempfile
 from replica_revocation import request, server
 
 
-def exercise(api, cli, root):
+def exercise(api, cli, root, *, contract_reads=False):
     admin, master = secrets.token_hex(32), secrets.token_bytes(32)
     data = root / "data"
     env = {k:v for k,v in os.environ.items() if not k.startswith("CITADEL_")}
@@ -103,6 +103,7 @@ def exercise(api, cli, root):
         assert call('GET',native+'/rotation-schedule')['schedule']['status']=='cancelled'
         destruction=native+'/versions/2/destruction'
         scheduled=guarded('schedule-destruction','POST',destruction,dict(action='schedule',operation_id='g40-destroy',expected_revision=call('GET',native+'/primary')['primary_revision'],destroy_at=(datetime.now(timezone.utc)+timedelta(days=1,minutes=10)).isoformat(),retention_clearance_id='g40-clearance'),own,denials)
+        if contract_reads: assert call('GET',destruction)['destruction']==scheduled['destruction']
         revision=scheduled['destruction']['scheduled_revision']
         approval=dict(action='approve',operation_id='g40-destroy',scheduled_revision=revision,retention_clearance_id='g40-clearance',retained_dependencies_cleared=True)
         approver=identity('manage',domains[0])['api_key']
@@ -122,6 +123,7 @@ def exercise(api, cli, root):
         inventory=managed+'/retention'
         enrolled=guarded('enroll-retention','POST',inventory,dict(action='enroll',inventory_id='g40-inventory',declared_complete=True),own,denials)
         assert enrolled['inventory']['inventory_id']=='g40-inventory'
+        if contract_reads: assert call('GET',inventory)['inventory']['inventory_id']=='g40-inventory'
         hold=guarded('retain-reference','POST',inventory,dict(action='retain',reference_id='g40-backup',kind='backup',content_sha256=hashlib.sha256(b'public fixture').hexdigest(),key_versions=[1],expected_revision=1),own,denials)
         assert hold['inventory']['references']['g40-backup']['active']
         released=guarded('release-reference','POST',inventory,dict(action='release',reference_id='g40-backup',evidence_sha256=hashlib.sha256(b'disposal fixture').hexdigest(),expected_revision=2),own,denials)
@@ -142,6 +144,9 @@ def exercise(api, cli, root):
                     resource=guarded('create-collection-'+(level or 'tenant'),'POST',collection,dict(id=name),token,denials,(201,))
                 else:resource=call('POST',collection,dict(id=name),token,(201,))
                 path=collection+'/'+name
+                if contract_reads:
+                    assert call('GET',path)['id']==name
+                    assert any(item['id']==name for item in call('GET',collection)['resources'])
                 if index==0:
                     patched=guarded('patch-collection-'+(level or 'tenant'),'PATCH',path,dict(expected_revision=1,labels={'g40':'qualified'}),token,denials)
                     assert patched['labels']=={'g40':'qualified'} and patched['revision']==2
@@ -149,6 +154,9 @@ def exercise(api, cli, root):
         bound=key('DataEncrypting',parents[0])
         binding=guarded('bind-native-key','POST',rings[0]+'/keys',dict(id=bound),own,denials,(201,));assert binding['id']==bound
         patched=guarded('patch-native-binding','PATCH',rings[0]+'/keys/'+bound,dict(expected_revision=1,labels={'g40':'binding'}),own,denials);assert patched['labels']=={'g40':'binding'}
+        if contract_reads:
+            assert call('GET',rings[0]+'/keys/'+bound)['id']==bound
+            assert any(item['id']==bound for item in call('GET',rings[0]+'/keys')['resources'])
         foreign_writer=identity('data-encrypt',domains[1])['api_key']
         for kind in ('RawAes128Gcm','RawAes256Gcm'):
             kid=key(kind,parents[0]);path=f'/api/v2/kms/keys/{kid}/raw-encrypt'
@@ -185,6 +193,7 @@ def exercise(api, cli, root):
             path=rings[index]+'/key-handles/g40-workload';worker=workers[index]['api_key'];foreign=workers[1-index]['api_key']
             provisioned=guarded('provision-handle-'+str(index),'POST',path,{},worker,[('other-tenant-handle',foreign,(403,))])
             assert provisioned['key_id']
+            if contract_reads: assert call('GET',path,token=worker)['key_id']==provisioned['key_id']
             blob=guarded('handle-encrypt-'+str(index),'POST',path+'/encrypt',dict(plaintext_hex='00696e766f696365ff',aad_hex='10'),worker,[('other-tenant-handle',foreign,(403,))])
             result=guarded('handle-decrypt-'+str(index),'POST',path+'/decrypt',dict(blob=blob,aad_hex='10'),worker,[('other-tenant-handle',foreign,(403,))]);assert result['plaintext_hex']=='00696e766f696365ff'
     return dict(result='PASS',api_sha256=hashlib.sha256(api.read_bytes()).hexdigest(),cli_sha256=hashlib.sha256(cli.read_bytes()).hexdigest(),http=checks,authorization=evidence,

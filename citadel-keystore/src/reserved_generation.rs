@@ -11,12 +11,86 @@ pub struct CreationSpec {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CreationReservation {
+pub struct CreationReservation<Request = CreationSpec> {
     pub key_id: String,
     pub principal: String,
-    pub request: CreationSpec,
+    pub request: Request,
     pub ready: bool,
 }
+/// The original untagged request remains the on-disk representation for the default suite.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum NativeCreationRequest {
+    Default(CreationSpec),
+    P384 {
+        p384_mlkem1024: CreationSpec,
+    },
+    Mac {
+        mac: CreationSpec,
+        algorithm: MacAlgorithm,
+    },
+}
+
+impl AsRef<CreationSpec> for CreationSpec {
+    fn as_ref(&self) -> &CreationSpec {
+        self
+    }
+}
+
+impl AsRef<CreationSpec> for NativeCreationRequest {
+    fn as_ref(&self) -> &CreationSpec {
+        match self {
+            Self::Default(spec)
+            | Self::Mac { mac: spec, .. }
+            | Self::P384 {
+                p384_mlkem1024: spec,
+            } => spec,
+        }
+    }
+}
+
+impl NativeCreationRequest {
+    pub fn key_type(&self) -> KeyType {
+        match self {
+            Self::Mac { .. } => KeyType::Mac,
+            Self::Default(_) | Self::P384 { .. } => KeyType::DataEncrypting,
+        }
+    }
+    fn mac_algorithm(&self) -> Option<MacAlgorithm> {
+        match self {
+            Self::Mac { algorithm, .. } => Some(*algorithm),
+            _ => None,
+        }
+    }
+    pub fn matches(&self, key: &KeyMetadata) -> bool {
+        let spec = self.as_ref();
+        key.key_type == self.key_type()
+            && ((key.retirement.is_some() && key.state == KeyState::Destroyed)
+                || (key.name == spec.name
+                    && key.parent_id.as_ref().map(KeyId::as_str) == Some(spec.parent_key.as_str())
+                    && key.policy_id.as_ref().map(PolicyId::as_str) == spec.policy_id.as_deref()
+                    && key.versions.first().is_some_and(|version| match self {
+                        Self::Mac { algorithm, .. } => {
+                            version.mac_algorithm.unwrap_or_default() == *algorithm
+                                && version.record_suite.is_none()
+                        }
+                        Self::Default(_) => matches!(
+                            version.record_suite.unwrap_or_default(),
+                            RecordSuite::X25519
+                        ),
+                        Self::P384 { .. } => {
+                            matches!(version.record_suite, Some(RecordSuite::P384))
+                        }
+                    })))
+    }
+    fn suite(&self) -> Option<RecordSuite> {
+        match self {
+            Self::Default(_) | Self::Mac { .. } => None,
+            Self::P384 { .. } => Some(RecordSuite::P384),
+        }
+    }
+}
+
 fn native_id(value: &str) -> bool {
     value.len() == 32
         && value
@@ -47,12 +121,12 @@ impl CreationSpec {
                     && key.policy_id.as_ref().map(PolicyId::as_str) == self.policy_id.as_deref()))
     }
 }
-impl CreationReservation {
+impl<Request: AsRef<CreationSpec>> CreationReservation<Request> {
     pub fn valid(&self) -> bool {
         native_id(&self.key_id)
             && !self.principal.is_empty()
             && self.principal.len() <= 128
-            && self.request.valid()
+            && self.request.as_ref().valid()
     }
 }
 impl Keystore {
@@ -64,6 +138,21 @@ impl Keystore {
         spec: &CreationSpec,
         reservation: &str,
     ) -> Result<KeyId, GenerateError> {
+        self.provision_reserved_native_key(
+            id,
+            &NativeCreationRequest::Default(spec.clone()),
+            reservation,
+        )
+        .await
+    }
+
+    pub async fn provision_reserved_native_key(
+        &self,
+        id: KeyId,
+        request: &NativeCreationRequest,
+        reservation: &str,
+    ) -> Result<KeyId, GenerateError> {
+        let spec = request.as_ref();
         if !native_id(id.as_str())
             || !spec.valid()
             || !reservation_index(reservation)
@@ -96,13 +185,10 @@ impl Keystore {
         if let Some(metadata) = existing {
             self.check_custody_metadata(&metadata)
                 .map_err(GenerateError)?;
-            if !spec.matches(&metadata)
+            if !request.matches(&metadata)
                 || metadata.retirement.is_some()
                 || !matches!(metadata.state, KeyState::Pending | KeyState::Active)
-                || metadata
-                    .versions
-                    .first()
-                    .is_none_or(|v| v.is_destroyed() || v.record_suite.is_some())
+                || metadata.versions.first().is_none_or(|v| v.is_destroyed())
             {
                 return Err(GenerateError(KeystoreError::PolicyViolation(
                     "reserved creation identity unavailable".into(),
@@ -114,11 +200,11 @@ impl Keystore {
                     id: id.clone(),
                     name: spec.name.clone(),
                 },
-                KeyType::DataEncrypting,
+                request.key_type(),
                 spec.policy_id.as_ref().map(PolicyId::new),
                 Some(parent),
-                None,
-                None,
+                request.suite(),
+                request.mac_algorithm(),
             )
             .await?;
         }

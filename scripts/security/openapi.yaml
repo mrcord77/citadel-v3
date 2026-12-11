@@ -442,15 +442,34 @@ components:
         sealed_claims_hex:
           type: string
           pattern: '^[0-9a-fA-F]*$'
+        sealed_claims_key_id: {type: [string, 'null']}
+        sealed_claims_key_version: {type: [integer, 'null'], minimum: 0, maximum: 4294967295}
+
+    CitadelAssertion:
+      type: object
+      description: Structured CNA v1 assertion. Signature covers recognized canonical fields; this is not a JSON-serialized string.
+      required: [version, suite, signing_key_id, signing_key_version, issued_at, expires_at, assertion_id, public_claims, signature_hex]
+      properties:
+        version: {const: cna-v1}
+        suite: {const: ml-dsa-65}
+        signing_key_id: {type: string}
+        signing_key_version: {type: integer, minimum: 0, maximum: 4294967295}
+        issued_at: {type: integer, minimum: -9223372036854775808, maximum: 9223372036854775807}
+        expires_at: {type: integer, minimum: -9223372036854775808, maximum: 9223372036854775807}
+        assertion_id: {type: string}
+        public_claims: {}
+        signature_hex: {type: string, pattern: '^[0-9a-fA-F]*$'}
+        sealed_claims_hex: {type: [string, 'null']}
+        sealed_claims_key_id: {type: [string, 'null']}
+        sealed_claims_key_version: {type: [integer, 'null'], minimum: 0, maximum: 4294967295}
 
     AssertionVerifyReq:
       type: object
-      required: [assertion_json]
+      required: [assertion, signing_key_id]
       additionalProperties: false
       properties:
-        assertion_json:
-          type: string
-          description: JSON-serialized CitadelAssertion
+        assertion: {$ref: '#/components/schemas/CitadelAssertion'}
+        signing_key_id: {type: string}
 
     CredentialValidity:
       type: object
@@ -500,9 +519,11 @@ components:
     ThreatEventReq:
       type: object
       required: [kind, severity]
+      additionalProperties: false
       properties:
         kind:
           type: string
+          enum: [DecryptionFailure, RapidAccessPattern, AnomalousAccess, ExternalAdvisory, AuthFailure, KeyEnumeration, ManualEscalation, ManualDeescalation]
         severity:
           type: number
           minimum: 0
@@ -1403,7 +1424,7 @@ paths:
           $ref: '#/components/responses/AuthError401'
     post:
       summary: Generate a new key
-      description: Headerless requests retain legacy behavior. An optional Idempotency-Key qualifies only the native default-suite DataEncrypting profile under an active native KEK with single-writer file metadata. Matching retries by the same current credential return one pending/retained identity. Name, parent or policy conflicts return 409; missing completed material is not regenerated. Other key types, explicit suites and distributed provisioning are not covered by this opt-in profile. Current manage/domain/parent authorization and required audit still apply. Native catalog-attached backup is required to retain the operation ledger.
+      description: Headerless requests retain legacy behavior. An optional Idempotency-Key qualifies native X25519/ML-KEM-768 and P-384/ML-KEM-1024 DataEncrypting keys and native HMAC keys under an active native KEK with single-writer file metadata. Matching retries by the same current credential return one pending/retained identity. Name, parent, suite, HMAC algorithm or policy conflicts return 409; missing completed material is not regenerated. Other key types, experimental dual-provider suites and distributed provisioning are not covered by this opt-in profile. Current manage/domain/parent authorization and required audit still apply. Native catalog-attached backup is required to retain the operation ledger.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -2732,6 +2753,8 @@ paths:
                     type: boolean
         '400':
           description: Verification failed
+        '404':
+          description: Signing key could not be found.
         '403':
           description: Domain authorization denied or selected version disabled or destroyed
         '401':
@@ -2739,7 +2762,7 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMedia415'
         '422':
-          $ref: '#/components/responses/UnprocessableEntity422'
+          description: Malformed assertion input or cryptographic assertion verification failure, including an invalid signature. A structurally valid request still requires a correctly signed fixture.
 
   /api/threat:
     get:

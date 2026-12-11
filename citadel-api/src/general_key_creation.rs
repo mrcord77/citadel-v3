@@ -1,6 +1,8 @@
-//! Opt-in idempotency for general native default-suite DEK creation.
+//! Opt-in idempotency for general native DEK creation.
 use super::*;
-use citadel_keystore::keystore::reserved_generation::{CreationReservation, CreationSpec};
+use citadel_keystore::keystore::reserved_generation::{
+    CreationReservation, CreationSpec, NativeCreationRequest,
+};
 
 pub(super) fn validate(catalog: &Catalog) -> Result<(), String> {
     let mut ids: BTreeSet<&str> = catalog
@@ -54,17 +56,21 @@ fn index_for(operation: &str, principal: &str) -> Result<String, Response> {
     hash.update(operation.as_bytes());
     Ok(hex::encode(hash.finalize()))
 }
-async fn current(state: &Shared, auth: &AuthContext, parent: &KeyId) -> Result<String, Response> {
+async fn current(
+    state: &Shared,
+    auth: &AuthContext,
+    parent: &KeyId,
+    request: &NativeCreationRequest,
+) -> Result<String, Response> {
+    let operation = if request.key_type() == KeyType::Mac {
+        super::super::Operation::CreateMacKey
+    } else {
+        super::super::Operation::CreateDek
+    };
     if !has_scope(&auth.scopes, &Scope::Manage) {
         return Err(failure(StatusCode::FORBIDDEN, "insufficient request scope"));
     }
-    authorize_domain_access(
-        state,
-        auth,
-        super::super::Operation::CreateDek,
-        Some(parent),
-    )
-    .await?;
+    authorize_domain_access(state, auth, operation, Some(parent)).await?;
     let domain = state
         .keystore
         .resolve_domain_for_key(parent)
@@ -77,13 +83,7 @@ async fn current(state: &Shared, auth: &AuthContext, parent: &KeyId) -> Result<S
             "request identity expired",
         ));
     }
-    authorize_domain_access(
-        state,
-        &refreshed,
-        super::super::Operation::CreateDek,
-        Some(parent),
-    )
-    .await?;
+    authorize_domain_access(state, &refreshed, operation, Some(parent)).await?;
     let metadata = state
         .keystore
         .get(parent)
@@ -113,14 +113,24 @@ pub(crate) async fn generate(
             "idempotent key creation requires native single-writer file metadata",
         );
     }
-    if parse_key_type(&req.key_type) != Some(KeyType::DataEncrypting)
-        || req.algorithm.is_some()
-        || req.wrapping_suite.is_some()
-        || req.record_suite.is_some()
+    let key_type = parse_key_type(&req.key_type);
+    if req.wrapping_suite.is_some()
+        || !matches!(
+            (key_type, req.algorithm, req.record_suite),
+            (Some(KeyType::Mac), _, None)
+                | (
+                    Some(KeyType::DataEncrypting),
+                    None,
+                    None | Some(
+                        citadel_keystore::types::RecordSuite::X25519
+                            | citadel_keystore::types::RecordSuite::P384
+                    )
+                )
+        )
     {
         return failure(
             StatusCode::BAD_REQUEST,
-            "idempotent creation supports only native default-suite DataEncrypting keys",
+            "unsupported native key creation parameters",
         );
     }
     let spec = CreationSpec {
@@ -135,10 +145,20 @@ pub(crate) async fn generate(
         );
     }
     let parent = KeyId::new(&spec.parent_key);
+    let spec = match (key_type, req.record_suite) {
+        (Some(KeyType::Mac), None) => NativeCreationRequest::Mac {
+            mac: spec,
+            algorithm: req.algorithm.unwrap_or_default(),
+        },
+        (_, Some(citadel_keystore::types::RecordSuite::P384)) => NativeCreationRequest::P384 {
+            p384_mlkem1024: spec,
+        },
+        _ => NativeCreationRequest::Default(spec),
+    };
     // This mutex is exclusive to general creation. No catalog or native path
     // acquires it in reverse order. Authorization may itself inspect the catalog.
     let _creation = state.collections.creation_lock.lock().await;
-    if let Err(r) = current(state, auth, &parent).await {
+    if let Err(r) = current(state, auth, &parent, &spec).await {
         return r;
     }
     let entry = {
@@ -206,7 +226,7 @@ pub(crate) async fn generate(
     }
     if state
         .keystore
-        .provision_reserved_dek(key.clone(), &spec, &index)
+        .provision_reserved_native_key(key.clone(), &spec, &index)
         .await
         .is_err()
     {
@@ -215,7 +235,7 @@ pub(crate) async fn generate(
             "reserved key creation unavailable",
         );
     }
-    let domain = match current(state, auth, &parent).await {
+    let domain = match current(state, auth, &parent, &spec).await {
         Ok(domain) => domain,
         Err(r) => return r,
     };
@@ -295,8 +315,13 @@ pub(super) async fn status(
             _ => return failure(StatusCode::NOT_FOUND, "key creation operation unavailable"),
         }
     };
-    if let Err(response) =
-        current(&state, &auth, &KeyId::new(&reservation.request.parent_key)).await
+    if let Err(response) = current(
+        &state,
+        &auth,
+        &KeyId::new(&reservation.request.as_ref().parent_key),
+        &reservation.request,
+    )
+    .await
     {
         return response;
     }
