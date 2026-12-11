@@ -57,6 +57,16 @@ async fn native_import_process_worker() {
         std::fs::write(root.join("authority-initialized"), b"initialized").unwrap();
     }
     let store = std::fs::read_to_string(root.join("store-path")).unwrap();
+    if let Some(action) = std::env::var_os("CITADEL_NATIVE_ARCHIVE_ACTION") {
+        assert!(action == "create-native" || action == "restore-native");
+        let cli = std::env::var_os("CITADEL_NATIVE_IMPORT_TEST_CLI").unwrap();
+        let result = std::process::Command::new(cli)
+            .env("CITADEL_ENV", "production").env("CITADEL_MASTER_KEY", MASTER_KEY)
+            .env("CITADEL_DATA_DIR", &store)
+            .arg("backup").arg(action).arg(root.join("import.ctdlbak")).output().unwrap();
+        assert!(result.status.success(), "offline backup failed: {}", String::from_utf8_lossy(&result.stderr));
+        return;
+    }
     let app = test_app_in(std::path::Path::new(&store), 10000, 1000.0).await;
     std::fs::write(root.join("worker-ready"), std::process::id().to_string()).unwrap();
     for (sequence, line) in std::io::stdin().lock().lines().enumerate() {

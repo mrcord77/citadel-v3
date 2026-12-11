@@ -52,7 +52,8 @@ def request(method, path, body=None):
 
 
 class Rehearsal:
-    def __init__(self, binary, root):
+    def __init__(self, binary, root, cli):
+        self.cli = cli
         self.binary, self.root = binary, root
         self.process = None
         self.generation = 0
@@ -78,6 +79,18 @@ class Rehearsal:
             if time.monotonic() >= deadline:
                 raise TimeoutError(str(path))
             time.sleep(.01)
+
+    def offline_archive(self, action):
+        assert self.process is None
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
+        env.update(CITADEL_NATIVE_IMPORT_REHEARSAL=str(self.root),
+                   CITADEL_NATIVE_ARCHIVE_ACTION=action, CITADEL_NATIVE_IMPORT_TEST_CLI=str(self.cli))
+        output = self.root / (action + ".log")
+        with output.open("wb") as log:
+            result = subprocess.run([str(self.binary), "--exact", WORKER, "--ignored", "--nocapture",
+                                     "--test-threads=1"], env=env, stdin=subprocess.DEVNULL,
+                                    stdout=log, stderr=subprocess.STDOUT, timeout=90)
+        assert result.returncode == 0, f"{action} failed; see {output}"
 
     def start(self):
         assert self.process is None
@@ -290,18 +303,17 @@ class Rehearsal:
         assert not (self.store / "keys" / (fixture["blob"]["key_id"] + ".json")).exists()
         self.record("expired-publishing-restart", status="passed", expires_unix=expiry)
 
-        # Quiescent file-store snapshot; authorities remain independent/current.
-        # Detach the original source by rename; restored worker has a new path.
+        # Offline CLI publishes one authenticated key + catalog package. Retained authorities stay current.
         self.stop()
-        snapshot = self.root / "snapshot"
-        shutil.copytree(self.store, snapshot)
-        before = {str(p.relative_to(snapshot)): digest(p) for p in snapshot.rglob("*") if p.is_file()}
-        self.store.rename(self.root / "source-detached")
+        self.offline_archive("create-native")
+        archive_sha = digest(self.root / "import.ctdlbak")
+        source = self.root / "source-detached"
+        self.store.rename(source)
         self.store = self.root / "restored"
-        shutil.copytree(snapshot, self.store)
-        assert before == {str(p.relative_to(self.store)): digest(p) for p in self.store.rglob("*") if p.is_file()}
-        write(self.root / "snapshot-sha256.json", before)
         (self.root / "store-path").write_text(str(self.store), encoding="utf8")
+        self.offline_archive("restore-native")
+        self.record("encrypted-native-archive", status="passed", archive_sha256=archive_sha,
+                    cli_sha256=digest(self.cli))
         self.start()
         for path, fixture, result in originals:
             assert self.complete(path, fixture) == result
@@ -339,6 +351,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test-binary", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path, help="new disposable directory; must not exist")
+    parser.add_argument("--cli", required=True, type=Path)
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("Linux coordinator required; no Windows/WSL fallback attempted")
@@ -347,7 +360,7 @@ def main():
         parser.error("output must be new; existing evidence is never reused")
     if shutil.disk_usage(root.parent).free < 256 * 1024 * 1024:
         parser.error("at least 256 MiB free required")
-    rehearsal = Rehearsal(binary, root)
+    rehearsal = Rehearsal(binary, root, args.cli.resolve(strict=True))
     repo = Path(__file__).resolve().parents[2]
     metadata = {"binary_sha256": digest(binary), "argv": sys.argv,
                 "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),

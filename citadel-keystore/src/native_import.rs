@@ -12,6 +12,9 @@ use aws_lc_rs::rsa::{OaepPrivateDecryptingKey, PrivateDecryptingKey, OAEP_SHA256
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[path = "native_import_catalog.rs"]
+pub mod catalog;
+
 #[path = "native_import_publication.rs"]
 mod publication;
 

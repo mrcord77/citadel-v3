@@ -14,34 +14,6 @@ fn audit_availability_message(kind: std::io::ErrorKind, polling_creation: bool) 
     }
 }
 
-#[cfg(test)]
-mod audit_availability_tests {
-    use super::audit_availability_message;
-    use std::io::ErrorKind;
-
-    #[test]
-    fn only_busy_creation_status_is_retryable() {
-        assert_eq!(
-            audit_availability_message(ErrorKind::WouldBlock, true),
-            "audit persistence busy; retry status polling"
-        );
-        for kind in [
-            ErrorKind::Other,
-            ErrorKind::PermissionDenied,
-            ErrorKind::InvalidData,
-        ] {
-            assert_eq!(
-                audit_availability_message(kind, true),
-                "audit persistence unavailable; operator recovery required"
-            );
-        }
-        assert_eq!(
-            audit_availability_message(ErrorKind::WouldBlock, false),
-            "audit persistence unavailable; operator recovery required"
-        );
-    }
-}
-
 /// Report audit storage failures explicitly and withhold successful responses
 /// (including decrypted plaintext) when an audit append failed during the request.
 pub(super) async fn audit_health_middleware(
@@ -323,5 +295,33 @@ pub(super) async fn auth_middleware(
             )
                 .into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_availability_tests {
+    use super::audit_availability_message;
+    use std::io::ErrorKind;
+
+    #[test]
+    fn only_busy_creation_status_is_retryable() {
+        assert_eq!(
+            audit_availability_message(ErrorKind::WouldBlock, true),
+            "audit persistence busy; retry status polling"
+        );
+        for kind in [
+            ErrorKind::Other,
+            ErrorKind::PermissionDenied,
+            ErrorKind::InvalidData,
+        ] {
+            assert_eq!(
+                audit_availability_message(kind, true),
+                "audit persistence unavailable; operator recovery required"
+            );
+        }
+        assert_eq!(
+            audit_availability_message(ErrorKind::WouldBlock, false),
+            "audit persistence unavailable; operator recovery required"
+        );
     }
 }

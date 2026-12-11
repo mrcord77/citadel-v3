@@ -36,9 +36,11 @@ assert len(artifacts) == 1, artifacts
 print(artifacts[0])
 PY
 )
+cargo build -p citadel-cli --bin citadel "$@"
+cli_dir=$(cargo metadata --locked --no-deps --format-version 1 | "$python" -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 set +e
 "$python" scripts/security/native_import_process_rehearsal.py \
-  --test-binary "$binary" --out "$out/rehearsal" > "$out/replay.stdout" 2> "$out/replay.stderr"
+  --cli "$cli_dir/debug/citadel" --test-binary "$binary" --out "$out/rehearsal" > "$out/replay.stdout" 2> "$out/replay.stderr"
 replay_status=$?
 set -e
 printf '%s\n' "$replay_status" > "$out/replay.exit"

@@ -107,3 +107,5 @@ uncertainty, elapsed expiry inside an append, parent destruction, damaged stages
 and the wider handoff matrix remain explicit separate gates. Do not infer G12
 closure or human-review readiness from this subset. Windows static checks do not
 qualify the child worker; Linux compilation and all individual outcomes are pending.
+
+The native encrypted archive uses catalog schema 5 when a job exists. The API and archive reader use one job format. The reader checks phase, parent KEK, tenant, ring, reserved identities and native publication state before accepting the catalog. The process rehearsal now invokes the production CLI to create and restore this archive before decrypting independently produced customer invoices.

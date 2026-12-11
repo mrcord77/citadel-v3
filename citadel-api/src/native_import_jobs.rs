@@ -1,37 +1,11 @@
 //! File-catalog native AES import controller. No customer-provided custody records.
 use super::*;
-use citadel_keystore::keystore::native_import::{ImportRecipient, ImportScope};
+use citadel_keystore::keystore::native_import::ImportScope;
 
 const ROUTE: &str = "/api/v2/kms/tenants/:tenant/projects/:project/locations/:location/key-rings/:ring/native-import-jobs/:operation";
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct Intent {
-    name: String,
-    expires_unix: i64,
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum Phase {
-    Reserved,
-    Prepared,
-    Staged,
-    Publishing,
-    Completed,
-    Cancelled,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Job {
-    pub(super) scope: ImportScope,
-    pub(super) ring: String,
-    intent: Intent,
-    phase: Phase,
-    recipient: Option<ImportRecipient>,
-    packet_sha256: Option<String>,
-}
+pub(super) use citadel_keystore::keystore::native_import::catalog::Job;
+use citadel_keystore::keystore::native_import::catalog::{Intent, Phase};
 
 fn unavailable() -> Response {
     failure(StatusCode::SERVICE_UNAVAILABLE, "native import unavailable")
@@ -62,43 +36,9 @@ pub(super) fn validate(catalog: &Catalog) -> Result<(), String> {
         if ring.kind != "key-rings"
             || ring.tenant != job.scope.domain_id
             || !name.strip_prefix(&prefix).is_some_and(identifier)
-            || ![
-                &job.scope.job_id,
-                &job.scope.key_id,
-                &job.scope.parent_id,
-                &job.scope.domain_id,
-            ]
-            .into_iter()
-            .all(|id| native_key_id(id))
-            || job.scope.issuer_id.is_empty()
-            || job.scope.issuer_id.len() > 128
-            || job.intent.name.is_empty()
-            || job.intent.name.len() > 256
+            || !job.consistent()
             || !ids.insert(&job.scope.key_id)
             || !ids.insert(&job.scope.job_id)
-            || job.recipient.as_ref().is_some_and(|r| {
-                r.scope() != &job.scope
-                    || r.expires_unix() != job.intent.expires_unix
-                    || r.is_cancelled() != (job.phase == Phase::Cancelled)
-            })
-            || (job.phase == Phase::Reserved && job.recipient.is_some())
-            || (job.phase == Phase::Prepared
-                && job
-                    .recipient
-                    .as_ref()
-                    .is_some_and(ImportRecipient::is_staged))
-            || (matches!(
-                job.phase,
-                Phase::Prepared | Phase::Staged | Phase::Publishing | Phase::Completed
-            ) && job.recipient.is_none())
-            || (matches!(
-                job.phase,
-                Phase::Staged | Phase::Publishing | Phase::Completed
-            ) && (job.packet_sha256.is_none()
-                || !job
-                    .recipient
-                    .as_ref()
-                    .is_some_and(ImportRecipient::is_staged)))
         {
             return Err("invalid native import reservation".into());
         }
