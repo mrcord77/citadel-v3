@@ -74,6 +74,11 @@ fi
 if [[ ${CITADEL_VM_ED25519:-0} == 1 ]]; then
     cp "$here/ed25519_signing.py" "$g/"
 fi
+if [[ ${CITADEL_VM_SLH:-0} == 1 ]]; then
+    test -x "$CITADEL_SLH_GO_REFERENCE"
+    cp "$here/slh_signing.py" "$g/"
+    cp "$CITADEL_SLH_GO_REFERENCE" "$g/bin/slh-go-reference"
+fi
 if [[ ${CITADEL_VM_AUDIT_PUBLICATION:-0} == 1 ]]; then
     cp "$here/publish_audit_checkpoint.py" "$here/audit_publication_rehearsal.py" "$g/"
 fi
@@ -252,6 +257,12 @@ if phase == 'prepare':
         record = json.loads(Path('/tmp/rsa-oaep.json').read_text())
         assert record['result'] == 'PASS'
         print('RSA_OAEP_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/slh_signing.py').exists():
+        os.environ['CITADEL_SLH_GO_REFERENCE']='/bin/slh-go-reference'
+        run('python3', '/slh_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/slh.json', '--recovery-package', '/package/slh')
+        record=json.loads(Path('/tmp/slh.json').read_text())
+        assert record['result']=='PASS'
+        print('SLH_GUEST_RESULT '+json.dumps(record,separators=(',', ':')),flush=True)
     if Path('/ed25519_signing.py').exists():
         run('python3', '/ed25519_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ed25519.json')
         record = json.loads(Path('/tmp/ed25519.json').read_text())
@@ -395,6 +406,12 @@ else:
         record = json.loads(Path('/tmp/rsa-sign-restore.json').read_text())
         assert record['result'] == 'PASS' and record['source_disk_absent']
         print('RSA_SIGN_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/slh_signing.py').exists():
+        os.environ['CITADEL_SLH_GO_REFERENCE']='/bin/slh-go-reference'
+        run('python3', '/slh_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/slh-restore.json', '--restore-package', '/package/slh')
+        record=json.loads(Path('/tmp/slh-restore.json').read_text())
+        assert record['result']=='PASS' and record['source_disk_absent']
+        print('SLH_RESTORE_RESULT '+json.dumps(record,separators=(',', ':')),flush=True)
     if Path('/ecdsa_signing.py').exists():
         run('python3', '/ecdsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ecdsa-restore.json', '--restore-package', '/package/ecdsa')
         record = json.loads(Path('/tmp/ecdsa-restore.json').read_text())
@@ -500,6 +517,10 @@ fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     grep '^ECDSA_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ECDSA_GUEST_RESULT //' > "$results/ecdsa.json"
     grep '^ECDSA_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^ECDSA_RESTORE_RESULT //' > "$results/ecdsa-restore.json"
+fi
+if [[ ${CITADEL_VM_SLH:-0} == 1 ]]; then
+    grep '^SLH_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^SLH_GUEST_RESULT //' > "$results/slh.json"
+    grep '^SLH_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^SLH_RESTORE_RESULT //' > "$results/slh-restore.json"
 fi
 if [[ ${CITADEL_VM_ED25519:-0} == 1 ]]; then
     grep '^ED25519_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ED25519_GUEST_RESULT //' > "$results/ed25519.json"

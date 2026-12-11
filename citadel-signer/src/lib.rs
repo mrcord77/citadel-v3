@@ -62,6 +62,8 @@ pub mod dsa;
 #[cfg(feature = "classical-signing")]
 pub mod ed25519;
 pub mod error;
+#[cfg(feature = "slh-signing")]
+pub mod slh;
 pub mod wire;
 
 // Convenient re-exports

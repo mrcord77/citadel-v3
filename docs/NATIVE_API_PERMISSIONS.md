@@ -137,3 +137,5 @@ An operator can enable an additional shared concurrency limit for explicitly
 assigned tenant credentials. See [Native API request limits](REQUEST_LIMITS.md#shared-tenant-concurrency)
 for membership, denial responses and restart behavior. Authentication and
 resource permissions still apply to each credential separately.
+
+The opt-in [SLH-DSA software profile](SLH_DSA_SOFTWARE.md) uses the existing Sign permission and payload-bound, execution-time checked capability on sign-message. Manage and domain constraints still govern creation and lifecycle; Read governs public export. It adds no permission bypass and accepts neither prehash nor caller context.

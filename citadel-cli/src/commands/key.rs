@@ -263,6 +263,9 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "rsapss3072sha256" | "rsa-sign-pss-3072-sha256" => Some(KeyType::RsaPss3072Sha256),
         "rsapkcs13072sha256" | "rsa-sign-pkcs1-3072-sha256" => Some(KeyType::RsaPkcs13072Sha256),
         "ed25519" | "ec-sign-ed25519" => Some(KeyType::Ed25519),
+        "slhdsasha2128s" | "slh-dsa-sha2-128s" if cfg!(feature = "slh-signing") => {
+            Some(KeyType::SlhDsaSha2128s)
+        }
         "rsaoaep3072sha256" | "rsa-decrypt-oaep-3072-sha256" => Some(KeyType::RsaOaep3072Sha256),
         "signing" | "sign" => Some(KeyType::Signing),
         "mac" | "hmac" => Some(KeyType::Mac),

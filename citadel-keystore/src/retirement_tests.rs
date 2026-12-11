@@ -112,7 +112,7 @@ async fn classical_retirement_preserves_tombstone_after_stale_metadata_restore(k
         .await
         .authorize_sign(fixture.key.as_str(), None, &payload)
         .unwrap();
-    let signed = if kind == KeyType::Ed25519 {
+    let signed = if matches!(kind, KeyType::Ed25519 | KeyType::SlhDsaSha2128s) {
         fixture.store.sign_message_authorized(&cap, &payload).await
     } else {
         fixture.store.sign_digest_authorized(&cap, &payload).await
@@ -144,7 +144,7 @@ async fn classical_retirement_preserves_tombstone_after_stale_metadata_restore(k
         .await
         .authorize_sign(fixture.key.as_str(), None, &payload)
         .unwrap();
-    let denied = if kind == KeyType::Ed25519 {
+    let denied = if matches!(kind, KeyType::Ed25519 | KeyType::SlhDsaSha2128s) {
         fixture.store.sign_message_authorized(&cap, &payload).await
     } else {
         fixture.store.sign_digest_authorized(&cap, &payload).await
@@ -570,4 +570,13 @@ async fn rsa_signing_retains_permanent_denials() {
         KeyType::RsaPkcs13072Sha256,
     )
     .await;
+}
+
+#[cfg(feature = "slh-signing")]
+#[tokio::test]
+async fn slh_retained_lifecycle() {
+    #[cfg(feature = "slh-signing")]
+    let _slh_test_guard = crate::keystore::slh_sign::TEST_LOCK.lock().await;
+    classical_retirement_preserves_tombstone_after_stale_metadata_restore(KeyType::SlhDsaSha2128s)
+        .await;
 }

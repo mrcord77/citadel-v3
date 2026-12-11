@@ -18,6 +18,7 @@ name = "hash-apikey"
 path = "src/hash_apikey.rs"
 
 [features]
+slh-signing = ["citadel-keystore/slh-signing"]
 hqc-records = ["kem-records", "citadel-envelope/experimental-hqc-records"]
 kem-records = ["dep:x-wing", "dep:hyper", "dep:hyper-util", "citadel-envelope/record-aead"]
 mlkem-native = ["citadel-envelope/mlkem-native"]

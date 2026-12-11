@@ -95,6 +95,7 @@ impl Keystore {
                 | KeyType::EcdsaSecp256k1
                 | KeyType::RsaPss3072Sha256
                 | KeyType::RsaPkcs13072Sha256
+                | KeyType::SlhDsaSha2128s
                 | KeyType::Ed25519
                 | KeyType::RsaOaep3072Sha256
         ) || meta.versions.iter().any(|v| {
@@ -277,6 +278,7 @@ impl Keystore {
                 | KeyType::EcdsaSecp256k1
                 | KeyType::RsaPss3072Sha256
                 | KeyType::RsaPkcs13072Sha256
+                | KeyType::SlhDsaSha2128s
                 | KeyType::Ed25519
                 | KeyType::RsaOaep3072Sha256
         ) || meta.versions.iter().any(|v| {

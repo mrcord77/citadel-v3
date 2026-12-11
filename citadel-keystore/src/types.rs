@@ -114,6 +114,8 @@ pub enum KeyType {
     RsaPkcs13072Sha256,
     /// Pure Ed25519 message-signing key, wrapped under a KEK.
     Ed25519,
+    /// Opt-in pure SLH-DSA-SHA2-128s software message signing.
+    SlhDsaSha2128s,
     /// Software RSA3072 OAEP decryption with SHA256 and MGF1-SHA256.
     RsaOaep3072Sha256,
     /// HMAC SHA-2 key with an immutable digest, wrapped under a KEK.
@@ -140,6 +142,7 @@ impl fmt::Display for KeyType {
             KeyType::RsaPss3072Sha256 => write!(f, "RSA-PSS-3072-SHA256"),
             KeyType::RsaPkcs13072Sha256 => write!(f, "RSA-PKCS1-3072-SHA256"),
             KeyType::Ed25519 => write!(f, "ED25519"),
+            KeyType::SlhDsaSha2128s => write!(f, "SLH-DSA-SHA2-128S"),
             KeyType::RsaOaep3072Sha256 => write!(f, "RSA-OAEP-3072-SHA256"),
             KeyType::Mac => write!(f, "MAC"),
             KeyType::Symmetric => write!(f, "SYMMETRIC"),

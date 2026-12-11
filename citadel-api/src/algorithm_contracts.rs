@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 /// These IDs describe existing native operations, independently of root custody.
 /// Optional provider services have their own capability discovery boundaries.
 pub(super) async fn algorithms() -> Json<serde_json::Value> {
-    Json(serde_json::json!({
+    let mut contract = serde_json::json!({
         "scope": "native-keystore",
         "algorithms": [
             {"id":"rsa-decrypt-oaep-3072-sha256","purposes":["asymmetric-decrypt"],"format":"RFC-8017-OAEP",
@@ -57,7 +57,17 @@ pub(super) async fn algorithms() -> Json<serde_json::Value> {
              "public_key_formats":["FIPS-204-raw","SubjectPublicKeyInfo-DER","SubjectPublicKeyInfo-PEM"],
              "public_key_bytes":1952, "signature_bytes":3309, "generation":true}
         ]
-    }))
+    });
+    if cfg!(feature = "slh-signing") {
+        contract["algorithms"].as_array_mut().expect("static array").push(serde_json::json!({
+            "id":"slh-dsa-sha2-128s", "purposes":["asymmetric-sign"], "format":"FIPS-205-raw",
+            "operations":["sign-message","public-key"], "message_semantics":"pure SLH-DSA, fixed empty context, no prehash",
+            "max_message_bytes":65536,"public_key_bytes":32,"signature_bytes":7856,
+            "public_key_formats":["FIPS-205-raw","SubjectPublicKeyInfo-DER","SubjectPublicKeyInfo-PEM"],
+            "software_jobs_per_process":2,"queue":false,"generation":true
+        }));
+    }
+    Json(contract)
 }
 
 fn unavailable() -> Response {
@@ -119,12 +129,15 @@ pub(super) async fn public_key(
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     let classical = meta.key_type.ecdsa_algorithm();
+    let slh =
+        cfg!(feature = "slh-signing") && meta.key_type == citadel_keystore::KeyType::SlhDsaSha2128s;
     let ed25519 = meta.key_type == citadel_keystore::KeyType::Ed25519;
     let rsa_decrypt = meta.key_type == citadel_keystore::KeyType::RsaOaep3072Sha256;
     let rsa_sign = meta.key_type.rsa_sign_algorithm();
     let rsa = rsa_decrypt || rsa_sign.is_some();
     if (meta.key_type != citadel_keystore::KeyType::Signing
         && classical.is_none()
+        && !slh
         && !ed25519
         && !rsa)
         || !matches!(meta.state, KeyState::Active | KeyState::Rotated)
@@ -154,6 +167,7 @@ pub(super) async fn public_key(
     let bytes = match hex::decode(&key.public_key_hex) {
         Ok(bytes)
             if classical.is_some_and(|algorithm| algorithm.valid_public_der(&bytes))
+                || (slh && slh_raw(&bytes).is_some())
                 || (ed25519 && citadel_signer::ed25519::raw_public_key(&bytes).is_ok())
                 || (rsa && citadel_keystore::keystore::rsa_oaep::valid_public_der(&bytes))
                 || (meta.key_type == citadel_keystore::KeyType::Signing && bytes.len() == 1952) =>
@@ -163,7 +177,7 @@ pub(super) async fn public_key(
         _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     let mut response = serde_json::json!({
-        "key_id":key_id, "version":version, "purpose":if rsa_decrypt { "asymmetric-decrypt" } else { "asymmetric-sign" }, "algorithm":if rsa_decrypt { "rsa-decrypt-oaep-3072-sha256" } else if let Some(algorithm) = rsa_sign { algorithm.id() } else if ed25519 { "ec-sign-ed25519" } else { classical.map_or("ml-dsa-65", |alg| alg.id()) }
+        "key_id":key_id, "version":version, "purpose":if rsa_decrypt { "asymmetric-decrypt" } else { "asymmetric-sign" }, "algorithm":if rsa_decrypt { "rsa-decrypt-oaep-3072-sha256" } else if let Some(algorithm) = rsa_sign { algorithm.id() } else if slh { "slh-dsa-sha2-128s" } else if ed25519 { "ec-sign-ed25519" } else { classical.map_or("ml-dsa-65", |alg| alg.id()) }
     });
     let requested = query.format.unwrap_or(if classical.is_some() || rsa {
         Format::SpkiDer
@@ -174,6 +188,12 @@ pub(super) async fn public_key(
         Format::Raw if classical.is_some() || rsa => {
             return StatusCode::BAD_REQUEST.into_response()
         }
+        Format::Raw if slh => {
+            let Some(raw) = slh_raw(&bytes) else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
+            ("FIPS-205-raw", raw)
+        }
         Format::Raw if ed25519 => {
             let Ok(raw) = citadel_signer::ed25519::raw_public_key(&bytes) else {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -182,7 +202,7 @@ pub(super) async fn public_key(
         }
         Format::Raw => ("FIPS-204-raw", bytes),
         Format::SpkiDer | Format::SpkiPem => {
-            let der = if classical.is_some() || ed25519 || rsa {
+            let der = if classical.is_some() || ed25519 || slh || rsa {
                 bytes
             } else {
                 let Ok(der) = citadel_signer::dsa::public_key_spki_der(&bytes) else {
@@ -216,4 +236,18 @@ pub(super) async fn public_key(
         response["public_key_hex"] = hex::encode(payload).into();
     }
     Json(response).into_response()
+}
+
+fn slh_raw(der: &[u8]) -> Option<Vec<u8>> {
+    #[cfg(feature = "slh-signing")]
+    {
+        citadel_signer::slh::raw_public_key(der)
+            .ok()
+            .map(|raw| raw.to_vec())
+    }
+    #[cfg(not(feature = "slh-signing"))]
+    {
+        let _ = der;
+        None
+    }
 }

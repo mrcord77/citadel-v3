@@ -39,7 +39,7 @@ async fn sign_classical_fixture(
         .await
         .authorize_sign(id.as_str(), None, payload)
         .unwrap();
-    if kind == KeyType::Ed25519 {
+    if matches!(kind, KeyType::Ed25519 | KeyType::SlhDsaSha2128s) {
         ks.sign_message_authorized(&cap, payload).await
     } else {
         ks.sign_digest_authorized(&cap, payload).await
@@ -655,5 +655,14 @@ async fn rsa_signing_retains_permanent_denials() {
     classical_destruction_denies_signing_after_stale_metadata_restore(KeyType::RsaPss3072Sha256)
         .await;
     classical_destruction_denies_signing_after_stale_metadata_restore(KeyType::RsaPkcs13072Sha256)
+        .await;
+}
+
+#[cfg(feature = "slh-signing")]
+#[tokio::test]
+async fn slh_retained_lifecycle() {
+    #[cfg(feature = "slh-signing")]
+    let _slh_test_guard = crate::keystore::slh_sign::TEST_LOCK.lock().await;
+    classical_destruction_denies_signing_after_stale_metadata_restore(KeyType::SlhDsaSha2128s)
         .await;
 }
