@@ -40,7 +40,7 @@ def run(api,cli,root,openssl='openssl',include_slh=False):
  for name,var in [('journal','CITADEL_REVOCATION_DIR'),('checkpoint','CITADEL_CHECKPOINT_DIR')]:
   (root/name).mkdir();env[var]=str(root/name)
  subprocess.run([cli,'backup','init-revocations'],env=dict(env,CITADEL_DATA_DIR=str(data)),check=True,capture_output=True)
- http=[];results=[];profiles=PROFILES+((SLH,) if include_slh else ())
+ http=[];results=[];status_polls=[];profiles=PROFILES+((SLH,) if include_slh else ())
  def call(method,path,body=None,token=None,operation=None,codes=(200,)):
   code,value=request(port,method,path,admin if token is None else token,body,operation,timeout=120)
   http.append(dict(method=method,path=path,status=code));assert code in codes,(http[-1],value,codes)
@@ -55,7 +55,20 @@ def run(api,cli,root,openssl='openssl',include_slh=False):
  def entry(op):return ledger().get(index(op))
  def fingerprint(kid):return hashlib.sha256(json.dumps(json.loads((data/'keys'/f'{kid}.json').read_text())['versions'],sort_keys=True).encode()).hexdigest()
  def status(op,token=None,codes=(200,)):
-  return call('GET','/api/v2/kms/key-creation-operations/'+op,token=manager if token is None else token,codes=codes)
+  # Creation status intentionally fails closed while a healthy audit append owns
+  # the chain lock. /health readiness does not promise that lock is idle.
+  # Retry only the documented audit-unavailable response; never restart or repair
+  # between attempts, so a latched append failure still fails this control.
+  attempts=[];deadline=time.monotonic()+5
+  while True:
+   value=call('GET','/api/v2/kms/key-creation-operations/'+op,token=manager if token is None else token,codes=codes+((503,) if codes==(200,) else ()))
+   code=http[-1]['status'];attempts.append(code)
+   if code==503:print(json.dumps(dict(control='creation-status-availability',operation=op,attempt=len(attempts),status=code,response=value)),flush=True)
+   if code!=503:
+    status_polls.append(dict(operation=op,attempts=attempts));return value
+   assert value.get('error')=='audit persistence busy; retry status polling',(op,attempts,value)
+   if time.monotonic()>=deadline:raise AssertionError(('audit did not recover without restart',op,attempts,value))
+   time.sleep(.05)
  def functional(kid,kind,digest):
   call('POST',f'/api/keys/{kid}/activate',{})
   message=b'G13 recovered native signing\x00\xff';path,body=signing_input(kid,kind,message,digest)
@@ -120,7 +133,10 @@ def run(api,cli,root,openssl='openssl',include_slh=False):
     if audit.is_fifo():audit.unlink()
     saved.rename(audit)
   with server_process(api,data,env) as (port,_):
+   catalog_before_status=(data/'resource-collections.json').read_bytes()
    reserved=status(op);assert reserved['status']=='reserved' and reserved['result'] is None
+   assert (data/'resource-collections.json').read_bytes()==catalog_before_status,'status polling changed durable reservation'
+   assert fingerprint(cut['key_id'])==cut['material_sha256'],'status polling changed retained key material'
    assert call('POST','/api/keys',body,manager,op,codes=(201,))['key_id']==cut['key_id']
    assert fingerprint(cut['key_id'])==cut['material_sha256']
    assert status(op)['result']=={'key_id':cut['key_id']}
@@ -134,7 +150,7 @@ def run(api,cli,root,openssl='openssl',include_slh=False):
    assert fingerprint(result['lost_key_id'])==result['lost_material_sha256']
   call('DELETE','/api/auth/keys/'+principal)
   for _,tag,_ in profiles:status('parallel-'+tag,manager,(401,))
- return dict(result='PASS',profiles=[p[0] for p in profiles],observations=results,http=http,
+ return dict(result='PASS',profiles=[p[0] for p in profiles],observations=results,http=http,status_polls=status_polls,
              limits='Single native software writer; real process cuts and restart, no fresh-VM backup restore or independent-host claim. SLH requires opted-in binary and independently capable OpenSSL.')
 
 if __name__=='__main__':

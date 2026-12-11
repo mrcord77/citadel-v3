@@ -3,6 +3,45 @@
 //! HTTP credential authentication, admission and required audit health checks.
 use super::*;
 
+/// Status polling is nonblocking: a contended healthy audit lock is temporary
+/// unavailability, rather than evidence of a failed append. Other endpoints keep
+/// their existing opaque failure behavior.
+fn audit_availability_message(kind: std::io::ErrorKind, polling_creation: bool) -> &'static str {
+    if polling_creation && kind == std::io::ErrorKind::WouldBlock {
+        "audit persistence busy; retry status polling"
+    } else {
+        "audit persistence unavailable; operator recovery required"
+    }
+}
+
+#[cfg(test)]
+mod audit_availability_tests {
+    use super::audit_availability_message;
+    use std::io::ErrorKind;
+
+    #[test]
+    fn only_busy_creation_status_is_retryable() {
+        assert_eq!(
+            audit_availability_message(ErrorKind::WouldBlock, true),
+            "audit persistence busy; retry status polling"
+        );
+        for kind in [
+            ErrorKind::Other,
+            ErrorKind::PermissionDenied,
+            ErrorKind::InvalidData,
+        ] {
+            assert_eq!(
+                audit_availability_message(kind, true),
+                "audit persistence unavailable; operator recovery required"
+            );
+        }
+        assert_eq!(
+            audit_availability_message(ErrorKind::WouldBlock, false),
+            "audit persistence unavailable; operator recovery required"
+        );
+    }
+}
+
 /// Report audit storage failures explicitly and withhold successful responses
 /// (including decrypted plaintext) when an audit append failed during the request.
 pub(super) async fn audit_health_middleware(
@@ -10,14 +49,14 @@ pub(super) async fn audit_health_middleware(
     request: Request,
     next: Next,
 ) -> Response {
-    fn unavailable(error: std::io::Error) -> Response {
+    fn unavailable(error: std::io::Error, polling_creation: bool) -> Response {
         if error.kind() != std::io::ErrorKind::WouldBlock {
             tracing::error!(%error, "audit persistence unavailable; request failed");
         }
         (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(ApiError {
-                error: "audit persistence unavailable; operator recovery required".into(),
+                error: audit_availability_message(error.kind(), polling_creation).into(),
                 request_id: Some(new_request_id()),
             }),
         )
@@ -38,11 +77,11 @@ pub(super) async fn audit_health_middleware(
         }
     };
     if let Err(error) = check_health() {
-        return unavailable(error);
+        return unavailable(error, polling_creation);
     }
     let response = next.run(request).await;
     if let Err(error) = check_health() {
-        return unavailable(error);
+        return unavailable(error, polling_creation);
     }
     response
 }
