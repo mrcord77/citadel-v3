@@ -1,4 +1,4 @@
-﻿"""Functional stale-backup/relaxed-policy test for independently retained signing budgets.
+"""Functional stale-backup/relaxed-policy test for independently retained signing budgets.
 
 Requires the operator policy loader plus the generic retained signing reservation.
 A baseline without that reservation is expected to FAIL, not to be reported as a pass.
@@ -13,7 +13,25 @@ import secrets
 import subprocess
 import tempfile
 
-from ed25519_signing import request
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+
+def request(port, method, path, token, body):
+    req = Request(f'http://127.0.0.1:{port}{path}', method=method,
+                  headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
+                  data=None if body is None else json.dumps(body).encode())
+    try:
+        response = urlopen(req, timeout=120)
+    except HTTPError as error:
+        response = error
+    with response:
+        raw = response.read()
+        try:
+            value = json.loads(raw or b'null')
+        except json.JSONDecodeError:
+            value = raw.decode('utf8')
+        return response.status, value
 from replica_revocation import server
 
 PROFILES = (
