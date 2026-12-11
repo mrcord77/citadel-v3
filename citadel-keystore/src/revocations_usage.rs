@@ -1,24 +1,26 @@
-//! Independently retained, monotonic AES invocation reservations.
+//! Independently retained, monotonic AES invocation and ML-DSA signing counts.
 use super::*;
 
 const HARD_LIMIT: u64 = 1u64 << 32;
 
+pub(crate) type ManagedAesUsage = RetainedUsage<HARD_LIMIT>;
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ManagedAesUsage {
+pub(crate) struct RetainedUsage<const MAXIMUM: u64> {
     used: u64,
     limit: u64,
 }
 
-impl ManagedAesUsage {
+impl<const MAXIMUM: u64> RetainedUsage<MAXIMUM> {
     pub(super) fn valid(&self) -> bool {
-        self.used <= HARD_LIMIT && (1..=HARD_LIMIT).contains(&self.limit)
+        self.used <= MAXIMUM && (1..=MAXIMUM).contains(&self.limit)
     }
 
     /// A lower retained limit cannot be raised by restoring old policy or metadata.
     pub(crate) fn reserve(&mut self, observed: u64, limit: u64) -> io::Result<Option<u64>> {
-        if observed > HARD_LIMIT || !(1..=HARD_LIMIT).contains(&limit) {
-            return Err(invalid("invalid managed AES usage or limit"));
+        if observed > MAXIMUM || !(1..=MAXIMUM).contains(&limit) {
+            return Err(invalid("invalid retained usage or limit"));
         }
         self.limit = if self.limit == 0 {
             limit
@@ -35,6 +37,39 @@ impl ManagedAesUsage {
 }
 
 impl Revocations {
+    pub(crate) fn reserve_mldsa_usage(
+        &self,
+        id: &str,
+        observed: u64,
+        limit: Option<u64>,
+    ) -> io::Result<Option<u64>> {
+        if !canonical_hex(id, 32) {
+            return Err(invalid("invalid signing key ID"));
+        }
+        let _guard = self.lock(true)?;
+        let mut cp = self.checkpoint()?;
+        let history = self.checked(&cp)?;
+        if history.terminal.contains_key(id) || history.requests.contains(id) {
+            return Err(invalid("signing key denied by retained history"));
+        }
+        if cp.deployment.is_empty() {
+            cp.deployment = history.deployment.clone();
+        }
+        // An unbounded key with no retained limit keeps its existing metadata accounting.
+        if limit.is_none() && !cp.mldsa_usage.contains_key(id) {
+            return Ok(observed.checked_add(1));
+        }
+        if limit == Some(0) {
+            return Ok(None);
+        }
+        let result = cp
+            .mldsa_usage
+            .entry(id.to_owned())
+            .or_default()
+            .reserve(observed, limit.unwrap_or(u64::MAX))?;
+        self.write_checkpoint(&cp, false)?;
+        Ok(result)
+    }
     pub(crate) fn reserve_managed_aes_usage(
         &self,
         id: &str,
@@ -121,6 +156,28 @@ mod tests {
         assert_eq!(
             retained.reserve_managed_aes_usage(id, 0, 5).unwrap(),
             Some(3)
+        );
+    }
+
+    #[test]
+    fn distinct_mldsa_clients_share_one_retained_limit() {
+        let (_root, authority, _) = authority();
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut results: Vec<_> = (0..12)
+            .map(|_| {
+                let client = authority.clone();
+                std::thread::spawn(move || client.reserve_mldsa_usage(id, 0, Some(5)).unwrap())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|t| t.join().unwrap())
+            .collect();
+        results.sort_unstable();
+        assert_eq!(results, vec![1, 2, 3, 4, 5]);
+        assert_eq!(authority.reserve_mldsa_usage(id, 0, None).unwrap(), None);
+        assert_eq!(
+            authority.reserve_managed_aes_usage(id, 0, 1).unwrap(),
+            Some(1)
         );
     }
 

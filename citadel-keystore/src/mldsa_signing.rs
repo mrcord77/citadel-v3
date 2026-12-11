@@ -323,10 +323,14 @@ impl Keystore {
         self.check_execution_freshness(authorization)
             .await
             .map_err(SignError)?;
-        meta.usage_count = meta
-            .usage_count
-            .checked_add(1)
-            .ok_or_else(|| SignError("usage counter exhausted".into()))?;
+        let limit = self
+            .effective_policy_for(&meta)
+            .and_then(|p| p.max_usage_count);
+        meta.usage_count = self
+            .storage
+            .reserve_mldsa_usage(key_id, meta.usage_count, limit)
+            .map_err(|e| SignError(e.to_string()))?
+            .ok_or_else(|| SignError("keystore denied: signing usage exhausted".into()))?;
         meta.updated_at = Timestamp::now();
         self.storage
             .put(&meta)
@@ -437,5 +441,57 @@ impl Keystore {
         .map_err(|e| VerifyError(e.to_string()))?;
 
         Ok(valid)
+    }
+}
+
+#[cfg(test)]
+mod retained_budget_tests {
+    use super::*;
+    use crate::{FileBackend, InMemoryAuditSink};
+
+    #[tokio::test]
+    async fn retained_mldsa_budget_survives_stale_native_rows_and_relaxed_policy() {
+        let (_root, authority, _) = crate::revocations::credential_tests::authority();
+        let keys = tempfile::tempdir().unwrap();
+        let source = Arc::new(FileBackend::with_test_authority(
+            &keys.path().join("data/keys"),
+            authority.clone(),
+        ));
+        let mut signer =
+            Keystore::with_master_key(source.clone(), Arc::new(InMemoryAuditSink::new()), [13; 32]);
+        let mut policy = KeyPolicy::default_dek();
+        policy.id = PolicyId::new("invoice-signing-budget");
+        policy.max_usage_count = Some(2);
+        policy.applies_to = vec![KeyType::Signing];
+        policy.rotation_triggers.clear();
+        signer.register_policy(policy.clone());
+        let mut parent = None;
+        for kind in [KeyType::Root, KeyType::Domain, KeyType::KeyEncrypting] {
+            let next = signer.generate("parent", kind, None, parent).await.unwrap();
+            signer.activate(&next).await.unwrap();
+            parent = Some(next);
+        }
+        let id = signer
+            .generate_signing_key("invoice", Some(policy.id.clone()), parent.unwrap())
+            .await
+            .unwrap();
+        signer.activate(&id).await.unwrap();
+        let old = source.get(&id).unwrap().unwrap();
+        let msg = b"invoice 731 for USD 26.40";
+        let signed = signer.sign(&id, msg).await.unwrap();
+        assert!(signer.verify_signature(&id, msg, &signed).await.unwrap());
+        drop(signer);
+        // Replace the recoverable row with the exact pre-signing state, as in a stale restore.
+        source.put(&old).unwrap();
+        let mut restored =
+            Keystore::with_master_key(source.clone(), Arc::new(InMemoryAuditSink::new()), [13; 32]);
+        policy.max_usage_count = None;
+        restored.register_policy(policy);
+        let second = restored.sign(&id, msg).await.unwrap();
+        assert!(restored.verify_signature(&id, msg, &second).await.unwrap());
+        assert_eq!(source.get(&id).unwrap().unwrap().usage_count, 2);
+        source.put(&old).unwrap();
+        assert!(restored.sign(&id, msg).await.is_err());
+        assert!(restored.verify_signature(&id, msg, &signed).await.unwrap());
     }
 }

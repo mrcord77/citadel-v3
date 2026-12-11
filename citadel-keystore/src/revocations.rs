@@ -157,6 +157,8 @@ struct Checkpoint {
     destroyed_versions: BTreeMap<String, BTreeSet<u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     managed_aes_usage: BTreeMap<String, ManagedAesUsage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    mldsa_usage: BTreeMap<String, usage::RetainedUsage<{ u64::MAX }>>,
 }
 
 fn canonical_hex(value: &str, len: usize) -> bool {
@@ -243,6 +245,7 @@ impl Revocations {
                 credential_policy_digests: BTreeMap::new(),
                 destroyed_versions: BTreeMap::new(),
                 managed_aes_usage: BTreeMap::new(),
+                mldsa_usage: BTreeMap::new(),
             });
         }
         let cp: Checkpoint = serde_json::from_str(&raw)?;
@@ -262,6 +265,10 @@ impl Revocations {
                 .destroyed_versions
                 .iter()
                 .any(|(id, versions)| !canonical_hex(id, 32) || versions.contains(&0))
+            || cp
+                .mldsa_usage
+                .iter()
+                .any(|(id, usage)| !canonical_hex(id, 32) || !usage.valid())
             || cp
                 .managed_aes_usage
                 .iter()
@@ -540,6 +547,7 @@ impl Revocations {
                 revoked_credentials: BTreeSet::new(),
                 credential_policy_digests: BTreeMap::new(),
                 managed_aes_usage: BTreeMap::new(),
+                mldsa_usage: BTreeMap::new(),
             },
             true,
         )
