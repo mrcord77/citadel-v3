@@ -45,7 +45,7 @@ struct Catalog {
     creations: BTreeMap<
         String,
         citadel_keystore::keystore::reserved_generation::CreationReservation<
-            citadel_keystore::keystore::reserved_generation::NativeDekRequest,
+            citadel_keystore::keystore::reserved_generation::NativeCreationRequest,
         >,
     >,
     resources: BTreeMap<String, Resource>,
