@@ -107,6 +107,7 @@ impl From<KeyType> for KeyRole {
             KeyType::DataEncrypting => KeyRole::Dek,
             KeyType::HybridIdentity => KeyRole::HybridIdentityKey,
             KeyType::Signing
+            | KeyType::MlDsa87
             | KeyType::EcdsaP256
             | KeyType::EcdsaP384
             | KeyType::EcdsaSecp256k1

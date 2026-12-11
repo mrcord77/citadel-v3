@@ -121,6 +121,7 @@ pub(crate) fn native_leaf(metadata: &crate::KeyMetadata) -> bool {
         metadata.key_type,
         KeyType::DataEncrypting
             | KeyType::Signing
+            | KeyType::MlDsa87
             | KeyType::Mac
             | KeyType::EcdsaP256
             | KeyType::EcdsaP384

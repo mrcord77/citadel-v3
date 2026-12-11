@@ -380,4 +380,5 @@ mod mldsa_policy_contract {
         }
     }
     include!("cna_version_tests.rs");
+    include!("mldsa87_tests.rs");
 }

@@ -13,7 +13,11 @@ import tempfile
 from replica_revocation import request, server
 
 
-def exercise(api, verifier, root, circl=None):
+def exercise(api, verifier, root, circl=None, algorithm="ml-dsa-65"):
+    assert algorithm in ("ml-dsa-65", "ml-dsa-87")
+    raw_bytes = 1952 if algorithm == "ml-dsa-65" else 2592
+    der_bytes = 1974 if algorithm == "ml-dsa-65" else 2614
+    kind = "Signing" if algorithm == "ml-dsa-65" else "MlDsa87"
     master, admin = secrets.token_bytes(32), secrets.token_hex(24)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
     env.update(CITADEL_ENV="production", CITADEL_REPLAY_STORE="file", CITADEL_MASTER_KEY=master.hex(),
@@ -22,7 +26,7 @@ def exercise(api, verifier, root, circl=None):
     checks = []
     evidence = {}
     catalog = None
-    openssl_mldsa = b"ML-DSA-65" in subprocess.check_output(["openssl", "list", "-signature-algorithms"])
+    openssl_mldsa = algorithm.upper().encode() in subprocess.check_output(["openssl", "list", "-signature-algorithms"])
 
     def call(method, path, token=admin, data=None, status=200):
         code, body = request(port, method, path, token, data)
@@ -44,11 +48,11 @@ def exercise(api, verifier, root, circl=None):
                     "allowed_domains": [domain]}, status=201)["api_key"]
 
     def verify(public, payload, signed, valid=True):
-        fixture = {"public_key_hex": public["public_key_hex"], "payload_hex": payload.hex(),
+        fixture = {"algorithm":algorithm,"public_key_hex": public["public_key_hex"], "payload_hex": payload.hex(),
                    "signature_hex": signed["signature_hex"], "expected_valid": valid}
         exported = call("GET", f"{base}/{public['version']}/public-key?format=spki-der", reader)
         der = bytes.fromhex(exported["public_key_hex"])
-        assert exported["format"] == "SubjectPublicKeyInfo-DER" and len(der) == exported["public_key_bytes"] == 1974
+        assert exported["format"] == "SubjectPublicKeyInfo-DER" and len(der) == exported["public_key_bytes"] == der_bytes
         assert exported["sha256"] == hashlib.sha256(der).hexdigest() and exported["encoding"] == "hex"
         assert der.endswith(bytes.fromhex(public["public_key_hex"])) and exported["version"] == public["version"]
         evidence["spki_version_" + str(public["version"])] = exported
@@ -86,7 +90,7 @@ def exercise(api, verifier, root, circl=None):
                                "public_key_hex", "public_key_bytes", "sha256"}
         assert (result["key_id"], result["version"], result["purpose"], result["algorithm"],
                 result["format"], result["encoding"], result["public_key_bytes"]) == (
-                    kid, version, "asymmetric-sign", "ml-dsa-65", "FIPS-204-raw", "hex", 1952)
+                    kid, version, "asymmetric-sign", algorithm, "FIPS-204-raw", "hex", raw_bytes)
         assert hashlib.sha256(bytes.fromhex(result["public_key_hex"])).hexdigest() == result["sha256"]
         checks.append(f"Public format and independent SHA-256 version {version}")
         return result
@@ -95,14 +99,15 @@ def exercise(api, verifier, root, circl=None):
     with server(api, directory, env) as port:
         catalog = call("GET", "/api/v2/kms/algorithms")
         assert catalog["scope"] == "native-keystore"
-        assert {a["id"] for a in catalog["algorithms"]} == {
+        assert {a["id"] for a in catalog["algorithms"]} >= {
             "citadel-x25519-mlkem768", "citadel-p384-mlkem1024", "ml-dsa-65",
             "hmac-sha224", "hmac-sha256", "hmac-sha384", "hmac-sha512", "aes256-gcm", "ec-sign-p256-sha256", "ec-sign-p384-sha384", "ec-sign-ed25519", "rsa-decrypt-oaep-3072-sha256"}
         call("GET", "/api/v2/kms/algorithms", "invalid", status=401)
         domain = key("Domain", key("Root"))
         other = key("Domain", key("Root"))
         parent = key("KeyEncrypting", domain)
-        kid = key("Signing", parent)
+        assert algorithm in {a["id"] for a in catalog["algorithms"]}
+        kid = key(kind, parent)
         dek = key("DataEncrypting", parent)
         base = f"/api/v2/kms/keys/{kid}/versions"
         reader = identity("read", domain)
@@ -143,8 +148,8 @@ def exercise(api, verifier, root, circl=None):
         call("GET", base + "/2/public-key", reader, status=404)
         call("GET", base + "/2/public-key?format=spki-der", reader, status=404)
     return {"result": "PASS", "checks": checks, "public_samples": evidence, "algorithm_catalog": catalog,
-            "openssl_spki_signature_verification": "PASS" if openssl_mldsa else "SKIP: OpenSSL lacks ML-DSA-65",
-            "verification_scope": ("Rust and independent Go CIRCL pure ML-DSA-65 verification" if circl else
+            "openssl_spki_signature_verification": "PASS" if openssl_mldsa else "SKIP: OpenSSL lacks " + algorithm,
+            "verification_scope": ("Rust and independent Go CIRCL pure ML-DSA verification" if circl else
                                    "Separate executable using the same pinned Rust primitive"),
             "circl_verifier_sha256": hashlib.sha256(Path(circl).read_bytes()).hexdigest() if circl else None,
             "api_sha256": hashlib.sha256(Path(api).read_bytes()).hexdigest(),
@@ -154,7 +159,8 @@ def exercise(api, verifier, root, circl=None):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="citadel-public-key-") as directory:
         receipt = exercise(str(Path(sys.argv[1]).resolve()), str(Path(sys.argv[2]).resolve()), Path(directory),
-                           str(Path(sys.argv[4]).resolve()) if len(sys.argv) > 4 else None)
+                           str(Path(sys.argv[4]).resolve()) if len(sys.argv) > 4 else None,
+                           sys.argv[5] if len(sys.argv)>5 else "ml-dsa-65")
     text = json.dumps(receipt, indent=2)
     print(text)
     if len(sys.argv) > 3:

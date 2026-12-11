@@ -1168,6 +1168,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         }
         "rsaoaep3072sha256" | "rsa-decrypt-oaep-3072-sha256" => Some(KeyType::RsaOaep3072Sha256),
         "signing" | "sign" => Some(KeyType::Signing),
+        "mldsa87" | "ml-dsa-87" => Some(KeyType::MlDsa87),
         "mac" | "hmac" => Some(KeyType::Mac),
         "symmetric" | "aes" => Some(KeyType::Symmetric),
         "raw-aes128-gcm" | "rawaes128gcm" => Some(KeyType::RawAes128Gcm),
@@ -1449,6 +1450,7 @@ async fn generate_key(
         KeyType::KeyEncrypting => Operation::CreateKek,
         KeyType::DataEncrypting | KeyType::HybridIdentity => Operation::CreateDek,
         KeyType::Signing
+        | KeyType::MlDsa87
         | KeyType::EcdsaP256
         | KeyType::EcdsaP384
         | KeyType::EcdsaSecp256k1
@@ -2048,7 +2050,7 @@ async fn get_verifying_key(
 
     match lookup_readable_key_or_deny(&state, &auth, &key_id).await {
         Ok(meta) => {
-            if meta.key_type != citadel_keystore::KeyType::Signing {
+            if meta.key_type.mldsa_algorithm().is_none() {
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(ApiError {
@@ -2077,7 +2079,7 @@ async fn get_verifying_key(
                         "state": format!("{}", meta.state),
                         "verifying_key_hex": vk_hex,
                         "verifying_key_bytes": vk_bytes.len(),
-                        "suite": "ml-dsa-65",
+                        "suite": meta.key_type.mldsa_algorithm().expect("validated signing type").id(),
                     })),
                 )
                     .into_response()

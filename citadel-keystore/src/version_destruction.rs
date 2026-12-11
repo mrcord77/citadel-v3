@@ -90,6 +90,7 @@ impl Keystore {
             meta.key_type,
             KeyType::DataEncrypting
                 | KeyType::Signing
+                | KeyType::MlDsa87
                 | KeyType::EcdsaP256
                 | KeyType::EcdsaP384
                 | KeyType::EcdsaSecp256k1
@@ -273,6 +274,7 @@ impl Keystore {
             meta.key_type,
             KeyType::DataEncrypting
                 | KeyType::Signing
+                | KeyType::MlDsa87
                 | KeyType::EcdsaP256
                 | KeyType::EcdsaP384
                 | KeyType::EcdsaSecp256k1

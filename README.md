@@ -40,7 +40,7 @@ Native software RSA3072/OAEP-SHA256 accepts independently encrypted short messag
 
 An optional OpenBao Transit connection can hold the master wrapping key in a separate software service. Citadel checks the configured provider identity before use. A provider outage withholds the record. [External custody and recovery](docs/EXTERNAL_KMS_PROVIDER.md)
 
-Native ML-DSA signing enforces registered purpose, usage and cryptoperiod policies. [Signing policy accounting](docs/MLDSA_POLICY_ACCOUNTING.md). [CNA signing-version semantics](docs/CNA_VERSION_SEMANTICS.md)
+Native ML-DSA signing enforces registered purpose, usage and cryptoperiod policies. [Signing policy accounting](docs/MLDSA_POLICY_ACCOUNTING.md). [CNA signing-version semantics](docs/CNA_VERSION_SEMANTICS.md). [Explicit ML-DSA parameters](docs/MLDSA_PARAMETERS.md)
 
 Software ECDSA keys support P-256/SHA-256, P-384/SHA-384, and secp256k1/SHA-256
 digest signing with standard public-key export. The secp256k1 profile returns low-S
@@ -54,7 +54,7 @@ Domain-scoped record credentials can have immutable validity windows backed by a
 
 The single-writer Linux profile supports delayed destruction of native leaf versions with separate credential approval, a 24-hour review window, explicit due execution and retained version denial during stale recovery. [Version destruction](docs/VERSION_DESTRUCTION.md)
 
-The single-writer Linux profile supports one-shot and recurring software key rotation. An authorized application can keep reading historical records after rotation. Operators can inspect a stopped store and a separately restored backup for child keys that depend on a particular wrapping-key version. Applications can retrieve a retained signing version's public key and verify historical signatures after rotation. [Scheduled rotation](docs/SCHEDULED_ROTATION.md) · [Dependency inspection](docs/NATIVE_DEPENDENCIES.md) · [Native algorithms and public keys](docs/NATIVE_ALGORITHMS.md)
+The single-writer Linux profile supports one-shot and recurring software key rotation. An authorized application can keep reading historical records after rotation. Operators can inspect a stopped store and a separately restored backup for child keys that depend on a particular wrapping-key version. Applications can retrieve a retained signing version's public key and verify historical signatures after rotation. [Scheduled rotation](docs/SCHEDULED_ROTATION.md) Â· [Dependency inspection](docs/NATIVE_DEPENDENCIES.md) Â· [Native algorithms and public keys](docs/NATIVE_ALGORITHMS.md)
 
 | Profile | Protection and dependencies |
 | --- | --- |
@@ -117,10 +117,10 @@ Keep both KEKs active throughout migration. Before retiring the source, finish w
 
 Citadel is dual-licensed:
 
-- **GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)** — for open-source use. Full text in [COPYING](COPYING) / [AGPL-3.0.txt](AGPL-3.0.txt).
-- **Commercial License** — for proprietary or commercial use. See [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md).
+- **GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)** â€” for open-source use. Full text in [COPYING](COPYING) / [AGPL-3.0.txt](AGPL-3.0.txt).
+- **Commercial License** â€” for proprietary or commercial use. See [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md).
 
-AGPL permits commercial use, provided you comply with its terms — including that if you run a modified version as a network service, you make the source available to users of that service. The commercial license is the alternative for organizations that cannot or do not want to comply with those AGPL obligations (for example, embedding Citadel in a closed-source product or service without releasing source).
+AGPL permits commercial use, provided you comply with its terms â€” including that if you run a modified version as a network service, you make the source available to users of that service. The commercial license is the alternative for organizations that cannot or do not want to comply with those AGPL obligations (for example, embedding Citadel in a closed-source product or service without releasing source).
 
 **OpenSSL/AWS-LC linking exception.** When built with the `fips` feature, Citadel links the AWS-LC library, which carries code under the OpenSSL License and the Original SSLeay License (both AGPL-incompatible). An additional permission under AGPL section 7 permits conveying that combined build; see [LICENSE-EXCEPTION](LICENSE-EXCEPTION). The default pure-Rust build links no OpenSSL-licensed code and does not rely on the exception. Third-party attributions are collected in [NOTICE](NOTICE).
 
@@ -128,7 +128,7 @@ Contact: commit@reposignal.io
 
 ## Author
 
-Andre Cordero — andre.cordero36@gmail.com
+Andre Cordero â€” andre.cordero36@gmail.com
 
 
 [Native workload key handles](docs/WORKLOAD_KEY_HANDLES.md) let a scoped workload
