@@ -251,6 +251,16 @@ def run(phase):
             (PROVIDER/'state').mkdir(mode=0o700);os.chown(PROVIDER/'state',PROVIDER_UID,PROVIDER_UID)
             provider=start_provider();alternate=initialize();_,alternate_token=configure(alternate)
             save(APP/'provider-token',alternate_token.encode(),APP_UID);helper('probe',False)
+            before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (APP/'data/keys').glob('*.json')}
+            assert len(before)>=4,'native substitution control requires the retained complete hierarchy'
+            refusal=command([API],False,APP_UID,dict(environment(),CITADEL_DATA_DIR=str(APP/'data'),CITADEL_PORT='0'))
+            diagnostic=refusal.stderr.decode('utf-8',errors='replace')
+            assert 'invalid device custody configuration' in diagnostic and 'device custody operation unavailable' in diagnostic,'startup failed for an unrelated diagnostic'
+            after={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (APP/'data/keys').glob('*.json')}
+            assert before==after,'refused startup changed retained key metadata'
+            save(APP/'native-substitution-refusal.json',dict(result='DENIED',diagnostic_category='invalid device custody configuration / device custody operation unavailable',exit_code=refusal.returncode,stderr_sha256=hashlib.sha256(refusal.stderr).hexdigest(),key_metadata_before=before,key_metadata_after=after,original_ciphertext_sha256=hashlib.sha256(json.dumps(fixture['blob'],sort_keys=True,separators=(',',':')).encode()).hexdigest()),APP_UID)
+            print('EXTERNAL_NATIVE_SUBSTITUTION_STARTUP_DENIED same_names_versions=true key_metadata_unchanged=true exit='+str(refusal.returncode),flush=True)
+
             # Restore exactly the original retained service and a fresh authorized token.
             stop_provider(provider);provider=None
             (PROVIDER/'state').rename(PROVIDER/'substitute-state');(PROVIDER/'original-state').rename(PROVIDER/'state')
@@ -259,6 +269,8 @@ def run(phase):
             token=admin('POST','auth/token/create',{'policies':['citadel-client'],'no_default_policy':True,'ttl':'24h','renewable':False})['auth']['client_token'];save(APP/'provider-token',token.encode(),APP_UID)
             assert helper('probe')['identity']==fixture['identity']
             with api_server() as (port,process):exact(port,app_token,fixture)
+            refusal_receipt=json.loads((APP/'native-substitution-refusal.json').read_bytes());refusal_receipt.update(original_provider_startup_succeeded=True,original_ciphertext_exact=True)
+            save(APP/'native-substitution-refusal.json',refusal_receipt,APP_UID)
             print('EXTERNAL_RESTORED original_ciphertext_exact=true substitution_denied=true same_identity=true',flush=True)
         save(APP/('qualification-'+phase+'.json'),dict(phase=phase,provider_operations=OBSERVATIONS),APP_UID)
         os.sync()

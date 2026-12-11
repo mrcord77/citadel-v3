@@ -94,6 +94,7 @@ for phase in prepare restore; do
  grep -q '^EXTERNAL_GUEST_EXIT=0' "$results/$phase.serial.log"
 done
 grep -q '^EXTERNAL_PREPARED ' "$results/prepare.serial.log"
+grep -q '^EXTERNAL_NATIVE_SUBSTITUTION_STARTUP_DENIED ' "$results/restore.serial.log"
 grep -q '^EXTERNAL_RESTORED ' "$results/restore.serial.log"
 boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -u | wc -l)
 [[ "$boots" == 2 ]]
