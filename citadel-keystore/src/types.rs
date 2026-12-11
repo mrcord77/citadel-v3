@@ -105,6 +105,8 @@ pub enum KeyType {
     /// NOT subject to the replay store. Signatures are not one-time-use.
     /// Applications that need one-time assertion semantics track assertion IDs themselves.
     Signing,
+    /// Pure ML-DSA-87 message signing with a wrapped 32-byte seed.
+    MlDsa87,
     EcdsaP256,
     EcdsaP384,
     EcdsaSecp256k1,
@@ -134,6 +136,7 @@ impl fmt::Display for KeyType {
             KeyType::DataEncrypting => write!(f, "DEK"),
             KeyType::HybridIdentity => write!(f, "HYBRID-ID"),
             KeyType::Signing => write!(f, "SIGNING"),
+            KeyType::MlDsa87 => write!(f, "ML-DSA-87"),
             KeyType::EcdsaP256 => write!(f, "ECDSA-P256"),
             KeyType::EcdsaP384 => write!(f, "ECDSA-P384"),
             KeyType::EcdsaSecp256k1 => write!(f, "ECDSA-SECP256K1"),
@@ -771,5 +774,15 @@ impl KeyMetadata {
     /// The formal V3 role of this key in the hierarchy.
     pub fn role(&self) -> crate::hierarchy::KeyRole {
         crate::hierarchy::KeyRole::from(self.key_type)
+    }
+}
+
+impl KeyType {
+    pub fn mldsa_algorithm(self) -> Option<citadel_signer::dsa::Algorithm> {
+        match self {
+            Self::Signing => Some(citadel_signer::dsa::Algorithm::MlDsa65),
+            Self::MlDsa87 => Some(citadel_signer::dsa::Algorithm::MlDsa87),
+            _ => None,
+        }
     }
 }

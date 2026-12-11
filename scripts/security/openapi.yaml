@@ -221,7 +221,7 @@ components:
           enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign, mac, managed-symmetric-encryption, raw-symmetric-encryption, asymmetric-decrypt]
         algorithm:
           type: string
-          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm, aes128-gcm, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, rsa-sign-pss-3072-sha256, rsa-sign-pkcs1-3072-sha256, ec-sign-ed25519, rsa-decrypt-oaep-3072-sha256]
+          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, ml-dsa-87, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm, aes128-gcm, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, rsa-sign-pss-3072-sha256, rsa-sign-pkcs1-3072-sha256, ec-sign-ed25519, rsa-decrypt-oaep-3072-sha256]
 
     ApiError:
       type: object
@@ -234,7 +234,7 @@ components:
 
     KeyType:
       type: string
-      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, Mac, Symmetric, RawAes128Gcm, RawAes256Gcm, EcdsaP256, EcdsaP384, EcdsaSecp256k1, RsaPss3072Sha256, RsaPkcs13072Sha256, Ed25519, RsaOaep3072Sha256]
+      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, MlDsa87, Mac, Symmetric, RawAes128Gcm, RawAes256Gcm, EcdsaP256, EcdsaP384, EcdsaSecp256k1, RsaPss3072Sha256, RsaPkcs13072Sha256, Ed25519, RsaOaep3072Sha256]
 
     KeyState:
       type: string
@@ -1010,12 +1010,12 @@ paths:
                   key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
                   version: {type: integer, minimum: 1}
                   purpose: {enum: [asymmetric-sign, asymmetric-decrypt]}
-                  algorithm: {enum: [ml-dsa-65, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, rsa-sign-pss-3072-sha256, rsa-sign-pkcs1-3072-sha256, ec-sign-ed25519, rsa-decrypt-oaep-3072-sha256]}
+                  algorithm: {enum: [ml-dsa-65, ml-dsa-87, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, rsa-sign-pss-3072-sha256, rsa-sign-pkcs1-3072-sha256, ec-sign-ed25519, rsa-decrypt-oaep-3072-sha256]}
                   format: {enum: [RFC-8032-raw, FIPS-204-raw, SubjectPublicKeyInfo-DER, SubjectPublicKeyInfo-PEM]}
                   encoding: {enum: [hex, pem]}
                   public_key_hex: {type: string, pattern: '^[0-9a-f]+$'}
-                  public_key_bytes: {enum: [32, 44, 113, 1952, 1974, 2726, 91, 120, 178, 215, 422, 625, 88, 174]}
-                  public_key_pem: {type: string, minLength: 113, maxLength: 2726}
+                  public_key_bytes: {enum: [32, 44, 113, 1952, 1974, 2726, 2592, 2614, 3595, 91, 120, 178, 215, 422, 625, 88, 174]}
+                  public_key_pem: {type: string, minLength: 113, maxLength: 3595}
                   sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
                 allOf:
                   - if: {properties: {algorithm: {const: rsa-decrypt-oaep-3072-sha256}}}
@@ -1046,6 +1046,15 @@ paths:
                   - required: [public_key_pem]
                     not: {required: [public_key_hex]}
                     properties: {algorithm: {const: ml-dsa-65}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 2726}, public_key_pem: {minLength: 2726, maxLength: 2726}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ml-dsa-87}, encoding: {const: hex}, format: {const: FIPS-204-raw}, public_key_bytes: {const: 2592}, public_key_hex: {minLength: 5184, maxLength: 5184}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ml-dsa-87}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 2614}, public_key_hex: {minLength: 5228, maxLength: 5228}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: ml-dsa-87}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 3595}, public_key_pem: {minLength: 3595, maxLength: 3595}}
                   - required: [public_key_hex]
                     not: {required: [public_key_pem]}
                     properties: {algorithm: {const: rsa-sign-pss-3072-sha256}, purpose: {const: asymmetric-sign}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 422}, public_key_hex: {minLength: 844, maxLength: 844}}

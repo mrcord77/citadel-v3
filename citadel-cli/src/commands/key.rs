@@ -265,6 +265,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "ed25519" | "ec-sign-ed25519" => Some(KeyType::Ed25519),
         "rsaoaep3072sha256" | "rsa-decrypt-oaep-3072-sha256" => Some(KeyType::RsaOaep3072Sha256),
         "signing" | "sign" => Some(KeyType::Signing),
+        "mldsa87" | "ml-dsa-87" => Some(KeyType::MlDsa87),
         "mac" | "hmac" => Some(KeyType::Mac),
         "symmetric" | "aes" => Some(KeyType::Symmetric),
         "raw-aes128-gcm" | "rawaes128gcm" => Some(KeyType::RawAes128Gcm),

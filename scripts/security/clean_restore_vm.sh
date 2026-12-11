@@ -87,6 +87,14 @@ fi
 if [[ ${CITADEL_VM_RSA_SIGN:-0} == 1 ]]; then
     cp "$here/rsa_signing.py" "$g/"
 fi
+if [[ ${CITADEL_VM_MLDSA_PARAMETERS:-0} == 1 ]]; then
+    : "${CITADEL_MLDSA_RUST_VERIFIER:?supply the Rust public verifier}"
+    : "${CITADEL_MLDSA_CIRCL_VERIFIER:?supply the independent CIRCL verifier}"
+    cp "$here/mldsa_parameters.py" "$g/"
+    cp "$CITADEL_MLDSA_RUST_VERIFIER" "$g/bin/mldsa-rust-verify"
+    cp "$CITADEL_MLDSA_CIRCL_VERIFIER" "$g/bin/mldsa-circl-verify"
+    chmod 0755 "$g/bin/mldsa-rust-verify" "$g/bin/mldsa-circl-verify"
+fi
 if [[ ${CITADEL_VM_RSA_OAEP:-0} == 1 ]]; then
     cp "$here/rsa_oaep.py" "$here/rsa_oaep_recovery.py" "$g/"
 fi
@@ -259,6 +267,11 @@ if phase == 'prepare':
     if Path('/mldsa_policy_vm.py').exists():
         run('python3', '/mldsa_policy_vm.py', '/tmp/mldsa-policy.json')
         print('MLDSA_POLICY ' + json.dumps(json.loads(Path('/tmp/mldsa-policy.json').read_text()), separators=(',', ':')), flush=True)
+    if Path('/mldsa_parameters.py').exists():
+        run('python3', '/mldsa_parameters.py', '/bin/citadel-api', '/bin/citadel', '/bin/mldsa-rust-verify', '/bin/mldsa-circl-verify', '/tmp/mldsa-parameters.json', '--recovery-package', '/package/mldsa-parameters')
+        record = json.loads(Path('/tmp/mldsa-parameters.json').read_text())
+        assert record['result'] == 'PASS'
+        print('MLDSA_PARAMETERS_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/rsa_signing.py').exists():
         run('python3', '/rsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/rsa-sign.json', '--recovery-package', '/package/rsa-sign')
         record = json.loads(Path('/tmp/rsa-sign.json').read_text())
@@ -417,6 +430,11 @@ elif phase == 'resume':
     run('python3', '/clean_restore_guest.py', 'export')
     print('REKEY_RESUMED verified=true', flush=True)
 else:
+    if Path('/mldsa_parameters.py').exists():
+        run('python3', '/mldsa_parameters.py', '/bin/citadel-api', '/bin/citadel', '/bin/mldsa-rust-verify', '/bin/mldsa-circl-verify', '/tmp/mldsa-parameters-restore.json', '--restore-package', '/package/mldsa-parameters')
+        record = json.loads(Path('/tmp/mldsa-parameters-restore.json').read_text())
+        assert record['result'] == 'PASS' and record['source_disk_absent']
+        print('MLDSA_PARAMETERS_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/rsa_signing.py').exists():
         run('python3', '/rsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/rsa-sign-restore.json', '--restore-package', '/package/rsa-sign')
         record = json.loads(Path('/tmp/rsa-sign-restore.json').read_text())
@@ -527,6 +545,10 @@ if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
 fi
 if [[ ${CITADEL_VM_MLDSA_POLICY:-0} == 1 || ${CITADEL_VM_CNA_VERSION:-0} == 1 ]]; then
     grep '^MLDSA_POLICY ' "$results/prepare.serial.log" | sed 's/^MLDSA_POLICY //' > "$results/mldsa-policy.json"
+fi
+if [[ ${CITADEL_VM_MLDSA_PARAMETERS:-0} == 1 ]]; then
+    grep '^MLDSA_PARAMETERS_RESULT ' "$results/prepare.serial.log" | sed 's/^MLDSA_PARAMETERS_RESULT //' > "$results/mldsa-parameters.json"
+    grep '^MLDSA_PARAMETERS_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^MLDSA_PARAMETERS_RESTORE_RESULT //' > "$results/mldsa-parameters-restore.json"
 fi
 if [[ ${CITADEL_VM_RSA_SIGN:-0} == 1 ]]; then
     grep '^RSA_SIGN_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^RSA_SIGN_GUEST_RESULT //' > "$results/rsa-sign.json"

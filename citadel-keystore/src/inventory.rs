@@ -24,6 +24,8 @@ pub enum NativeAlgorithm {
     P384MlKem1024,
     #[serde(rename = "ml-dsa-65")]
     MlDsa65,
+    #[serde(rename = "ml-dsa-87")]
+    MlDsa87,
     #[serde(rename = "ec-sign-p256-sha256")]
     EcdsaP256,
     #[serde(rename = "ec-sign-p384-sha384")]
@@ -70,6 +72,7 @@ impl KeyVersion {
         use NativePurpose::*;
         let purpose = match key_type {
             KeyType::Signing
+            | KeyType::MlDsa87
             | KeyType::EcdsaP256
             | KeyType::EcdsaP384
             | KeyType::EcdsaSecp256k1
@@ -91,6 +94,8 @@ impl KeyVersion {
         };
         let algorithm = if key_type == KeyType::Signing {
             NativeAlgorithm::MlDsa65
+        } else if key_type == KeyType::MlDsa87 {
+            NativeAlgorithm::MlDsa87
         } else if key_type == KeyType::EcdsaP256 {
             NativeAlgorithm::EcdsaP256
         } else if key_type == KeyType::EcdsaSecp256k1 {

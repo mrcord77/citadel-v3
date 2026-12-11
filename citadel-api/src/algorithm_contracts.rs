@@ -55,7 +55,12 @@ pub(super) async fn algorithms() -> Json<serde_json::Value> {
              "format":"FIPS-204-raw", "operations":["sign","verify","public-key"],
              "message_semantics":"pure ML-DSA, empty context, no prehash",
              "public_key_formats":["FIPS-204-raw","SubjectPublicKeyInfo-DER","SubjectPublicKeyInfo-PEM"],
-             "public_key_bytes":1952, "signature_bytes":3309, "generation":true}
+             "public_key_bytes":1952, "signature_bytes":3309, "generation":true},
+            {"id":"ml-dsa-87", "purposes":["asymmetric-sign"],
+             "format":"FIPS-204-raw", "operations":["sign","verify","public-key"],
+             "message_semantics":"pure ML-DSA, empty context, no prehash",
+             "public_key_formats":["FIPS-204-raw","SubjectPublicKeyInfo-DER","SubjectPublicKeyInfo-PEM"],
+             "public_key_bytes":2592, "signature_bytes":4627, "generation":true}
         ]
     }))
 }
@@ -118,15 +123,13 @@ pub(super) async fn public_key(
         Err(citadel_keystore::error::KeystoreError::KeyNotFound(_)) => return unavailable(),
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    let mldsa = meta.key_type.mldsa_algorithm();
     let classical = meta.key_type.ecdsa_algorithm();
     let ed25519 = meta.key_type == citadel_keystore::KeyType::Ed25519;
     let rsa_decrypt = meta.key_type == citadel_keystore::KeyType::RsaOaep3072Sha256;
     let rsa_sign = meta.key_type.rsa_sign_algorithm();
     let rsa = rsa_decrypt || rsa_sign.is_some();
-    if (meta.key_type != citadel_keystore::KeyType::Signing
-        && classical.is_none()
-        && !ed25519
-        && !rsa)
+    if (mldsa.is_none() && classical.is_none() && !ed25519 && !rsa)
         || !matches!(meta.state, KeyState::Active | KeyState::Rotated)
     {
         return unavailable();
@@ -156,14 +159,14 @@ pub(super) async fn public_key(
             if classical.is_some_and(|algorithm| algorithm.valid_public_der(&bytes))
                 || (ed25519 && citadel_signer::ed25519::raw_public_key(&bytes).is_ok())
                 || (rsa && citadel_keystore::keystore::rsa_oaep::valid_public_der(&bytes))
-                || (meta.key_type == citadel_keystore::KeyType::Signing && bytes.len() == 1952) =>
+                || mldsa.is_some_and(|algorithm| bytes.len() == algorithm.public_key_bytes()) =>
         {
             bytes
         }
         _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     let mut response = serde_json::json!({
-        "key_id":key_id, "version":version, "purpose":if rsa_decrypt { "asymmetric-decrypt" } else { "asymmetric-sign" }, "algorithm":if rsa_decrypt { "rsa-decrypt-oaep-3072-sha256" } else if let Some(algorithm) = rsa_sign { algorithm.id() } else if ed25519 { "ec-sign-ed25519" } else { classical.map_or("ml-dsa-65", |alg| alg.id()) }
+        "key_id":key_id, "version":version, "purpose":if rsa_decrypt { "asymmetric-decrypt" } else { "asymmetric-sign" }, "algorithm":if rsa_decrypt { "rsa-decrypt-oaep-3072-sha256" } else if let Some(algorithm) = rsa_sign { algorithm.id() } else if ed25519 { "ec-sign-ed25519" } else { classical.map_or_else(|| mldsa.expect("validated signing type").id(), |alg| alg.id()) }
     });
     let requested = query.format.unwrap_or(if classical.is_some() || rsa {
         Format::SpkiDer
@@ -185,7 +188,10 @@ pub(super) async fn public_key(
             let der = if classical.is_some() || ed25519 || rsa {
                 bytes
             } else {
-                let Ok(der) = citadel_signer::dsa::public_key_spki_der(&bytes) else {
+                let Ok(der) = mldsa
+                    .expect("validated signing type")
+                    .public_key_spki_der(&bytes)
+                else {
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 };
                 der

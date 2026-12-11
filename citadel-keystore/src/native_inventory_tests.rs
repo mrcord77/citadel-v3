@@ -763,6 +763,7 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
         KeyType::DataEncrypting,
         KeyType::HybridIdentity,
         KeyType::Signing,
+        KeyType::MlDsa87,
         KeyType::EcdsaP256,
         KeyType::EcdsaP384,
         KeyType::EcdsaSecp256k1,
@@ -847,7 +848,7 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                         .0,
                     "operation failed"
                 );
-                if kind == KeyType::Signing {
+                if kind.mldsa_algorithm().is_some() {
                     let signature = ks.sign(&id, b"inventory").await.unwrap();
                     assert!(ks
                         .verify_signature(&id, b"inventory", &signature)
@@ -859,6 +860,8 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             }
             let expected_algorithm = if kind == KeyType::Signing {
                 NativeAlgorithm::MlDsa65
+            } else if kind == KeyType::MlDsa87 {
+                NativeAlgorithm::MlDsa87
             } else if kind == KeyType::EcdsaP256 {
                 NativeAlgorithm::EcdsaP256
             } else if kind == KeyType::EcdsaSecp256k1 {
@@ -886,6 +889,7 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             };
             let expected_purpose = match kind {
                 KeyType::Signing
+                | KeyType::MlDsa87
                 | KeyType::EcdsaP256
                 | KeyType::EcdsaP384
                 | KeyType::EcdsaSecp256k1
@@ -980,12 +984,12 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                         assert!(public.is_empty());
                         assert_eq!(secret.len(), 32);
                     }
-                    NativeAlgorithm::MlDsa65 => {
-                        let sig = citadel_signer::dsa::sign_message(&secret, b"inventory").unwrap();
-                        assert!(
-                            citadel_signer::dsa::verify_message(&public, b"inventory", &sig)
-                                .unwrap()
-                        );
+                    NativeAlgorithm::MlDsa65 | NativeAlgorithm::MlDsa87 => {
+                        let algorithm = kind.mldsa_algorithm().unwrap();
+                        let sig = algorithm.sign_message(&secret, b"inventory").unwrap();
+                        assert!(algorithm
+                            .verify_message(&public, b"inventory", &sig)
+                            .unwrap());
                     }
                     NativeAlgorithm::X25519MlKem768 => {
                         PublicKey::from_bytes(&public).unwrap();
@@ -1014,5 +1018,5 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             cases += 1;
         }
     }
-    assert_eq!(cases, 24);
+    assert_eq!(cases, 25);
 }

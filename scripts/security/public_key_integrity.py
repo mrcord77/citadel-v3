@@ -31,6 +31,7 @@ def exercise(api, client, work):
     )
     profiles = (
         ("Signing", "ml-dsa-65", "FIPS-204-raw"),
+        ("MlDsa87", "ml-dsa-87", "FIPS-204-raw"),
         ("Ed25519", "ec-sign-ed25519", "RFC-8032-raw"),
         ("EcdsaP256", "ec-sign-p256-sha256", None),
         ("EcdsaP384", "ec-sign-p384-sha384", None),

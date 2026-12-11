@@ -28,3 +28,12 @@ pub const SUITE_SIGNING_MLDSA65: u8 = 0xD1;
 
 /// Version string for the Citadel Native Assertion format.
 pub const CNA_VERSION: &str = "cna-v1";
+
+/// ML-DSA-87 compact seed size.
+pub const MLDSA87_SEED_BYTES: usize = 32;
+/// ML-DSA-87 raw verifying key size.
+pub const MLDSA87_VK_BYTES: usize = 2592;
+/// ML-DSA-87 expanded signing key size.
+pub const MLDSA87_SK_BYTES: usize = 4896;
+/// ML-DSA-87 raw signature size.
+pub const MLDSA87_SIG_BYTES: usize = 4627;

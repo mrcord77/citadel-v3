@@ -1582,7 +1582,12 @@ impl Keystore {
         let id = identity.id;
         let now = Timestamp::now();
 
-        let (public_key_hex, sk_bytes) = if let Some(algorithm) = key_type.ecdsa_algorithm() {
+        let (public_key_hex, sk_bytes) = if key_type == KeyType::MlDsa87 {
+            let (public, seed) = citadel_signer::dsa::Algorithm::MlDsa87
+                .generate_keypair()
+                .map_err(|error| GenerateError(KeystoreError::StorageError(error.to_string())))?;
+            (hex::encode(public), Zeroizing::new(seed.to_vec()))
+        } else if let Some(algorithm) = key_type.ecdsa_algorithm() {
             Self::ecdsa_material(algorithm).map_err(GenerateError)?
         } else if key_type == KeyType::RsaOaep3072Sha256 || key_type.rsa_sign_algorithm().is_some()
         {
@@ -2000,8 +2005,9 @@ impl Keystore {
             Self::rsa_oaep_material().await.map_err(RotateError)?
         } else if meta.key_type == KeyType::Ed25519 {
             Self::ed25519_material().map_err(RotateError)?
-        } else if meta.key_type == KeyType::Signing {
-            let (pk, seed) = citadel_signer::dsa::generate_keypair()
+        } else if let Some(algorithm) = meta.key_type.mldsa_algorithm() {
+            let (pk, seed) = algorithm
+                .generate_keypair()
                 .map_err(|e| RotateError(KeystoreError::StorageError(e.to_string())))?;
             (hex::encode(pk), Zeroizing::new(seed.to_vec()))
         } else if meta.key_type == KeyType::Mac {
@@ -3190,7 +3196,7 @@ impl Keystore {
 
         // Keystore gate — key type and state (AuthorizedContext-based check was done
         // in sign_authorized; this guard makes the inner path self-defending)
-        if meta.key_type != KeyType::Signing {
+        if meta.key_type.mldsa_algorithm().is_none() {
             let reason = format!(
                 "keystore denied: key {} is type {} — sign() requires KeyType::Signing",
                 key_id, meta.key_type
@@ -3255,7 +3261,11 @@ impl Keystore {
             .map_err(SignError)?;
 
         // P372: Delegate to citadel-signer — single ML-DSA algorithm surface.
-        let sig_bytes = citadel_signer::dsa::sign_message(&seed_bytes, message)
+        let sig_bytes = meta
+            .key_type
+            .mldsa_algorithm()
+            .expect("validated signing type")
+            .sign_message(&seed_bytes, message)
             .map_err(|e| SignError(format!("ML-DSA sign failed: {}", e)))?;
 
         self.check_execution_freshness(authorization)
@@ -3321,7 +3331,7 @@ impl Keystore {
             .await
             .map_err(|e| VerifyError(e.to_string()))?;
 
-        if meta.key_type != KeyType::Signing {
+        if meta.key_type.mldsa_algorithm().is_none() {
             return Err(VerifyError(format!(
                 "key {} is type {} — verify_signature() requires KeyType::Signing",
                 key_id, meta.key_type
@@ -3356,7 +3366,11 @@ impl Keystore {
             .map_err(|e| VerifyError(format!("decode signature hex: {}", e)))?;
 
         // P372: Delegate to citadel-signer — single ML-DSA algorithm surface.
-        let valid = citadel_signer::dsa::verify_message(&vk_bytes, message, &sig_bytes)
+        let valid = meta
+            .key_type
+            .mldsa_algorithm()
+            .expect("validated signing type")
+            .verify_message(&vk_bytes, message, &sig_bytes)
             .map_err(|e| VerifyError(format!("ML-DSA verify failed: {}", e)))?;
 
         self.record_required_operation(AuditEvent::key_event(

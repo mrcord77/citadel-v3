@@ -9,9 +9,11 @@ import (
 	"os"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
+	"github.com/cloudflare/circl/sign/mldsa/mldsa87"
 )
 
 type fixture struct {
+	Algorithm string `json:"algorithm"`
 	Public    string `json:"public_key_hex"`
 	Payload   string `json:"payload_hex"`
 	Signature string `json:"signature_hex"`
@@ -34,10 +36,6 @@ func check(path string) error {
 	if err != nil {
 		return err
 	}
-	var pk mldsa65.PublicKey
-	if err := pk.UnmarshalBinary(public); err != nil {
-		return err
-	}
 	payload, err := hex.DecodeString(f.Payload)
 	if err != nil {
 		return err
@@ -46,10 +44,30 @@ func check(path string) error {
 	if err != nil {
 		return err
 	}
-	if len(sig) != mldsa65.SignatureSize {
-		return errors.New("invalid signature length")
+	var valid bool
+	switch f.Algorithm {
+	case "", "ml-dsa-65":
+		var pk mldsa65.PublicKey
+		if err := pk.UnmarshalBinary(public); err != nil {
+			return err
+		}
+		if len(sig) != mldsa65.SignatureSize {
+			return errors.New("invalid signature length")
+		}
+		valid = mldsa65.Verify(&pk, payload, nil, sig)
+	case "ml-dsa-87":
+		var pk mldsa87.PublicKey
+		if err := pk.UnmarshalBinary(public); err != nil {
+			return err
+		}
+		if len(sig) != mldsa87.SignatureSize {
+			return errors.New("invalid signature length")
+		}
+		valid = mldsa87.Verify(&pk, payload, nil, sig)
+	default:
+		return errors.New("unsupported algorithm")
 	}
-	if mldsa65.Verify(&pk, payload, nil, sig) != *f.Expected {
+	if valid != *f.Expected {
 		return errors.New("unexpected signature verdict")
 	}
 	return nil
