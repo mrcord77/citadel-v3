@@ -29,6 +29,9 @@ g="$results/overlay"
 cp "$api" "$g/bin/citadel-api"
 cp "$cli" "$g/bin/citadel"
 cp "$here/clean_restore_guest.py" "$here/replica_revocation.py" "$g/"
+if [[ -n ${CITADEL_VM_DOTNET_ROOT:-} ]]; then
+    bash "$here/stage_dotnet_guest.sh" "$g"
+fi
 if [[ -n ${CITADEL_VM_JAVA_RUNTIME:-} ]]; then
     bash "$here/stage_java_guest.sh" "$g"
 fi
@@ -226,6 +229,14 @@ if Path('/release-enabled').exists():
     print('RELEASE_GUEST_VERIFIED phase=' + phase + ' source=' + Path('/release-commit').read_text().strip() +
           ' signature=true executed_bytes_match=true', flush=True)
 if phase == 'prepare':
+    if Path('/dotnet-test').exists():
+        run('env', 'DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1', 'python3',
+            '/dotnet-test/scripts/security/dotnet_record_client.py', '--api', '/bin/citadel-api',
+            '--cli', '/bin/citadel', '--dotnet', '/dotnet-test/runtime/dotnet',
+            '--assembly', '/dotnet-test/app/CitadelRecords.dll', '--results', '/tmp/dotnet-results')
+        body = Path('/tmp/dotnet-results/client-results.json').read_bytes()
+        Path('/source/dotnet-client.json').write_bytes(body)
+        print('DOTNET_CLIENT_SHA256 ' + hashlib.sha256(body).hexdigest(), flush=True)
     if Path('/java-test').exists():
         run('python3', '/java-test/scripts/security/java_record_client.py',
             '--api', '/bin/citadel-api', '--cli', '/bin/citadel', '--java-home', '/java-test/runtime',
@@ -587,6 +598,11 @@ if [[ -n ${CITADEL_VM_JAVA_RUNTIME:-} ]]; then
     expected=$(awk '/^JAVA_CLIENT_SHA256 /{print $2}' "$results/prepare.serial.log" | tr -d '\r')
     [[ $(sha256sum "$results/java-client.json" | cut -d' ' -f1) == "$expected" ]]
 fi
+if [[ -n ${CITADEL_VM_DOTNET_ROOT:-} ]]; then
+    debugfs -R 'cat /dotnet-client.json' "$results/source.raw" > "$results/dotnet-client.json"
+    expected=$(awk '/^DOTNET_CLIENT_SHA256 /{print $2}' "$results/prepare.serial.log" | tr -d '\r')
+    [[ $(sha256sum "$results/dotnet-client.json" | cut -d' ' -f1) == "$expected" ]]
+fi
 if [[ ${CITADEL_VM_DESTRUCTION_CLOCK:-0} == 1 ]]; then
     grep '^DESTRUCTION_CLOCK_RESULT ' "$results/restore.serial.log" | sed 's/^DESTRUCTION_CLOCK_RESULT //' > "$results/destruction-clock.json"
     grep -q 'PASS_SECONDARY_CLOCK_ONLY' "$results/destruction-clock.json"
@@ -636,7 +652,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in java-client.json policy-checkpoint.json policy-checkpoint-restore.json location-primary.json location-fallback.json rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
+    for receipt in dotnet-client.json java-client.json policy-checkpoint.json policy-checkpoint-restore.json location-primary.json location-fallback.json rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"

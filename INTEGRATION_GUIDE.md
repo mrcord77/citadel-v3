@@ -97,6 +97,10 @@ A project KEK can be migrated while retaining existing v1 application records. P
 
 Record formats and their parent wrapping keys have separate protection choices. Inventory both before retiring a provider. [Migration and retirement](MIGRATION.md)
 
+## .NET stored records
+
+The .NET 10 example accepts the same native v1 record blobs as the Python application. It sends the scoped credential over HTTPS and returns the encrypted blob to the caller for storage. Its asynchronous API supports cancellation and checks the assigned key on both encryption and decryption. [Build and usage](examples/dotnet/README.md)
+
 ## Java stored records
 
 The [Java reference client](examples/java/README.md) reads and writes native v1 records over HTTPS. Its command-line example accepts and emits UTF-8 JSON. The application supplies the scoped credential and retains the encrypted blob. Java and Python opened each other's invoices on a Linux guest, including a message containing Greek characters, emoji and a NUL. The same service recovered historical records after key rotation and restart. Withdrawing the credential or the key denied the read.
