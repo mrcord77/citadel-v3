@@ -247,7 +247,9 @@ pub(super) fn open_keystore(ctx: &CliContext) -> Result<Keystore, String> {
     let storage = FileBackend::new(ctx.keys_dir()).map_err(|e| format!("storage: {}", e))?;
     let audit =
         IntegrityChainSink::open_file(ctx.audit_path()).map_err(|e| format!("audit: {}", e))?;
-    Ok(Keystore::new(Arc::new(storage), Arc::new(audit)))
+    let mut store = Keystore::new(Arc::new(storage), Arc::new(audit));
+    citadel_keystore::signing_policy_config::load_configured(&mut store)?;
+    Ok(store)
 }
 
 fn parse_key_type(s: &str) -> Option<KeyType> {

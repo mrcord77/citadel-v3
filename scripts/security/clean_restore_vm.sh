@@ -51,6 +51,9 @@ if [[ ${CITADEL_VM_MLDSA_POLICY:-0} == 1 || ${CITADEL_VM_CNA_VERSION:-0} == 1 ]]
         cp -L "$lib" "$g$lib"
     done
 fi
+if [[ ${CITADEL_VM_SIGNING_OPERATOR:-0} == 1 ]]; then
+    cp "$here/signing_policy_operator.py" "$here/ed25519_signing.py" "$g/"
+fi
 if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
     cp "$here/g40_live_authorization.py" "$g/"
 fi
@@ -307,6 +310,11 @@ if phase == 'prepare':
                 record = json.loads(Path(output).read_text())
                 assert record['result'] == 'PASS' and record['openssl_signature_verified']
                 print('ECDSA_RETIREMENT_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/signing_policy_operator.py').exists():
+        run('python3', '/signing_policy_operator.py', '/bin/citadel-api', '/bin/citadel', '/source/signing-operator.json')
+        record = json.loads(Path('/source/signing-operator.json').read_text())
+        assert record['result'] == 'PASS'
+        print('SIGNING_OPERATOR_SHA256 ' + hashlib.sha256(Path('/source/signing-operator.json').read_bytes()).hexdigest(), flush=True)
     if Path('/mldsa_policy_vm.py').exists():
         run('python3', '/mldsa_policy_vm.py', '/tmp/mldsa-policy.json')
         print('MLDSA_POLICY ' + json.dumps(json.loads(Path('/tmp/mldsa-policy.json').read_text()), separators=(',', ':')), flush=True)
@@ -610,6 +618,11 @@ for phase in "${phases[@]}"; do
         grep -q "^RELEASE_GUEST_VERIFIED phase=$phase source=$RELEASE_COMMIT signature=true executed_bytes_match=true" "$results/$phase.serial.log"
     fi
 done
+if [[ ${CITADEL_VM_SIGNING_OPERATOR:-0} == 1 ]]; then
+    debugfs -R 'cat /signing-operator.json' "$results/source.raw" > "$results/signing-operator.json"
+    actual=$(sha256sum "$results/signing-operator.json" | cut -d ' ' -f1)
+    grep -Eq "^SIGNING_OPERATOR_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
+fi
 if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
     debugfs -R 'cat /g40.json' "$results/source.raw" > "$results/g40.json"
     actual=$(sha256sum "$results/g40.json" | cut -d ' ' -f1)

@@ -10,7 +10,7 @@ Malformed requests, unavailable credentials, policy denial and disabled versions
 
 An embedding application can register a `KeyPolicy` through the existing `Keystore::register_policy` interface. Include `KeyType::Signing` in `applies_to`, set `max_usage_count`, and select that registered ID with the existing `policy_id` field when generating the signing key. Supply the policy definition again during service initialization after restart. A missing definition fails closed for signing.
 
-The standalone API currently registers its existing built-in encryption policies. General operator configuration of a custom signing policy is a separate deployment gap. The contract tests inject a typed custom policy into the ordinary public router during initialization. This patch adds no policy environment setting or remote policy-management endpoint.
+The standalone API and CLI now support operator-owned startup definitions through `CITADEL_SIGNING_POLICY_FILE` and the no-clobber `citadel init-signing-policy` command. See [Operator signing policies](OPERATOR_SIGNING_POLICIES.md) for deployment, bounds and recovery. The original contract tests still inject a typed custom policy into the ordinary public router. No remote policy-management endpoint is added.
 
 An unassigned policy selects the existing unbounded policy mode. Signing still persists its operation count. Explicit policies assigned to existing signing keys must include the corresponding key type. The ML-DSA-65 signature algorithm, message semantics, result shape and CNA wire constants are preserved.
 
