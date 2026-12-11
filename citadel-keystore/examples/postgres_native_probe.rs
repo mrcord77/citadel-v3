@@ -1,11 +1,12 @@
 //! Synthetic functional probe; never use its public test master for real data.
 use citadel_core::StateEnforcer;
 use citadel_envelope::{Aad, Context};
+use citadel_keystore::audit::AuditAction;
 use citadel_keystore::keystore::CiphertextPurpose;
 use citadel_keystore::{
     postgres_native::PostgresNativeStore, postgres_replay::PostgresReplayStore,
-    revocations::Revocations, AuditAction, EncryptedBlob, InMemoryAuditSink, KeyId, KeyMetadata,
-    KeyType, Keystore, StorageBackend,
+    revocations::Revocations, EncryptedBlob, InMemoryAuditSink, KeyId, KeyMetadata, KeyType,
+    Keystore, StorageBackend,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

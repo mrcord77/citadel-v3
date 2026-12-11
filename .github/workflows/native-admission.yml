@@ -29,10 +29,12 @@ jobs:
           cargo -V > evidence/cargo.txt
       - name: Check formatting and compile the actual probe
         run: |
+          set -euo pipefail
           cargo fmt --all -- --check
-          cargo build --locked -j2 -p citadel-keystore --features postgres-backend --example postgres_native_probe
+          cargo build --locked -j2 -p citadel-keystore --features postgres-backend --example postgres_native_probe 2>&1 | tee evidence/build.log
       - name: Run library regression and strict lint
         run: |
+          set -euo pipefail
           cargo test --locked -j2 -p citadel-keystore --features postgres-backend 2>&1 | tee evidence/keystore-tests.log
           cargo clippy --locked -j2 -p citadel-keystore --features postgres-backend --examples -- -D warnings 2>&1 | tee evidence/clippy.log
       - name: Prepare disposable actual PostgreSQL service
