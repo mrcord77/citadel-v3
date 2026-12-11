@@ -1,0 +1,38 @@
+name: Signing provisioning qualification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - name: Check busy versus failed status classification
+        run: cargo test --locked -j 2 -p citadel-api only_busy_creation_status_is_retryable
+      - name: Build exact default software candidate
+        run: cargo build --locked -j 2 -p citadel-api -p citadel-cli --bins
+      - name: Repeat every signing profile with original public checks
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/signing-qualification"
+          git rev-parse HEAD > "$RUNNER_TEMP/signing-qualification/source.txt"
+          sha256sum target/debug/citadel-api target/debug/citadel > "$RUNNER_TEMP/signing-qualification/binaries.sha256"
+          for run in 1 2 3; do
+            python3 scripts/security/signing_provisioning.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-qualification/run-$run.json" 2>&1 | tee "$RUNNER_TEMP/signing-qualification/run-$run.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signing-provisioning-qualification
+          path: ${{ runner.temp }}/signing-qualification
