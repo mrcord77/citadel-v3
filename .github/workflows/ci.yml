@@ -21,6 +21,14 @@ jobs:
         run: |
           python3 scripts/security/signing_policy_operator.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-operator.json"
           python3 scripts/security/signing_policy_restore.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-restore.json"
+      - name: Recover customer AES invoices after master rekey and native archive restore
+        run: |
+          python3 -m pip install cryptography
+          python3 scripts/security/native_import_rekey.py target/debug/citadel-api target/debug/citadel target/debug/citadel-rekey-artifact "$RUNNER_TEMP/import-rekey.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-import-rekey-receipt
+          path: ${{ runner.temp }}/import-rekey.json
       - name: Restore resumable signing operations into a fresh native directory
         run: python3 scripts/security/signing_provisioning_recovery.py same-runner "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-directory-restore.json"
       - name: Interrupt and resume native signing key creation
