@@ -125,6 +125,16 @@ def exercise(api, cli, root, include_slh=False):
             for used in (1, 2):
                 signature = sign(entry)
                 assert len(bytes.fromhex(signature['signature_hex'])) > 0
+                if entry['profile'] == SLH_PROFILE[0] and os.environ.get('CITADEL_SLH_GO_REFERENCE'):
+                    from slh_signing import evp_verifier
+                    verify, _ = evp_verifier()
+                    public = call('GET', f"/api/v2/kms/keys/{entry['key_id']}/versions/1/public-key?format=raw")
+                    _, body = signing_request(entry['key_id'], entry['endpoint'], entry['digest_bytes'])
+                    pk = bytes.fromhex(public['public_key_hex'])
+                    sig = bytes.fromhex(signature['signature_hex'])
+                    message = bytes.fromhex(body['message_hex'])
+                    assert verify(pk, sig, message) and not verify(pk, sig, message + b'.')
+
                 assert count(entry['key_id']) == used
             sign(entry, (400, 403))
             assert count(entry['key_id']) == 2
@@ -152,6 +162,7 @@ def exercise(api, cli, root, include_slh=False):
             sign(entry, (400, 403))
     return dict(result='PASS', profiles=results, http=evidence, archive_sha256=archive_sha,
                 retained_material_outside_archive=True, include_slh=include_slh,
+                slh_independently_verified=include_slh and bool(os.environ.get("CITADEL_SLH_GO_REFERENCE")),
                 source='real encrypted zero-use archive restored into a fresh directory',
                 limit='Single enrolled software deployment; no physical independent-host or retained-checkpoint rollback claim.')
 

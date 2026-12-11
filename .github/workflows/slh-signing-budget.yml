@@ -1,0 +1,36 @@
+name: Optional SLH signing budget
+on:
+  push:
+    paths:
+      - '.github/workflows/slh-signing-budget.yml'
+      - 'scripts/security/signing_policy_restore.py'
+      - 'citadel-keystore/src/revocations_usage.rs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signing-budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: citadel-kem/go.mod
+          cache-dependency-path: scripts/security/slh_reference/go.sum
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the opt-in software signer and independent CIRCL verifier
+        run: |
+          cargo build --release --locked -p citadel-api -p citadel-cli --features slh-signing --bin citadel-api --bin citadel
+          (cd scripts/security/slh_reference && go build -mod=readonly -trimpath -o "$RUNNER_TEMP/slh-verify" .)
+      - name: Exercise all nine signing budgets and verify real SLH signatures
+        run: |
+          export CITADEL_SLH_GO_REFERENCE="$RUNNER_TEMP/slh-verify"
+          python3 scripts/security/signing_policy_restore.py "$PWD/target/release/citadel-api" "$PWD/target/release/citadel" "$RUNNER_TEMP/budgets.json" --include-slh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: optional-slh-budget-receipt
+          path: ${{ runner.temp }}/budgets.json
