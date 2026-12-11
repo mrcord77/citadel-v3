@@ -42,7 +42,11 @@ def load(command):
     concurrency = int(command["concurrency"])
     label = command["label"]
     seed = int(command["seed"])
-    if not (0 < seconds <= 3600 and 1 <= concurrency <= 32 and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", label)):
+    paced = command.get("paced", False)
+    if type(paced) is not bool or (paced and concurrency != 1):
+        raise ValueError("paced endurance requires exactly one worker per service")
+    maximum_seconds = 72 * 3600 if paced else 3600
+    if not (0 < seconds <= maximum_seconds and 1 <= concurrency <= 32 and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", label)):
         raise ValueError("invalid measurement budget or label")
     root = dg.LOCAL / "a6"
     root.mkdir(mode=0o700, exist_ok=True)
@@ -135,6 +139,9 @@ def load(command):
                     measure(number, sequence, "denied-decrypt", alias, "/api/v1/records/invoice/decrypt",
                             payload, expected)
                 sequence += 1
+                if paced:
+                    # Bound raw evidence and audit growth, never catch up in a burst.
+                    time.sleep(max(0, min(8, deadline - time.monotonic())))
 
         # Measure only the workload, after the functional preflight.
         start = time.monotonic()
@@ -173,8 +180,15 @@ def load(command):
                    operations=operations, preflight=preflight, sampling_errors=sampling_errors,
                    raw_sha256=hashlib.sha256(raw_path.read_bytes()).hexdigest(),
                    paths=[str(raw_path), str(resource_path), str(summary_path)])
+    if paced:
+        starts = [row["start_monotonic_ns"] for row in rows]
+        boundaries = [start_ns, *starts, end_ns]
+        largest_gap = max((b - a) / 1e9 for a, b in zip(boundaries, boundaries[1:]))
+        summary["paced"] = dict(pause_seconds=8, maximum_gap_seconds=largest_gap,
+                                within_gap_budget=largest_gap <= 60)
     summary["correctness_passed"] = (bool(rows) and all(row["verified"] for row in rows)
-                                     and not sampling_errors and len(operations) == 4)
+                                     and not sampling_errors and len(operations) == 4
+                                     and (not paced or summary["paced"]["within_gap_budget"]))
     summary_path.write_text(json.dumps(summary, indent=2))
     return summary
 
