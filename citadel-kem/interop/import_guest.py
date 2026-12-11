@@ -211,10 +211,15 @@ def prepare(root):
     if IMPORT_METHOD == "hpke":
         assert descriptor["suite"] == f"HPKE-{suite}-HKDF-SHA256-AES-256-GCM"
         assert len(base64.b64decode(descriptor["public_key"], validate=True)) == public_size
-    else:
+    elif IMPORT_METHOD == "rsa-oaep-3072-sha256":
         assert descriptor["suite"] == "RSA-OAEP-3072-SHA256-Citadel-context-v1"
+    else:
+        assert IMPORT_METHOD == "rsa-oaep-3072-sha256-aes256-kwp"
+        assert descriptor["suite"] == "RSA-OAEP-3072-SHA256-AES-256-KWP-Citadel-context-v1"
     ciphertext = bytearray(base64.b64decode(payload["wrapped"], validate=True))
-    assert len(ciphertext) == (384 if IMPORT_METHOD != "hpke" else kem_ct_size + 16 + (fixture / "raw-seed").stat().st_size)
+    seed_size=(fixture / "raw-seed").stat().st_size
+    expected_size={"rsa-oaep-3072-sha256":384,"rsa-oaep-3072-sha256-aes256-kwp":384+seed_size+8}.get(IMPORT_METHOD,kem_ct_size+16+seed_size)
+    assert len(ciphertext) == expected_size
     print("IMPORT_TRANSPORT", algorithm, descriptor["suite"], flush=True)
     inspect_job(root, "accepted", "created", False)
     ciphertext[-1] ^= 1
