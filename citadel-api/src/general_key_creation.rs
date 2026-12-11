@@ -1,6 +1,8 @@
-//! Opt-in idempotency for general native default-suite DEK creation.
+//! Opt-in idempotency for general native DEK creation.
 use super::*;
-use citadel_keystore::keystore::reserved_generation::{CreationReservation, CreationSpec};
+use citadel_keystore::keystore::reserved_generation::{
+    CreationReservation, CreationSpec, NativeDekRequest,
+};
 
 pub(super) fn validate(catalog: &Catalog) -> Result<(), String> {
     let mut ids: BTreeSet<&str> = catalog
@@ -116,11 +118,14 @@ pub(crate) async fn generate(
     if parse_key_type(&req.key_type) != Some(KeyType::DataEncrypting)
         || req.algorithm.is_some()
         || req.wrapping_suite.is_some()
-        || req.record_suite.is_some()
+        || matches!(
+            req.record_suite,
+            Some(citadel_keystore::types::RecordSuite::DualProvider)
+        )
     {
         return failure(
             StatusCode::BAD_REQUEST,
-            "idempotent creation supports only native default-suite DataEncrypting keys",
+            "idempotent creation supports native X25519 and P-384 DataEncrypting keys",
         );
     }
     let spec = CreationSpec {
@@ -135,6 +140,12 @@ pub(crate) async fn generate(
         );
     }
     let parent = KeyId::new(&spec.parent_key);
+    let spec = match req.record_suite {
+        Some(citadel_keystore::types::RecordSuite::P384) => NativeDekRequest::P384 {
+            p384_mlkem1024: spec,
+        },
+        _ => NativeDekRequest::Default(spec),
+    };
     // This mutex is exclusive to general creation. No catalog or native path
     // acquires it in reverse order. Authorization may itself inspect the catalog.
     let _creation = state.collections.creation_lock.lock().await;
@@ -206,7 +217,7 @@ pub(crate) async fn generate(
     }
     if state
         .keystore
-        .provision_reserved_dek(key.clone(), &spec, &index)
+        .provision_reserved_native_dek(key.clone(), &spec, &index)
         .await
         .is_err()
     {
@@ -295,8 +306,12 @@ pub(super) async fn status(
             _ => return failure(StatusCode::NOT_FOUND, "key creation operation unavailable"),
         }
     };
-    if let Err(response) =
-        current(&state, &auth, &KeyId::new(&reservation.request.parent_key)).await
+    if let Err(response) = current(
+        &state,
+        &auth,
+        &KeyId::new(&reservation.request.as_ref().parent_key),
+    )
+    .await
     {
         return response;
     }

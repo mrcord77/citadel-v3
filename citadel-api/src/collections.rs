@@ -42,8 +42,12 @@ struct Catalog {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     handles: BTreeMap<String, provisioning::Handle>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    creations:
-        BTreeMap<String, citadel_keystore::keystore::reserved_generation::CreationReservation>,
+    creations: BTreeMap<
+        String,
+        citadel_keystore::keystore::reserved_generation::CreationReservation<
+            citadel_keystore::keystore::reserved_generation::NativeDekRequest,
+        >,
+    >,
     resources: BTreeMap<String, Resource>,
     #[serde(skip)]
     #[cfg_attr(not(feature = "postgres-backend"), allow(dead_code))]
