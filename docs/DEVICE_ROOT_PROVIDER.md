@@ -79,3 +79,5 @@ Run the actual helper and negative controls against a new disposable token store
 ```
 
 The trial verifies exact secret recovery, randomized encryption, key-ID/version/tag rejection, credential HMAC consistency across sessions, module relocation, module and token substitution refusal, private-file permissions, independent export-policy queries, forbidden attribute and signing operations, same-ID key replacement and token unavailability. Its token and PIN are synthetic. Retain only the result JSON and public module/helper hashes when sharing evidence. Fresh guest functional tests use `scripts/security/device_root_vm.sh` and verify real authorized messages around restart and device loss.
+
+The separate `external-root` profile now supports an authenticated OpenBao Transit software service through the same operation-based boundary. It does not replace `device-root` or make that profile accept another protocol. See [external software custody](EXTERNAL_KMS_PROVIDER.md) for its supported operations, pinned identity, software-protection reporting and qualification limits.

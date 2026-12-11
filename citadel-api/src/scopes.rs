@@ -85,6 +85,9 @@ pub(super) fn has_scope(granted: &[Scope], required: &Scope) -> bool {
 }
 
 pub(super) fn required_scope(path: &str, method: &str) -> Option<Scope> {
+    if path == "/api/v2/kms/external-connection/verify" {
+        return Some(Scope::Admin);
+    }
     if method == "POST" {
         if let Some((key_id, operation)) = path
             .strip_prefix("/api/v2/kms/keys/")

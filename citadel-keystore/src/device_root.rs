@@ -25,6 +25,8 @@ pub struct DeviceRootProvider {
 struct Request<'a> {
     operation: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    expected_identity: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     key_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<u32>,
@@ -52,6 +54,7 @@ impl<'a> Request<'a> {
     fn operation(operation: &'a str) -> Self {
         Self {
             operation,
+            expected_identity: None,
             key_id: None,
             version: None,
             plaintext_hex: None,
@@ -68,7 +71,10 @@ impl DeviceRootProvider {
         let bytes = invoke(&helper, &config, &Request::operation("probe"))?;
         let capabilities: DeviceCapabilities =
             serde_json::from_slice(&bytes).map_err(|_| "invalid device capabilities")?;
-        if capabilities.provider != "pkcs11-v1"
+        if !matches!(
+            capabilities.provider.as_str(),
+            "pkcs11-v1" | "openbao-transit-v1"
+        ) || (capabilities.provider == "openbao-transit-v1" && capabilities.hardware_backed)
             || !capabilities.non_exportable
             || capabilities.identity.len() != 64
             || hex::decode(&capabilities.identity).is_err()
@@ -80,6 +86,13 @@ impl DeviceRootProvider {
             config,
             capabilities,
         })
+    }
+
+    pub fn provider_name(&self) -> &'static str {
+        match self.capabilities.provider.as_str() {
+            "openbao-transit-v1" => "openbao-transit-v1",
+            _ => "pkcs11-v1", // open() admits only these two protocol identifiers.
+        }
     }
 
     pub fn capabilities(&self) -> &DeviceCapabilities {
@@ -101,6 +114,9 @@ impl DeviceRootProvider {
 
     pub fn wrap(&self, key: &KeyId, version: u32, plaintext: &[u8]) -> Result<String, String> {
         let mut request = Request::operation("wrap");
+        if self.provider_name() == "openbao-transit-v1" {
+            request.expected_identity = Some(self.identity());
+        }
         request.key_id = Some(key.as_str());
         request.version = Some(version);
         request.plaintext_hex = Some(hex::encode(plaintext));
@@ -119,6 +135,9 @@ impl DeviceRootProvider {
         ciphertext: &str,
     ) -> Result<Zeroizing<Vec<u8>>, String> {
         let mut request = Request::operation("unwrap");
+        if self.provider_name() == "openbao-transit-v1" {
+            request.expected_identity = Some(self.identity());
+        }
         request.key_id = Some(key.as_str());
         request.version = Some(version);
         request.ciphertext_hex = Some(
@@ -134,6 +153,9 @@ impl DeviceRootProvider {
 
     pub fn mac(&self, message: &[u8]) -> Result<[u8; 32], String> {
         let mut request = Request::operation("mac");
+        if self.provider_name() == "openbao-transit-v1" {
+            request.expected_identity = Some(self.identity());
+        }
         request.message_hex = Some(hex::encode(message));
         let value = self.response(&request, "mac_hex")?;
         let bytes = Zeroizing::new(hex::decode(&*value).map_err(|_| "invalid device MAC")?);

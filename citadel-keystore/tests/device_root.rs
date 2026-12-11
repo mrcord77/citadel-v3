@@ -109,3 +109,29 @@ async fn actual_device_wraps_hierarchy_and_rejects_software_inventory() {
         .unwrap();
     assert!(Keystore::with_device_root_provider(software_storage, audit, provider).is_err());
 }
+
+#[test]
+fn external_software_inventory_does_not_claim_hardware() {
+    use citadel_keystore::hierarchy::WrappingMode;
+    let mode = WrappingMode::HsmBacked {
+        provider: "openbao-transit-v1".into(),
+        key_ref: "a".repeat(64),
+    };
+    assert!(mode
+        .summary()
+        .starts_with("external-software:openbao-transit-v1/"));
+    let encoded = serde_json::to_value(&mode).unwrap();
+    // Preserve the legacy provider-backed storage discriminator.
+    assert_eq!(encoded["mode"], "HsmBacked");
+    assert_eq!(encoded["provider"], "openbao-transit-v1");
+    let restored: WrappingMode = serde_json::from_value(encoded).unwrap();
+    assert_eq!(restored, mode);
+    assert_eq!(
+        WrappingMode::HsmBacked {
+            provider: "pkcs11-v1".into(),
+            key_ref: "original".into()
+        }
+        .summary(),
+        "hsm:pkcs11-v1/original"
+    );
+}

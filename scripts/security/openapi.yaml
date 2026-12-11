@@ -553,6 +553,41 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v2/kms/external-connection/verify:
+    post:
+      summary: Verify the deployment's pinned external software custody connection
+      description: Global admin only, with current authorization checked before and after the probe. This deployment-level operation accepts no endpoint/key/credential overrides. It verifies the configured HTTPS OpenBao Transit key references, versions, non-export policy and cryptographic continuity. No connection registry or hardware validation is implied. A provider outage can prevent credential verification before this handler is reached; it never falls back to software custody.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Authenticated provider identity and continuity verified
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [verified, provider, identity, protection, hardware_backed, non_exportable, physical_hardware_validated]
+                properties:
+                  verified: {const: true}
+                  provider: {const: openbao-transit-v1}
+                  identity: {type: string, pattern: '^[0-9a-f]{64}$'}
+                  protection: {const: external-software}
+                  hardware_backed: {const: false}
+                  non_exportable: {const: true}
+                  physical_hardware_validated: {const: false}
+        '401': {description: Credential unavailable or withdrawn}
+        '403': {description: Current global administrator authority required}
+        '404': {description: External connection not configured in this deployment}
+        '413': {$ref: '#/components/responses/RequestBody413'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia415'}
+        '422': {description: Malformed JSON or unknown request fields}
+        '503': {description: External custody or a required authority service unavailable}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+
   /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}:
     $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1{tenant}~1projects~1{project}~1locations~1{location}~1key-rings~1{ring}~1key-handles~1{handle}'
   /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/encrypt:
@@ -1231,6 +1266,36 @@ paths:
                   status:
                     type: string
                     enum: [ok]
+                  root_custody:
+                    type: object
+                    additionalProperties: false
+                    required: [provider, non_exportable, physical_hardware_validated, hardware_backed, protection]
+                    properties:
+                      provider: {type: string, enum: [pkcs11-v1, openbao-transit-v1]}
+                      non_exportable: {const: true}
+                      physical_hardware_validated: {const: false}
+                      hardware_backed: {type: boolean}
+                      protection: {type: string, enum: [device, external-software]}
+                    allOf:
+                      - if:
+                          properties: {provider: {const: openbao-transit-v1}}
+                          required: [provider]
+                        then:
+                          properties:
+                            hardware_backed: {const: false}
+                            protection: {const: external-software}
+                        else:
+                          properties:
+                            protection: {const: device}
+        '503':
+          description: Required custody or revocation history is unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string}
 
   /api/status:
     get:

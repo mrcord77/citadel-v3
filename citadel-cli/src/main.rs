@@ -240,7 +240,11 @@ async fn main() {
                 action: backup::BackupAction::InitRevocations
             }
         );
-        if (enrolled || std::env::var("CITADEL_PROFILE").as_deref() == Ok("device-root"))
+        if (enrolled
+            || matches!(
+                std::env::var("CITADEL_PROFILE").as_deref(),
+                Ok("device-root" | "external-root")
+            ))
             && !initialize_history
         {
             eprintln!("Device-root keystores require the device-aware API. File-key CLI operations are unavailable.");
