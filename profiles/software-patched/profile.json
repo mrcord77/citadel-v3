@@ -1,0 +1,14 @@
+{
+    "resolution_only_fips_sys":  "0.13.17",
+    "lock_sha256":  "5897c9ab397b361612762c1123599c5c0d47b139ff572b3b5c21f7a64a634105",
+    "profile":  "software-patched",
+    "format":  "citadel-cargo-profile-v1",
+    "aws_lc_sys":  "0.45.0",
+    "aws_lc_rs":  "1.17.4",
+    "source_pins":  {
+                        "aws_lc_rs":  "=1.17.1",
+                        "fips_sys":  "=0.13.11",
+                        "ml_kem":  "=0.3.3"
+                    },
+    "ml_kem":  "0.3.3"
+}
