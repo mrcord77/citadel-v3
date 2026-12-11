@@ -36,6 +36,8 @@ pub enum NativeAlgorithm {
     RsaPkcs13072Sha256,
     #[serde(rename = "ec-sign-ed25519")]
     Ed25519,
+    #[serde(rename = "slh-dsa-sha2-128s")]
+    SlhDsaSha2128s,
     #[serde(rename = "rsa-decrypt-oaep-3072-sha256")]
     RsaOaep3072Sha256,
     #[serde(rename = "hmac-sha256")]
@@ -75,6 +77,7 @@ impl KeyVersion {
             | KeyType::EcdsaSecp256k1
             | KeyType::RsaPss3072Sha256
             | KeyType::RsaPkcs13072Sha256
+            | KeyType::SlhDsaSha2128s
             | KeyType::Ed25519 => AsymmetricSign,
             KeyType::Mac => Mac,
             KeyType::Symmetric => ManagedSymmetricEncryption,
@@ -101,6 +104,8 @@ impl KeyVersion {
             NativeAlgorithm::RsaPss3072Sha256
         } else if key_type == KeyType::RsaPkcs13072Sha256 {
             NativeAlgorithm::RsaPkcs13072Sha256
+        } else if key_type == KeyType::SlhDsaSha2128s {
+            NativeAlgorithm::SlhDsaSha2128s
         } else if key_type == KeyType::Ed25519 {
             NativeAlgorithm::Ed25519
         } else if key_type == KeyType::RsaOaep3072Sha256 {

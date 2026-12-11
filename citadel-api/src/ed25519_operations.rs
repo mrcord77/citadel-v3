@@ -36,6 +36,9 @@ pub(super) async fn sign(
     };
     match state.keystore.sign_message_authorized(&cap, &message).await {
         Ok(signed) => Json(signed).into_response(),
+        Err(error) if error.0 == "SLH software capacity unavailable" => {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
         Err(_) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":"signing unavailable"})),

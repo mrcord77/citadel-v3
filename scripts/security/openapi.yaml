@@ -221,7 +221,7 @@ components:
           enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign, mac, managed-symmetric-encryption, raw-symmetric-encryption, asymmetric-decrypt]
         algorithm:
           type: string
-          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm, aes128-gcm, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, rsa-sign-pss-3072-sha256, rsa-sign-pkcs1-3072-sha256, ec-sign-ed25519, rsa-decrypt-oaep-3072-sha256]
+          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm, aes128-gcm, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, rsa-sign-pss-3072-sha256, rsa-sign-pkcs1-3072-sha256, ec-sign-ed25519, slh-dsa-sha2-128s, rsa-decrypt-oaep-3072-sha256]
 
     ApiError:
       type: object
@@ -234,7 +234,7 @@ components:
 
     KeyType:
       type: string
-      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, Mac, Symmetric, RawAes128Gcm, RawAes256Gcm, EcdsaP256, EcdsaP384, EcdsaSecp256k1, RsaPss3072Sha256, RsaPkcs13072Sha256, Ed25519, RsaOaep3072Sha256]
+      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, Mac, Symmetric, RawAes128Gcm, RawAes256Gcm, EcdsaP256, EcdsaP384, EcdsaSecp256k1, RsaPss3072Sha256, RsaPkcs13072Sha256, Ed25519, SlhDsaSha2128s, RsaOaep3072Sha256]
 
     KeyState:
       type: string
@@ -808,8 +808,8 @@ paths:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
     post:
-      summary: Sign original message bytes with the active pure Ed25519 version
-      description: Requires signing scope and key-domain access. Hex-decoded messages are limited to 65536 bytes. Empty messages are accepted. The input is the original message. Ed25519ph and Ed25519ctx are unsupported.
+      summary: Sign original message bytes with the active pure message-signing version
+      description: Requires signing scope and key-domain access. Hex-decoded messages are limited to 65536 bytes. Empty messages are accepted. The optional slh-signing build additionally permits pure SLH-DSA-SHA2-128s with fixed empty context, no prehash, 7856-byte signatures and two admitted software jobs per process (no queue). Other builds reject that profile. The input is the original message. Ed25519ph and Ed25519ctx are unsupported.
       requestBody:
         required: true
         content:
@@ -1010,8 +1010,8 @@ paths:
                   key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
                   version: {type: integer, minimum: 1}
                   purpose: {enum: [asymmetric-sign, asymmetric-decrypt]}
-                  algorithm: {enum: [ml-dsa-65, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, rsa-sign-pss-3072-sha256, rsa-sign-pkcs1-3072-sha256, ec-sign-ed25519, rsa-decrypt-oaep-3072-sha256]}
-                  format: {enum: [RFC-8032-raw, FIPS-204-raw, SubjectPublicKeyInfo-DER, SubjectPublicKeyInfo-PEM]}
+                  algorithm: {enum: [ml-dsa-65, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, rsa-sign-pss-3072-sha256, rsa-sign-pkcs1-3072-sha256, ec-sign-ed25519, slh-dsa-sha2-128s, rsa-decrypt-oaep-3072-sha256]}
+                  format: {enum: [RFC-8032-raw, FIPS-204-raw, FIPS-205-raw, SubjectPublicKeyInfo-DER, SubjectPublicKeyInfo-PEM]}
                   encoding: {enum: [hex, pem]}
                   public_key_hex: {type: string, pattern: '^[0-9a-f]+$'}
                   public_key_bytes: {enum: [32, 44, 113, 1952, 1974, 2726, 91, 120, 178, 215, 422, 625, 88, 174]}
@@ -1037,6 +1037,15 @@ paths:
                   - required: [public_key_pem]
                     not: {required: [public_key_hex]}
                     properties: {algorithm: {const: ec-sign-ed25519}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 113}, public_key_pem: {minLength: 113, maxLength: 113}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: slh-dsa-sha2-128s}, encoding: {const: hex}, format: {const: FIPS-205-raw}, public_key_bytes: {const: 32}, public_key_hex: {minLength: 64, maxLength: 64}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: slh-dsa-sha2-128s}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 50}, public_key_hex: {minLength: 100, maxLength: 100}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: slh-dsa-sha2-128s}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 122}, public_key_pem: {minLength: 122, maxLength: 122}}
                   - required: [public_key_hex]
                     not: {required: [public_key_pem]}
                     properties: {algorithm: {const: ml-dsa-65}, encoding: {const: hex}, format: {const: FIPS-204-raw}, public_key_bytes: {const: 1952}, public_key_hex: {minLength: 3904, maxLength: 3904}}

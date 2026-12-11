@@ -10,6 +10,7 @@ keywords = ["cryptography", "post-quantum", "keystore", "key-management"]
 categories = ["cryptography"]
 
 [features]
+slh-signing = ["citadel-signer/slh-signing"]
 default = []
 # Enable Redis-backed distributed replay store.
 # Requires CITADEL_REDIS_URL env var at runtime.

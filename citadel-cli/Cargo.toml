@@ -12,6 +12,7 @@ name = "citadel"
 path = "src/main.rs"
 
 [features]
+slh-signing = ["citadel-keystore/slh-signing"]
 mlkem-native = ["citadel-envelope/mlkem-native"]
 default = []
 # Enable Redis-backed distributed replay store (for citadel doctor diagnostics).

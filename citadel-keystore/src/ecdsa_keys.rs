@@ -32,7 +32,8 @@ impl SigningInput<'_> {
                 }
             }
             Self::Message(bytes) => {
-                if key_type != KeyType::Ed25519
+                if !(key_type == KeyType::Ed25519
+                    || (cfg!(feature = "slh-signing") && key_type == KeyType::SlhDsaSha2128s))
                     || bytes.len() > citadel_signer::ed25519::MAX_MESSAGE_BYTES
                 {
                     return Err(SignError(
@@ -62,8 +63,14 @@ impl SigningInput<'_> {
                         .map_err(|e| SignError(e.to_string()))
                 }
             }
-            Self::Message(message) => citadel_signer::ed25519::sign_message(private, message)
-                .map_err(|e| SignError(e.to_string())),
+            Self::Message(message) => {
+                if key_type == KeyType::SlhDsaSha2128s {
+                    super::slh_sign::sign(private, message, public_key_hex).await
+                } else {
+                    citadel_signer::ed25519::sign_message(private, message)
+                        .map_err(|e| SignError(e.to_string()))
+                }
+            }
         }
     }
 }

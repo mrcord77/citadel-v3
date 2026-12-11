@@ -14,9 +14,13 @@ name = "citadel_signer"
 path = "src/lib.rs"
 
 [features]
+slh-signing = ["dep:slh-dsa", "dep:rand-slh", "dep:pkcs8"]
 classical-signing = ["dep:p256", "dep:p384", "dep:k256", "dep:ed25519-dalek"]
 
 [dependencies]
+rand-slh = { package = "rand", version = "=0.10.2", default-features = false, features = ["std_rng"], optional = true }
+pkcs8 = { version = "=0.11.0", features = ["alloc"], optional = true }
+slh-dsa = { version = "=0.2.0", features = ["zeroize"], optional = true }
 k256 = { version = "=0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8", "getrandom"], optional = true }
 ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "fast", "pkcs8", "zeroize"], optional = true }
 p256 = { version = "=0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8", "getrandom"], optional = true }

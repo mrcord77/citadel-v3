@@ -1587,6 +1587,8 @@ impl Keystore {
         } else if key_type == KeyType::RsaOaep3072Sha256 || key_type.rsa_sign_algorithm().is_some()
         {
             Self::rsa_oaep_material().await.map_err(GenerateError)?
+        } else if key_type == KeyType::SlhDsaSha2128s {
+            slh_sign::material().await.map_err(GenerateError)?
         } else if key_type == KeyType::Ed25519 {
             Self::ed25519_material().map_err(GenerateError)?
         } else if key_type == KeyType::Mac {
@@ -1998,6 +2000,8 @@ impl Keystore {
             || meta.key_type.rsa_sign_algorithm().is_some()
         {
             Self::rsa_oaep_material().await.map_err(RotateError)?
+        } else if meta.key_type == KeyType::SlhDsaSha2128s {
+            slh_sign::material().await.map_err(RotateError)?
         } else if meta.key_type == KeyType::Ed25519 {
             Self::ed25519_material().map_err(RotateError)?
         } else if meta.key_type == KeyType::Signing {
@@ -3454,3 +3458,5 @@ pub mod rsa_oaep;
 pub mod reserved_generation;
 #[path = "rsa_sign.rs"]
 pub mod rsa_sign;
+#[path = "slh_sign.rs"]
+mod slh_sign;

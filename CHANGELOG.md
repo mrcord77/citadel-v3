@@ -5,6 +5,9 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+- Opt-in pure SLH-DSA-SHA2-128s software message signing with bounded worker admission, versioned public export and independent functional controls; see [profile and limits](docs/SLH_DSA_SOFTWARE.md).
+
 - Integrated offline external-master rotation, signed clean-guest recovery, Linux device-root custody, guarded customer key import and distributed credential authority improvements. The release record links each operating procedure, functional results and outstanding qualification limits. [December 9 upgrade record](docs/releases/2026-12-09.md)
 
 - The [December 8 documentation edition](docs/releases/2026-12-08.md) replaces the earlier deployment, integration and migration instructions. It covers provider health, cold recovery, fresh release grants and separate deployment profiles.

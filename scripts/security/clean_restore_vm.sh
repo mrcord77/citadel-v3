@@ -98,6 +98,11 @@ fi
 if [[ ${CITADEL_VM_ED25519:-0} == 1 ]]; then
     cp "$here/ed25519_signing.py" "$g/"
 fi
+if [[ ${CITADEL_VM_SLH:-0} == 1 ]]; then
+    test -x "$CITADEL_SLH_GO_REFERENCE"
+    cp "$here/slh_signing.py" "$g/"
+    cp "$CITADEL_SLH_GO_REFERENCE" "$g/bin/slh-go-reference"
+fi
 if [[ ${CITADEL_VM_AUDIT_PUBLICATION:-0} == 1 ]]; then
     cp "$here/publish_audit_checkpoint.py" "$here/audit_publication_rehearsal.py" "$g/"
 fi
@@ -298,6 +303,14 @@ if phase == 'prepare':
         record = json.loads(Path('/tmp/rsa-oaep.json').read_text())
         assert record['result'] == 'PASS'
         print('RSA_OAEP_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/slh_signing.py').exists():
+        os.environ['CITADEL_SLH_GO_REFERENCE']='/bin/slh-go-reference'
+        run('python3', '/slh_signing.py', '/bin/citadel-api', '/bin/citadel', '/source/slh.json', '--recovery-package', '/package/slh')
+        evidence=Path('/source/slh.json').read_bytes()
+        record=json.loads(evidence)
+        assert record['result']=='PASS'
+        print('SLH_GUEST_SHA256 '+hashlib.sha256(evidence).hexdigest(),flush=True)
+        print('SLH_GUEST_SUMMARY '+json.dumps({key:record[key] for key in ('result','checks','independent_verification_checks','circl_verification_checks','openssl_verification_checks','api_sha256','cli_sha256')},separators=(',', ':')),flush=True)
     if Path('/ed25519_signing.py').exists():
         run('python3', '/ed25519_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ed25519.json')
         record = json.loads(Path('/tmp/ed25519.json').read_text())
@@ -462,6 +475,12 @@ else:
         record = json.loads(Path('/tmp/location-fallback.json').read_text())
         assert record['result'] == 'PASS' and record['distinct_boots'] and record['source_disk_absent']
         print('LOCATION_FALLBACK_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/slh_signing.py').exists():
+        os.environ['CITADEL_SLH_GO_REFERENCE']='/bin/slh-go-reference'
+        run('python3', '/slh_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/slh-restore.json', '--restore-package', '/package/slh')
+        record=json.loads(Path('/tmp/slh-restore.json').read_text())
+        assert record['result']=='PASS' and record['source_disk_absent']
+        print('SLH_RESTORE_RESULT '+json.dumps(record,separators=(',', ':')),flush=True)
     if Path('/ecdsa_signing.py').exists():
         run('python3', '/ecdsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ecdsa-restore.json', '--restore-package', '/package/ecdsa')
         record = json.loads(Path('/tmp/ecdsa-restore.json').read_text())
@@ -575,6 +594,12 @@ if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     grep '^ECDSA_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ECDSA_GUEST_RESULT //' > "$results/ecdsa.json"
     grep '^ECDSA_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^ECDSA_RESTORE_RESULT //' > "$results/ecdsa-restore.json"
 fi
+if [[ ${CITADEL_VM_SLH:-0} == 1 ]]; then
+    debugfs -R 'cat /slh.json' "$results/source.raw" > "$results/slh.json"
+    actual=$(sha256sum "$results/slh.json" | cut -d ' ' -f1)
+    grep -Eq "^SLH_GUEST_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
+    grep '^SLH_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^SLH_RESTORE_RESULT //' > "$results/slh-restore.json"
+fi
 if [[ ${CITADEL_VM_ED25519:-0} == 1 ]]; then
     grep '^ED25519_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ED25519_GUEST_RESULT //' > "$results/ed25519.json"
 fi
@@ -670,7 +695,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in dotnet-client.json java-client.json policy-checkpoint.json policy-checkpoint-restore.json location-primary.json location-fallback.json rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
+    for receipt in slh.json slh-restore.json dotnet-client.json java-client.json policy-checkpoint.json policy-checkpoint-restore.json location-primary.json location-fallback.json rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"

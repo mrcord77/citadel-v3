@@ -13,6 +13,8 @@ enum Case {
     Secp256k1,
     RsaPss,
     RsaPkcs1,
+    #[cfg(feature = "slh-signing")]
+    Slh,
     Ed25519,
     MlDsa,
     AesEncrypt,
@@ -56,6 +58,8 @@ impl Fixture {
             Case::Secp256k1 => KeyType::EcdsaSecp256k1,
             Case::RsaPss => KeyType::RsaPss3072Sha256,
             Case::RsaPkcs1 => KeyType::RsaPkcs13072Sha256,
+            #[cfg(feature = "slh-signing")]
+            Case::Slh => KeyType::SlhDsaSha2128s,
             Case::Ed25519 => KeyType::Ed25519,
             Case::MlDsa => KeyType::Signing,
             Case::AesEncrypt | Case::AesDecrypt => KeyType::Symmetric,
@@ -129,6 +133,8 @@ impl Fixture {
     async fn authorize(&self, case: Case) -> AuthorizedContext {
         let rules = self.enforcer.read().await;
         match case {
+            #[cfg(feature = "slh-signing")]
+            Case::Slh => rules.authorize_sign(self.id.as_str(), None, &self.payload),
             Case::P256
             | Case::P384
             | Case::Secp256k1
@@ -174,6 +180,13 @@ impl Fixture {
             Case::P256 | Case::P384 | Case::Secp256k1 | Case::RsaPss | Case::RsaPkcs1 => self
                 .ks
                 .sign_digest_authorized(cap, &self.payload)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            #[cfg(feature = "slh-signing")]
+            Case::Slh => self
+                .ks
+                .sign_message_authorized(cap, &self.payload)
                 .await
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
@@ -454,12 +467,16 @@ async fn custody_expiry_releases_owned_envelope_replay_claim() {
 
 #[tokio::test]
 async fn custody_expiry_withholds_signature_mac_and_aes_results() {
+    #[cfg(feature = "slh-signing")]
+    let _slh_test_guard = crate::keystore::slh_sign::TEST_LOCK.lock().await;
     for case in [
         Case::P256,
         Case::P384,
         Case::Secp256k1,
         Case::RsaPss,
         Case::RsaPkcs1,
+        #[cfg(feature = "slh-signing")]
+        Case::Slh,
         Case::Ed25519,
         Case::MlDsa,
         Case::AesEncrypt,
@@ -480,4 +497,12 @@ async fn secp256k1_expiration_while_queued_denies_signing() {
 async fn queued_rsa_signing_expiry_withholds_signatures() {
     queued_expiry(Case::RsaPss).await;
     queued_expiry(Case::RsaPkcs1).await;
+}
+
+#[cfg(feature = "slh-signing")]
+#[tokio::test]
+async fn slh_queued_expiry() {
+    #[cfg(feature = "slh-signing")]
+    let _slh_test_guard = crate::keystore::slh_sign::TEST_LOCK.lock().await;
+    queued_expiry(Case::Slh).await;
 }

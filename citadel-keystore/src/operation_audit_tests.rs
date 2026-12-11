@@ -3,7 +3,11 @@ use crate::{FileAuditSink, InMemoryAuditSink, InMemoryBackend};
 
 #[tokio::test]
 async fn required_audit_append_covers_native_envelopes_and_signatures() {
+    #[cfg(feature = "slh-signing")]
+    let _slh_test_guard = crate::keystore::slh_sign::TEST_LOCK.lock().await;
     for kind in [
+        #[cfg(feature = "slh-signing")]
+        KeyType::SlhDsaSha2128s,
         KeyType::EcdsaP256,
         KeyType::EcdsaP384,
         KeyType::EcdsaSecp256k1,
@@ -64,7 +68,11 @@ async fn required_audit_for_ecdsa_curve(kind: KeyType) {
         .await
         .authorize_sign(ecdsa.as_str(), None, &digest)
         .unwrap();
-    ks.sign_digest_authorized(&cap, &digest).await.unwrap();
+    if kind == KeyType::SlhDsaSha2128s {
+        ks.sign_message_authorized(&cap, &digest).await.unwrap();
+    } else {
+        ks.sign_digest_authorized(&cap, &digest).await.unwrap();
+    }
 
     // Opening a directory as an appendable audit file fails at the real file sink.
     let directory = tempfile::tempdir().unwrap();
@@ -83,7 +91,11 @@ async fn required_audit_for_ecdsa_curve(kind: KeyType) {
             .is_err(),
         ks.sign(signing, bytes).await.is_err(),
         ks.verify_signature(signing, bytes, &signed).await.is_err(),
-        ks.sign_digest_authorized(&cap, &digest).await.is_err(),
+        if kind == KeyType::SlhDsaSha2128s {
+            ks.sign_message_authorized(&cap, &digest).await.is_err()
+        } else {
+            ks.sign_digest_authorized(&cap, &digest).await.is_err()
+        },
     ];
     assert_eq!(
         withheld, [true; 5],

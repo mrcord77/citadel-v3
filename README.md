@@ -132,3 +132,5 @@ Andre Cordero — andre.cordero36@gmail.com
 [Native workload key handles](docs/WORKLOAD_KEY_HANDLES.md) let a scoped workload
 request one stable AES key under an operator-approved KEK and declared deployment
 location. The file profile retains provisioning progress across process loss.
+
+Optional pure SLH-DSA-SHA2-128s software message signing provides a hash-based signature family, with bounded workers and independent interoperability checks. It does not change encryption defaults or claim audited provider assurance. [Profile and limits](docs/SLH_DSA_SOFTWARE.md)

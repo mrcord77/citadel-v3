@@ -733,6 +733,8 @@ async fn native_primary_concurrent_rotation_and_file_reopen() {
 
 #[tokio::test]
 async fn native_inventory_dispatch_rotation_and_legacy_storage() {
+    #[cfg(feature = "slh-signing")]
+    let _slh_test_guard = crate::keystore::slh_sign::TEST_LOCK.lock().await;
     let ks = Keystore::with_master_key(
         Arc::new(InMemoryBackend::new()),
         Arc::new(InMemoryAuditSink::new()),
@@ -768,6 +770,8 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
         KeyType::EcdsaSecp256k1,
         KeyType::RsaPss3072Sha256,
         KeyType::RsaPkcs13072Sha256,
+        #[cfg(feature = "slh-signing")]
+        KeyType::SlhDsaSha2128s,
         KeyType::Ed25519,
         KeyType::RsaOaep3072Sha256,
         KeyType::Symmetric,
@@ -869,6 +873,8 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 NativeAlgorithm::RsaPss3072Sha256
             } else if kind == KeyType::RsaPkcs13072Sha256 {
                 NativeAlgorithm::RsaPkcs13072Sha256
+            } else if kind == KeyType::SlhDsaSha2128s {
+                NativeAlgorithm::SlhDsaSha2128s
             } else if kind == KeyType::Ed25519 {
                 NativeAlgorithm::Ed25519
             } else if kind == KeyType::RsaOaep3072Sha256 {
@@ -891,6 +897,7 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                 | KeyType::EcdsaSecp256k1
                 | KeyType::RsaPss3072Sha256
                 | KeyType::RsaPkcs13072Sha256
+                | KeyType::SlhDsaSha2128s
                 | KeyType::Ed25519 => NativePurpose::AsymmetricSign,
                 KeyType::Symmetric => NativePurpose::ManagedSymmetricEncryption,
                 KeyType::RawAes128Gcm | KeyType::RawAes256Gcm => {
@@ -942,6 +949,18 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
                         let algorithm = kind.ecdsa_algorithm().unwrap();
                         assert!(algorithm.valid_public_der(&public));
                         assert_eq!(algorithm.public_key_der(&secret).unwrap(), public);
+                    }
+                    NativeAlgorithm::SlhDsaSha2128s => {
+                        #[cfg(feature = "slh-signing")]
+                        {
+                            assert!(citadel_signer::slh::raw_public_key(&public).is_ok());
+                            assert_eq!(
+                                citadel_signer::slh::public_key_der(&secret).unwrap(),
+                                public
+                            );
+                        }
+                        #[cfg(not(feature = "slh-signing"))]
+                        panic!("disabled SLH generation unexpectedly succeeded");
                     }
                     NativeAlgorithm::Ed25519 => {
                         assert!(citadel_signer::ed25519::raw_public_key(&public).is_ok());
@@ -1014,5 +1033,5 @@ async fn native_inventory_dispatch_rotation_and_legacy_storage() {
             cases += 1;
         }
     }
-    assert_eq!(cases, 24);
+    assert_eq!(cases, 24 + usize::from(cfg!(feature = "slh-signing")));
 }
