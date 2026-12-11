@@ -123,7 +123,9 @@ def run(api,cli,root,openssl='openssl',include_slh=False):
       if blocked:cut=dict(key_id=pending['key_id'],ready=pending['ready'],material_sha256=fingerprint(pending['key_id']),blocked_threads=blocked);break
      time.sleep(.01)
     assert cut and not cut['ready'],'control missed post-material/pre-publication boundary'
-    assert request(port,'GET','/api/v2/kms/key-creation-operations/'+op,manager,timeout=1)[0]==503
+    blocked_code,blocked_value=request(port,'GET','/api/v2/kms/key-creation-operations/'+op,manager,timeout=1)
+    assert blocked_code==503 and blocked_value.get('error')=='audit persistence busy; retry status polling',(blocked_code,blocked_value)
+    cut['blocked_status']={'status':blocked_code,'response':blocked_value}
    finally:
     if connection:connection.close()
     process.kill();process.wait(timeout=10)
