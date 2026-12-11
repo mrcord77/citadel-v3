@@ -9,3 +9,9 @@ The signing-provisioning campaign previously assumed the first GET after `/healt
 The original CI miss is retained as run 48732076163, job 149803565532, at `cut-mldsa87` after restart. Source establishes that transient contention can produce that old error body; the original job alone does not distinguish contention from a latched failure. Fresh diagnostic qualification must therefore retain per-poll results. A busy result followed by success in the same process establishes temporary contention; a persistent failure remains a failed campaign. Neither outcome warrants weakening audit persistence.
 
 This is a status availability/fixture repair, not evidence of a cryptographic signing failure or completion of independent provider validation. See the dedicated Signing provisioning qualification workflow and its exact-source artifacts for runtime results.
+
+## Retained credential authority bootstrap
+
+The archive-recovery fixture first starts with the ordinary native credential table, stops the service, and moves that exact generated table to the separately retained credential path. Only then does it enroll CITADEL_API_KEYS_PATH for later starts and package the authority. An explicitly configured missing credential file continues to be a fail-closed startup error; the service is not changed to recreate it. The original failure at 4ae10e1 was this fixture initialization error, before any signer operation.
+
+The restored archive reader permits bounded retries only for the explicit busy-audit status response, records attempts, and verifies that polling does not change reservation bytes or retained signing material. Every blocked FIFO refusal retains and asserts the busy response. This profile covers eight default software signing families in a new native directory with the old source path absent; same-runner directory isolation is not physical-host or detached-disk validation.
