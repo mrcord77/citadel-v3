@@ -1,0 +1,18 @@
+﻿# Portable Ubuntu clean-VM inputs
+
+`build_ubuntu_vm_inputs.py` assembles the existing clean-restore input layout from installed distribution packages. It reads no home directories, private keys or application data. Run it with distribution `/usr/bin/python3` after installing the prerequisites used by `.github/workflows/portable-location-vm.yml`.
+
+```sh
+sudo /usr/bin/python3 scripts/security/build_ubuntu_vm_inputs.py NEW_INPUTS
+CITADEL_VM_LOCATION_CHECKPOINT=1 CITADEL_VM_ACCEL=tcg \
+CITADEL_VM_TIMEOUT_SECONDS=900 bash scripts/security/clean_restore_vm.sh \
+  NEW_INPUTS API CLI NEW_RESULTS
+```
+
+The builder selects an installed generic kernel, follows `modprobe --show-depends` for virtio PCI/block and ext4, decompresses modules, and loads them in dependency order. It includes the distribution Python standard library and extension-library dependencies, static BusyBox, QEMU and BIOS data. `manifest.json` records package versions, kernel release, module order and input hashes. It supplies the original required `virtio_blk.ko` file. A generated optional loader brings in all required modules; older input bundles keep their original single-module behavior. A separately configurable300..1800-second guest deadline preserves the original300-second default.
+
+The focused workflow builds using the Rust runner cache, uses KVM if the runner can create a KVM VM and otherwise explicitly selects TCG. QEMU networking is disabled; only guest loopback exists. Prepare and restore use distinct guest boot IDs. The restore guest receives only the retained package disk, mounted read-only, with the original source disk detached. The first profile is logical-location checkpoint recovery; its original message, revoked credential denial, stale-policy refusal and source-detached restore are checked by the existing functional harness. These are VMs on one physical runner, not an independent-machine or hardware-residency claim.
+
+Only `portable_vm_public.py`'s allowlisted outcome is uploaded. It requires both successful guest exits, distinct boots, a source-detached functional restore, exact original message and revoked-credential denial. It publishes package versions, hashes, boot IDs, counts and explicit pass/fail booleans. Raw disks, initrds, overlays, environment variables, serial output, fixture archives and credentials stay private to the disposable runner and are not artifacts. A build or control failure yields a public FAILED receipt and a failed workflow; no missing run is inferred to pass.
+
+The original local base-input contract is retained. This infrastructure topic has its own path-triggered workflow; general CI remains unchanged. Runtime results must be recorded from the actual workflow, not inferred from source/static checks.

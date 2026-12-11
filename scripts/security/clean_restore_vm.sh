@@ -18,6 +18,8 @@ if [[ -f "$source_root/.git" ]]; then
         export GIT_DIR=$(wslpath "$git_location") GIT_WORK_TREE="$source_root"
     fi
 fi
+guest_timeout=${CITADEL_VM_TIMEOUT_SECONDS:-300}
+[[ "$guest_timeout" =~ ^[0-9]+$ ]] && (( guest_timeout >= 300 && guest_timeout <= 1800 )) || { echo "VM timeout must be 300..1800 seconds" >&2; exit 2; }
 accel=${CITADEL_VM_ACCEL:-kvm}
 case "$accel" in kvm) cpu=host;; tcg) cpu=max;; *) exit 2;; esac
 for file in "$api" "$cli" "$inputs/inputs/kernel" "$inputs/inputs/provider-initrd.gz" \
@@ -220,7 +222,11 @@ mount -t tmpfs -o mode=1777 tmpfs /tmp
 ip link set lo up
 export PYTHONDONTWRITEBYTECODE=1
 echo GUEST_BOOT=$(cat /proc/sys/kernel/random/boot_id)
-insmod /virtio_blk.ko || poweroff -f
+if [ -x /guest-load-modules.sh ]; then
+    /guest-load-modules.sh || poweroff -f
+else
+    insmod /virtio_blk.ko || poweroff -f
+fi
 for n in $(seq 1 100); do [ -b /dev/vda ] && break; sleep .1; done
 mkdir -p /package
 phase=$(cat /phase)
@@ -599,7 +605,7 @@ for phase in "${phases[@]}"; do
         "${disks[@]}" -kernel "$inputs/inputs/kernel" -initrd "$results/$phase.initrd.gz" \
         -append 'console=ttyS0 rdinit=/init panic=1 quiet' >"$results/$phase.serial.log" 2>&1 &
     pid=$!
-    deadline=$((SECONDS + 300))
+    deadline=$((SECONDS + guest_timeout))
     cut=0
     while kill -0 "$pid" 2>/dev/null; do
         if (( rekey )) && [[ "$phase" == prepare ]] && grep -q '^REKEY_CUT_READY' "$results/$phase.serial.log"; then
