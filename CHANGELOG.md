@@ -5,6 +5,8 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Corrected CNA request contracts and added provisioned functional contract checks, including traceable coverage of the default fuzz campaign's warning operations. [Scope and replay](docs/CONTRACT_FIXTURES.md)
+
 - Native assertion issuance checks the selected signing version under the rotation lock. Historical verification uses the eligible version named in the assertion. [Signing versions](docs/CNA_VERSION_SEMANTICS.md)
 - An optional OpenBao Transit connection supports external software custody of the master wrapping key and an administrator verification endpoint. [External custody](docs/EXTERNAL_KMS_PROVIDER.md)
 - .NET applications can exchange native stored-record blobs with Python over HTTPS. [Reference client](examples/dotnet/README.md)

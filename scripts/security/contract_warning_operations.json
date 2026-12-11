@@ -1,0 +1,408 @@
+{
+  "source_log_sha256": "cae3b62d074a61eae29a8313fa70be1f0543aeca4896b8c7315bf2a12c4c013f",
+  "missing_fixture_memberships": 42,
+  "mostly_rejected_memberships": 49,
+  "operations": [
+    {
+      "operation": "DELETE /api/auth/keys/{id}",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/keys/{id}/verifying-key",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/revocations/credentials/{id}",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "GET /api/v1/revocations/keys/{id}",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/key-creation-operations/{operation}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/keys/{id}/primary",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/keys/{id}/retention",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/keys/{id}/retirement",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/keys/{id}/rotation-schedule",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/keys/{id}/versions/{version}/destruction",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/keys/{id}/versions/{version}/public-key",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/tenants/{tenant}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/tenants/{tenant}/projects",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/tenants/{tenant}/projects/{project}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/tenants/{tenant}/projects/{project}/locations",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "GET /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys/{key}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "PATCH /api/v2/kms/tenants/{tenant}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "PATCH /api/v2/kms/tenants/{tenant}/projects/{project}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "PATCH /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "PATCH /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "PATCH /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys/{key}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/assertions/issue",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/assertions/verify",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/decrypt",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/keys/{id}/encrypt",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/keys/{id}/revoke",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/keys/{id}/sign",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/threat/event",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v1/keys/{id}/records/{record_id}/encrypt",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v1/records/{record_id}/decrypt",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v1/records/{record_id}/migrate",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/external-connection/verify",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/asymmetric-decrypt",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/mac-sign",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/mac-verify",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/raw-decrypt",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/raw-encrypt",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/retention",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/retirement",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/rotation-schedule",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/rotation-schedule/cancel",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/sign-digest",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/sign-message",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/symmetric-decrypt",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/symmetric-encrypt",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/keys/{id}/versions/{version}/destruction",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/tenants",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/tenants/{tenant}/projects",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/tenants/{tenant}/projects/{project}/locations",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/decrypt",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/encrypt",
+      "warnings": [
+        "missing_fixture"
+      ]
+    },
+    {
+      "operation": "POST /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "POST /api/verify",
+      "warnings": [
+        "missing_fixture",
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "PUT /api/v1/revocations/credentials/{id}",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    },
+    {
+      "operation": "PUT /api/v1/revocations/keys/{id}",
+      "warnings": [
+        "mostly_rejected"
+      ]
+    }
+  ]
+}
