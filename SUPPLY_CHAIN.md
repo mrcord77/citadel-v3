@@ -15,7 +15,8 @@ tree when identifying a deployed build.
 | Default classical KEM | x25519-dalek 3.x and p384 0.14 | A3 and A4 respectively |
 | Default AEAD | aes-gcm 0.11 with cipher-stack zeroization | Rust envelope |
 | Classical message signing | ed25519-dalek =3.0.0 with zeroization and PKCS#8 | Native pure Ed25519 software signing |
-| Classical digest signing | p256 and p384 0.14.0, ecdsa 0.17.1, elliptic-curve 0.14.3 | Native software signing of SHA-256 or SHA-384 digests |
+| Classical digest signing | p256, p384 and k256 0.14.0, ecdsa 0.17.1, elliptic-curve 0.14.3 | Native software signing of SHA-256 or SHA-384 digests |
+| Native RSA signing | aws-lc-rs =1.17.1 with aws-lc-sys | RSA-3072 PSS and PKCS1-v1.5 software signing with SHA-256 |
 | Post-quantum signing | ml-dsa =0.1.0-rc.9 with zeroization | Signatures, assertions and custody approval |
 | Linux X-Wing/ML-KEM provider | CIRCL 1.6.5, Go 1.26.12 | Separate UID-authorized service |
 | Experimental HQC | Pinned HQC v5.1 source and C bridge | Explicit HQC-enabled Linux build |
@@ -140,3 +141,9 @@ The optional Linux device-root profile invokes the packaged helper with isolated
 The native RSA3072/OAEP-SHA256 profile pins `aws-lc-rs =1.17.1` with `aws-lc-sys` and `alloc`, using the already locked AWS-LC provider via its public generation, SPKI/PKCS8 encoding and OAEP APIs. This makes the native library dependency part of the default keystore build. It does not confer FIPS certification. Build-feature changes require separate qualification. See [RSA-OAEP](docs/RSA_OAEP.md) for the bounded purpose and exclusions.
 
 An initial `rsa0.10.0` candidate failed the pinned published Wycheproof conformance gate and was excluded from the final dependency graph. Citadel does not repair provider padding through local custom code. Public disposable vector provenance is retained with the committed fixture. The historical provider audit and ML-KEM timing evidence are separate assurance questions.
+
+### Go software builds and reference clients
+
+The KEM provider and Tink Go reference client require Go 1.26.12 or later. The December 10 Go vulnerability database reported GO-2026-7052 in the 1.26.11 build inventory. A whole-module source scan traced the flagged standard-library function to the interoperability tool, and a binary scan also found the symbol in the earlier signed provider. These scans establish which symbols were reported. Exposure to the reverse-proxy scenario requires additional deployment evidence. The upstream patch is available in [Go releases](https://go.dev/dl/).
+
+The Java stored-record example builds separately with JDK 21 and two checksum-pinned dependencies. Operators distributing its classes should also retain their JDK and jar identities. [Java dependency hashes](examples/java/DEPENDENCIES.sha256)
