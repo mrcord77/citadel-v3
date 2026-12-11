@@ -28,6 +28,22 @@ jobs:
           path: ${{ runner.temp }}/signing-*.json
       - name: Prepare disposable database image
         run: docker pull postgres:16-alpine
+      - name: Exercise synchronized replay failover and shared credential admission
+        run: |
+          python3 scripts/security/postgres_failover.py target/debug/citadel-api "$RUNNER_TEMP/replay-failover.json"
+          python3 scripts/security/postgres_credentials.py --api target/debug/citadel-api --cli target/debug/citadel --output "$RUNNER_TEMP/credential-authority"
+      - name: Reopen a native archive under the retained location policy
+        run: |
+          python3 scripts/security/location_checkpoint.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/location-prepare.json" --prepare-package "$RUNNER_TEMP/location-package"
+          python3 scripts/security/location_checkpoint.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/location-restore.json" --restore-package "$RUNNER_TEMP/location-package"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-check-receipts
+          path: |
+            ${{ runner.temp }}/location-*.json
+            ${{ runner.temp }}/replay-failover.json
+            ${{ runner.temp }}/credential-authority/report.json
       - name: Verify shared claims and retained replay history
         run: python3 scripts/security/postgres_replay_recovery.py target/debug/citadel-api target/debug/examples/postgres_replay_probe --output "$RUNNER_TEMP/postgres-replay.json"
       - name: Verify transactional catalog and outbox recovery

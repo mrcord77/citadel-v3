@@ -158,7 +158,7 @@ def run(api,cli,root,native_pg_root=None,retained_root=None):
    exact(port,created_reader['api_key'])
   report['result']='PASS' 
  except Exception as error:
-  report['error']=str(error).replace(password,'[password]');raise
+  report['error']=str(error).replace(password,'[password]');raise RuntimeError(report['error']) from None
  finally:
   if created:report['database_removed']=service.close()
   (root/'report.json').write_text(json.dumps(report,indent=2)+'\n')
