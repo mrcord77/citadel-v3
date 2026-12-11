@@ -8,6 +8,8 @@ The optional PostgreSQL profile coordinates replay claims and resource metadata 
 
 The opt-in [patched software dependency profile](docs/DEPENDENCY_PROFILES.md) exports a separate locked build while preserving the historical FIPS source resolution and ML-KEM decision.
 
+The opt-in [shared credential authority](docs/POSTGRES_CREDENTIALS.md) adds PostgreSQL transactions and a retained rollback floor for credentials. Native key state remains in its selected store.
+
 ## Quick start
 
 Start the disposable development service from this repository:
