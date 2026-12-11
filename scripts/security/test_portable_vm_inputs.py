@@ -1,5 +1,5 @@
 """Fast module-planning and public-artifact controls; no emulator or privileged operations."""
-import json,tempfile,unittest
+import hashlib,json,tempfile,unittest
 from pathlib import Path,PurePosixPath
 from unittest.mock import patch
 import build_ubuntu_vm_inputs as builder
@@ -29,6 +29,7 @@ class PortableInputsTests(unittest.TestCase):
             (root/'location-checkpoint-restore.json').write_text(json.dumps(dict(result='PASS',source_disk_absent=True,distinct_boots=True,exact_original_message=True,revoked_credential_denied=True,http=[],credentials='DO_NOT_UPLOAD')))
             receipt=public.collect(root,manifest)
             self.assertEqual(receipt['result'],'PASS');self.assertNotIn('DO_NOT_UPLOAD',json.dumps(receipt))
+            self.assertEqual(receipt['phases']['prepare']['serial_sha256'],hashlib.sha256((root/'prepare.serial.log').read_bytes()).hexdigest())
             (root/'restore.serial.log').unlink()
             self.assertEqual(public.collect(root,manifest)['result'],'FAILED')
 
