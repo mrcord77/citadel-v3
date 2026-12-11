@@ -246,10 +246,11 @@ pub(super) fn validate_catalog(catalog: &Value, inventory: &[KeyMetadata]) -> Re
     let mut creation_keys: BTreeSet<String> = handle_keys.into_iter().map(str::to_string).collect();
     for (index, value) in creations {
         use crate::keystore::reserved_generation::{
-            reservation_index, CreationReservation, NativeDekRequest,
+            reservation_index, CreationReservation, NativeCreationRequest,
         };
-        let entry: CreationReservation<NativeDekRequest> = serde_json::from_value(value.clone())
-            .map_err(|_| "invalid native creation reservation")?;
+        let entry: CreationReservation<NativeCreationRequest> =
+            serde_json::from_value(value.clone())
+                .map_err(|_| "invalid native creation reservation")?;
         if !reservation_index(index)
             || !entry.valid()
             || !creation_keys.insert(entry.key_id.clone())
