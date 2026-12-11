@@ -237,6 +237,34 @@ pub(crate) async fn generate(
             .clone()
     };
     let key = KeyId::new(&entry.key_id);
+    // Native restore excludes withdrawn key metadata but retains its operation
+    // reservation. Distinguish that permanent denial from unavailable storage;
+    // neither path may provision a replacement under the reserved identity.
+    if let Some(authority) = state.revocations.clone() {
+        let id = entry.key_id.clone();
+        match tokio::task::spawn_blocking(move || {
+            authority
+                .snapshot()
+                .map(|history| history.excludes_key_id(&id))
+        })
+        .await
+        {
+            Ok(Ok(true)) => {
+                return failure(
+                    StatusCode::CONFLICT,
+                    "reserved identity no longer available",
+                );
+            }
+            Ok(Ok(false)) => {}
+            _ => {
+                return failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "revocation history unavailable",
+                )
+            }
+        }
+    }
+
     if let Ok(meta) = state.keystore.get(&key).await {
         if !spec.matches(&meta)
             || meta.retirement.is_some()

@@ -32,6 +32,18 @@ pub struct History {
 }
 
 impl History {
+    /// Permanent whole-key exclusions remain authoritative when a native restore
+    /// deliberately omits the excluded key's mutable metadata. Per-version
+    /// destruction alone does not exclude a whole key or healthy sibling versions.
+    pub fn excludes_key_id(&self, id: &str) -> bool {
+        self.requests.contains(id)
+            || self.retirements.contains_key(id)
+            || matches!(
+                self.terminal.get(id),
+                Some(KeyState::Revoked | KeyState::Destroyed)
+            )
+    }
+
     pub fn deployment(&self) -> &str {
         &self.deployment
     }
@@ -896,5 +908,34 @@ mod signing_checkpoint_format_tests {
         assert!(migrated.get("mldsa_usage").is_none());
         old["signing_usage"] = json!({});
         assert!(from_value::<Checkpoint>(old).is_err());
+    }
+}
+
+#[cfg(test)]
+mod key_id_exclusion_tests {
+    use super::*;
+
+    #[test]
+    fn whole_key_denials_survive_without_mutable_key_metadata() {
+        let mut history = History {
+            deployment: "test".into(),
+            terminal: BTreeMap::new(),
+            destroyed_versions: BTreeMap::new(),
+            requests: BTreeSet::new(),
+            retirements: BTreeMap::new(),
+        };
+        assert!(!history.excludes_key_id("absent"));
+        history.requests.insert("pending-revocation".into());
+        history.terminal.insert("revoked".into(), KeyState::Revoked);
+        history
+            .terminal
+            .insert("destroyed".into(), KeyState::Destroyed);
+        history
+            .destroyed_versions
+            .insert("one-version".into(), BTreeSet::from([1]));
+        for id in ["pending-revocation", "revoked", "destroyed"] {
+            assert!(history.excludes_key_id(id));
+        }
+        assert!(!history.excludes_key_id("one-version"));
     }
 }
