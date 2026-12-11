@@ -1,4 +1,4 @@
-﻿name: Portable location checkpoint VM
+name: Portable location checkpoint VM
 
 on:
   push:
@@ -36,6 +36,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends linux-image-generic kmod busybox-static cpio qemu-system-x86 qemu-system-data seabios e2fsprogs zstd xz-utils python3-minimal libssl-dev cmake clang
+      - name: Verify portable input and public artifact controls
+        run: /usr/bin/python3 -m unittest discover -s scripts/security -p test_portable_vm_inputs.py -v
       - name: Build candidate binaries using the runner cache
         run: cargo build --locked -p citadel-api -p citadel-cli
       - name: Assemble package-recorded portable Ubuntu inputs

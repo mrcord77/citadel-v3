@@ -1,4 +1,4 @@
-﻿"""Export only allowlisted public outcomes from disposable VM rehearsals."""
+"""Export only allowlisted public outcomes from disposable VM rehearsals."""
 import argparse,hashlib,json,re
 from pathlib import Path
 
@@ -16,6 +16,12 @@ def collect(results,manifest):
         environment=(results/'environment.txt').read_text()
         accel=re.search(r'^accel=(kvm|tcg)$',environment,re.M)
         if not accel:raise ValueError('accelerator absent')
+        binary_hashes={}
+        for digest,name in re.findall(r'^([0-9a-f]{64})\s+(.+)$',environment,re.M):
+            label=Path(name).name
+            if label in ('citadel-api','citadel'):binary_hashes[label]=digest
+        if set(binary_hashes)!= {'citadel-api','citadel'}:raise ValueError('binary identities absent')
+        outcome['executed_binaries']=binary_hashes
         outcome['accelerator']=accel[1]
         outcome['environment_sha256']=hashlib.sha256(environment.encode()).hexdigest()
     except (OSError,ValueError):failures.append('executed accelerator receipt missing')

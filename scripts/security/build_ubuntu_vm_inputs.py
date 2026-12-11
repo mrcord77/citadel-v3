@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Assemble clean_restore_vm.sh inputs from installed Ubuntu distribution packages.
 No downloads, host credentials, /home files, application data or private keys are read.
 Install prerequisites separately; this program records their exact package versions.
@@ -85,10 +85,8 @@ def build(output,kernel=None):
             target=root/'modules'/f'{index:03d}-{basename}'
             stage_module(path,target);load.append('/bin/insmod /modules/'+target.name+' || exit 1');module_names.append(str(path))
             if basename=='virtio_blk.ko':shutil.copyfile(target,inputs/'virtio_blk.ko')
-        if not (inputs/'virtio_blk.ko').exists():
-            # The old input contract still requires the file even if this kernel builds it in.
-            raise RuntimeError('selected distro kernel must supply virtio_blk as a module')
-        loader=root/'guest-load-modules.sh';loader.write_text('#!/bin/sh\nset -eu\n'+'\n'.join(load)+'\n');loader.chmod(0o755)
+
+        loader=root/'guest-load-modules.sh';loader.write_text('#!/bin/sh\nset -eu\n'+'\n'.join(load)+'\n');loader.chmod(0o755);shutil.copyfile(loader,inputs/'guest-load-modules.sh');(inputs/'guest-load-modules.sh').chmod(0o755)
         files=sorted(str(p.relative_to(root)) for p in root.rglob('*'))
         proc=subprocess.run(['cpio','--null','-o','--format=newc','--quiet'],cwd=root,input=('\0'.join(files)+'\0').encode(),capture_output=True,check=True)
         with (inputs/'provider-initrd.gz').open('wb') as stream:

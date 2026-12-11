@@ -23,9 +23,10 @@ guest_timeout=${CITADEL_VM_TIMEOUT_SECONDS:-300}
 accel=${CITADEL_VM_ACCEL:-kvm}
 case "$accel" in kvm) cpu=host;; tcg) cpu=max;; *) exit 2;; esac
 for file in "$api" "$cli" "$inputs/inputs/kernel" "$inputs/inputs/provider-initrd.gz" \
-            "$inputs/inputs/virtio_blk.ko" "$inputs/tools/busybox" "$inputs/tools/qemu-system-x86_64"; do
+            "$inputs/tools/busybox" "$inputs/tools/qemu-system-x86_64"; do
     test -r "$file"
 done
+[[ -r "$inputs/inputs/virtio_blk.ko" || -r "$inputs/inputs/guest-load-modules.sh" ]] || { echo "A block module or explicit portable module loader is required" >&2; exit 2; }
 mkdir -p "$results/overlay/bin"
 g="$results/overlay"
 cp "$api" "$g/bin/citadel-api"
@@ -170,7 +171,8 @@ if [[ ${CITADEL_VM_RAW_GCM:-0} == 1 ]]; then
         cp -L "$lib" "$g$lib"
     done
 fi
-cp "$inputs/inputs/virtio_blk.ko" "$g/"
+if [[ -r "$inputs/inputs/virtio_blk.ko" ]]; then cp "$inputs/inputs/virtio_blk.ko" "$g/"; fi
+if [[ -r "$inputs/inputs/guest-load-modules.sh" ]]; then cp "$inputs/inputs/guest-load-modules.sh" "$g/"; fi
 cp /usr/bin/openssl "$g/bin/"
 ldd "$api" "$cli" /usr/bin/openssl | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
     mkdir -p "$g$(dirname "$lib")"
