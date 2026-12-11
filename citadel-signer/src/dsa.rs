@@ -58,8 +58,24 @@ impl Algorithm {
     }
     pub fn sign_message(self, seed: &[u8], message: &[u8]) -> Result<Vec<u8>, SignError> {
         match self {
-            Self::MlDsa65 => sign_for::<MlDsa65>(seed, message),
-            Self::MlDsa87 => sign_for::<MlDsa87>(seed, message),
+            Self::MlDsa65 => sign_for::<MlDsa65>(seed, message, None),
+            Self::MlDsa87 => sign_for::<MlDsa87>(seed, message, None),
+        }
+    }
+    /// Bind the stored public metadata to the same expanded key used for signing.
+    /// The expected public key is public information, not secret key material.
+    pub fn sign_message_checked(
+        self,
+        seed: &[u8],
+        message: &[u8],
+        expected_public: &[u8],
+    ) -> Result<Vec<u8>, SignError> {
+        if expected_public.len() != self.public_key_bytes() {
+            return Err(SignError("signing public metadata inconsistent".into()));
+        }
+        match self {
+            Self::MlDsa65 => sign_for::<MlDsa65>(seed, message, Some(expected_public)),
+            Self::MlDsa87 => sign_for::<MlDsa87>(seed, message, Some(expected_public)),
         }
     }
     pub fn verify_message(
@@ -126,8 +142,16 @@ where
         .map(|document| document.as_bytes().to_vec())
         .map_err(|_| VerifyError("public key DER encoding failed".into()))
 }
-fn sign_for<P: MlDsaParams>(seed: &[u8], message: &[u8]) -> Result<Vec<u8>, SignError> {
-    let signature: MlDsaSignature<P> = signing_key::<P>(seed)?
+fn sign_for<P: MlDsaParams>(
+    seed: &[u8],
+    message: &[u8],
+    expected_public: Option<&[u8]>,
+) -> Result<Vec<u8>, SignError> {
+    let key = signing_key::<P>(seed)?;
+    if expected_public.is_some_and(|expected| key.verifying_key().encode().as_slice() != expected) {
+        return Err(SignError("signing public metadata inconsistent".into()));
+    }
+    let signature: MlDsaSignature<P> = key
         .try_sign(message)
         .map_err(|error| SignError(format!("ML-DSA sign: {error}")))?;
     Ok(signature.encode().as_slice().to_vec())

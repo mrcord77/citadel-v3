@@ -96,6 +96,12 @@ fi
 if [[ ${CITADEL_VM_RSA_SIGN:-0} == 1 ]]; then
     cp "$here/rsa_signing.py" "$g/"
 fi
+if [[ ${CITADEL_VM_MLDSA_COHERENCE:-0} == 1 ]]; then
+    : "${CITADEL_MLDSA_COHERENCE_TESTS:?supply coherence contract executable}"
+    cp "$CITADEL_MLDSA_COHERENCE_TESTS" "$g/bin/mldsa-coherence-tests"
+    chmod 0755 "$g/bin/mldsa-coherence-tests"
+    cp "$here/mldsa_coherence_vm.py" "$g/"
+fi
 if [[ ${CITADEL_VM_MLDSA_PARAMETERS:-0} == 1 ]]; then
     : "${CITADEL_MLDSA_RUST_VERIFIER:?supply the Rust public verifier}"
     : "${CITADEL_MLDSA_CIRCL_VERIFIER:?supply the independent CIRCL verifier}"
@@ -300,6 +306,9 @@ if phase == 'prepare':
     if Path('/mldsa_policy_vm.py').exists():
         run('python3', '/mldsa_policy_vm.py', '/tmp/mldsa-policy.json')
         print('MLDSA_POLICY ' + json.dumps(json.loads(Path('/tmp/mldsa-policy.json').read_text()), separators=(',', ':')), flush=True)
+    if Path('/mldsa_coherence_vm.py').exists():
+        run('python3', '/mldsa_coherence_vm.py', '/tmp/mldsa-coherence.json')
+        print('MLDSA_COHERENCE_RESULT ' + json.dumps(json.loads(Path('/tmp/mldsa-coherence.json').read_text()), separators=(',', ':')), flush=True)
     if Path('/mldsa_parameters.py').exists():
         run('python3', '/mldsa_parameters.py', '/bin/citadel-api', '/bin/citadel', '/bin/mldsa-rust-verify', '/bin/mldsa-circl-verify', '/tmp/mldsa-parameters.json', '--recovery-package', '/package/mldsa-parameters')
         record = json.loads(Path('/tmp/mldsa-parameters.json').read_text())
@@ -603,6 +612,9 @@ if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
 fi
 if [[ ${CITADEL_VM_MLDSA_POLICY:-0} == 1 || ${CITADEL_VM_CNA_VERSION:-0} == 1 ]]; then
     grep '^MLDSA_POLICY ' "$results/prepare.serial.log" | sed 's/^MLDSA_POLICY //' > "$results/mldsa-policy.json"
+fi
+if [[ ${CITADEL_VM_MLDSA_COHERENCE:-0} == 1 ]]; then
+    grep '^MLDSA_COHERENCE_RESULT ' "$results/prepare.serial.log" | sed 's/^MLDSA_COHERENCE_RESULT //' > "$results/mldsa-coherence.json"
 fi
 if [[ ${CITADEL_VM_MLDSA_PARAMETERS:-0} == 1 ]]; then
     grep '^MLDSA_PARAMETERS_RESULT ' "$results/prepare.serial.log" | sed 's/^MLDSA_PARAMETERS_RESULT //' > "$results/mldsa-parameters.json"
