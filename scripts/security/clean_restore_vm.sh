@@ -87,6 +87,10 @@ if [[ ${CITADEL_VM_CREATE_WITH_POLICY:-0} == 1 ]]; then
     touch "$g/create-with-policy"
     CITADEL_VM_GENERAL_CREATION=1
 fi
+if [[ ${CITADEL_VM_GENERAL_CREATION_P384:-0} == 1 ]]; then
+    touch "$g/general-create-p384"
+    CITADEL_VM_GENERAL_CREATION=1
+fi
 if [[ ${CITADEL_VM_GENERAL_CREATION:-0} == 1 ]]; then
     cp "$here/general_key_creation.py" "$here/general_key_creation_recovery.py" "$g/"
 fi
@@ -405,7 +409,8 @@ if phase == 'prepare':
         run('python3', '/create_with_policy.py', '/bin/citadel-api', '/bin/citadel', '/tmp/create-with-policy.json')
         print('CREATE_WITH_POLICY ' + json.dumps(json.loads(Path('/tmp/create-with-policy.json').read_text()), separators=(',', ':')), flush=True)
     if Path('/general_key_creation.py').exists():
-        run('python3','/general_key_creation.py','/bin/citadel-api','/bin/citadel','/source/general-create.json','--package','/package/general-create-recovery')
+        suite_args = ['--record-suite','p384-mlkem1024'] if Path('/general-create-p384').exists() else []
+        run('python3','/general_key_creation.py','/bin/citadel-api','/bin/citadel','/source/general-create.json','--package','/package/general-create-recovery',*suite_args)
         record=json.loads(Path('/source/general-create.json').read_text())
         assert record['result']=='PASS'
         print('GENERAL_CREATION_GUEST_RESULT '+json.dumps(record,separators=(',',':')),flush=True)

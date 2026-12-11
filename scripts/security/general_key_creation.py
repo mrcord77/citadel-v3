@@ -17,7 +17,7 @@ def send_without_read(port,token,body,operation):
  connection.sendall((f'POST /api/keys HTTP/1.1\r\nHost:127.0.0.1:{port}\r\nAuthorization:Bearer {token}\r\nContent-Type:application/json\r\nIdempotency-Key:{operation}\r\nContent-Length:{len(data)}\r\nConnection:close\r\n\r\n').encode()+data)
  return connection
 
-def run(api,cli,root,package=None):
+def run(api,cli,root,package=None,record_suite=None):
  root.mkdir(mode=0o700);data=root/'data';master=secrets.token_bytes(32);admin=secrets.token_hex(32)
  env={k:v for k,v in os.environ.items() if not k.startswith('CITADEL_')}
  env.update(CITADEL_ENV='production',CITADEL_MASTER_KEY=master.hex(),CITADEL_API_KEY_HASH=hmac.new(master,admin.encode(),hashlib.sha256).hexdigest(),CITADEL_REPLAY_STORE='file',CITADEL_RATE_LIMIT_RPS='5000',CITADEL_RATE_LIMIT_BURST='5000')
@@ -71,6 +71,7 @@ def run(api,cli,root,package=None):
   ring=f'tenants/{domain}/projects/billing/locations/lab-a/key-rings/invoices';handle_path='/api/v2/kms/'+ring+'/key-handles/coexistence'
   policy=root/'handle-policy.json';policy.write_text(json.dumps({'deployment_location':'lab-a','grants':[{'principal':worker_info['key_id'],'ring':ring,'parent_key':kek}]}));env['CITADEL_KEY_HANDLE_POLICY']=str(policy)
   body={'name':'patient-records','key_type':'DataEncrypting','parent_id':kek}
+  if record_suite is not None:body['record_suite']=record_suite
   old_a=call('POST','/api/keys',body,manager,expected=(201,))['key_id'];old_b=call('POST','/api/keys',body,manager,expected=(201,))['key_id'];assert old_a!=old_b
   initial=len(ledger());base_key_count=len(list((data/'keys').glob('*.json')))
   status('unknown-operation',manager,(404,));status('unknown-operation',reader,(403,))
@@ -84,6 +85,14 @@ def run(api,cli,root,package=None):
    responses=list(pool.map(lambda _:request(port,'POST','/api/keys',manager,body,'parallel-create'),range(8)))
   assert all(code==201 for code,_ in responses),responses;identities={value['key_id'] for _,value in responses};assert len(identities)==1;assert len(list((data/'keys').glob('*.json')))==base_key_count+1;kid=identities.pop();before=material_hash(kid);assert reserved('parallel-create')['ready']
   assert call('POST','/api/keys',body,manager,'parallel-create',(201,))['key_id']==kid;assert material_hash(kid)==before
+  actual_suite=material(kid)[0].get('record_suite') or 'x25519-mlkem768'
+  assert actual_suite==(record_suite or 'x25519-mlkem768')
+  other_suite='p384-mlkem1024' if actual_suite=='x25519-mlkem768' else 'x25519-mlkem768'
+  call('POST','/api/keys',dict(body,record_suite=other_suite),manager,'parallel-create',(409,))
+  if record_suite is None:
+   assert call('POST','/api/keys',dict(body,record_suite=actual_suite),manager,'parallel-create',(201,))['key_id']==kid
+  call('POST','/api/keys',dict(body,record_suite='xwing-hqc1-v51-experimental'),manager,'unsupported-suite',(400,))
+  assert material_hash(kid)==before and reserved('unsupported-suite') is None
   before_status=(data/'resource-collections.json').read_bytes();published=status('parallel-create');assert published['status']=='completed' and published['result']=={'key_id':kid}
   status('parallel-create',survivor,(404,));status('parallel-create',outsider,(404,));status('parallel-create',admin,(404,));status('parallel-create',reader,(403,))
   call('DELETE','/api/v2/kms/key-creation-operations/parallel-create',token=manager,expected=(405,));assert (data/'resource-collections.json').read_bytes()==before_status and material_hash(kid)==before
@@ -178,7 +187,7 @@ def run(api,cli,root,package=None):
   recovery_blob=call('POST',f'/api/v1/keys/{recovery_key}/records/recovery/encrypt',{'plaintext':public_test,'aad':'recovery','context':'g13'},survivor)
   recovery_hash=material_hash(recovery_key)
  # Native package must carry the same reservation identity and original material.
- catalog_path=data/'resource-collections.json';original_catalog=catalog_path.read_bytes();bad_catalog=json.loads(original_catalog);next(iter(bad_catalog['creations'].values()))['request']['parent_key']=domain;catalog_path.write_text(json.dumps(bad_catalog));bad_archive=root/'bad-native.ctdlbak'
+ catalog_path=data/'resource-collections.json';original_catalog=catalog_path.read_bytes();bad_catalog=json.loads(original_catalog);bad_request=next(iter(bad_catalog['creations'].values()))['request'];bad_request.get('p384_mlkem1024',bad_request)['parent_key']=domain;catalog_path.write_text(json.dumps(bad_catalog));bad_archive=root/'bad-native.ctdlbak'
  refused=subprocess.run([cli,'backup','create-native',str(bad_archive)],env=dict(env,CITADEL_DATA_DIR=str(data)),capture_output=True);assert refused.returncode!=0 and not bad_archive.exists();catalog_path.write_bytes(original_catalog);observations.append({'case':'mismatched-reservation-native-archive','refused':True})
  archive=root/'native.ctdlbak';offline(data,'backup','create-native',str(archive));offline(data,'backup','verify',str(archive));restored=root/'restored';offline(restored,'backup','restore-native',str(archive))
  with server_process(api,restored,env) as (port,_):
@@ -203,7 +212,7 @@ def run(api,cli,root,package=None):
   status('lost-response',manager,(401,))
   assert reserved('lost-response')['key_id']==lost and material_hash(lost)==lost_hash
  assert len(list((data/'keys').glob('*.json')))==base_key_count+len(ledger())+2,'unexpected orphan key outside reservations/known controls'
- result={'operation_samples':operation_samples,'response_samples':response_samples,'native_key_count':len(list((data/'keys').glob('*.json'))),'base_key_count':base_key_count,'reservation_count':len(ledger()),'known_additional_control_keys':2,'result':'PASS','checks':len(checks),'http':checks,'observations':observations,'parallel_requests':len(responses),'parallel_identity_count':1,'initial_material_sha256':before,'api_sha256':hashlib.sha256(Path(api).read_bytes()).hexdigest(),'cli_sha256':hashlib.sha256(Path(cli).read_bytes()).hexdigest(),'scope':'Opt-in default native DataEncrypting key creation, single-writer file metadata only; no other algorithm/distributed claim','native_archive_sha256':hashlib.sha256(archive.read_bytes()).hexdigest()}
+ result={'operation_samples':operation_samples,'response_samples':response_samples,'native_key_count':len(list((data/'keys').glob('*.json'))),'base_key_count':base_key_count,'reservation_count':len(ledger()),'known_additional_control_keys':2,'result':'PASS','checks':len(checks),'http':checks,'observations':observations,'parallel_requests':len(responses),'parallel_identity_count':1,'initial_material_sha256':before,'api_sha256':hashlib.sha256(Path(api).read_bytes()).hexdigest(),'cli_sha256':hashlib.sha256(Path(cli).read_bytes()).hexdigest(),'record_suite':actual_suite,'scope':'Native DataEncrypting key creation with single-writer file metadata','native_archive_sha256':hashlib.sha256(archive.read_bytes()).hexdigest()}
  (root/'disposable-secrets.json').write_text(json.dumps({'master':master.hex(),'admin':admin,'manager':manager,'manager_id':manager_id}))
  if package is not None:
   package.mkdir(mode=0o700)
@@ -217,6 +226,6 @@ def run(api,cli,root,package=None):
 
  return result
 if __name__=='__main__':
- parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('api');parser.add_argument('cli');parser.add_argument('output',type=Path);parser.add_argument('--package',type=Path);args=parser.parse_args()
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('api');parser.add_argument('cli');parser.add_argument('output',type=Path);parser.add_argument('--package',type=Path);parser.add_argument('--record-suite',choices=['x25519-mlkem768','p384-mlkem1024']);args=parser.parse_args()
  if not __debug__:raise RuntimeError('requires assertions')
- os.umask(0o077);result=run(str(Path(args.api).resolve()),str(Path(args.cli).resolve()),args.output.with_suffix('.work'),args.package);args.output.write_text(json.dumps(result,indent=2)+'\n')
+ os.umask(0o077);result=run(str(Path(args.api).resolve()),str(Path(args.cli).resolve()),args.output.with_suffix('.work'),args.package,args.record_suite);args.output.write_text(json.dumps(result,indent=2)+'\n')
