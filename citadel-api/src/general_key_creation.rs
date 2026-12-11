@@ -10,7 +10,7 @@ pub(super) fn validate(catalog: &Catalog) -> Result<(), String> {
         .values()
         .map(|h| h.key_id.as_str())
         .collect();
-    if !catalog.creations.is_empty() && catalog.schema_version != 4 {
+    if !catalog.creations.is_empty() && catalog.schema_version < 4 {
         return Err("key creation reservations require catalog schema4".into());
     }
     if catalog.creations.len() > MAX_RESOURCES {
@@ -215,7 +215,7 @@ pub(crate) async fn generate(
                 );
             }
             let mut next = catalog.clone();
-            next.schema_version = 4;
+            next.schema_version = next.schema_version.max(4);
             next.creations.insert(
                 index.clone(),
                 CreationReservation {

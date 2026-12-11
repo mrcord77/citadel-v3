@@ -18,6 +18,11 @@ mod audit_file;
 /// What happened.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum AuditAction {
+    NativeImportPublicationAuthorized {
+        job_id: String,
+        issuer_id: String,
+        packet_sha256: String,
+    },
     KeyGenerated,
     KeyCreationConfirmed {
         reservation: String,

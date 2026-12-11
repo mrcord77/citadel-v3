@@ -151,6 +151,13 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace -- --test-threads=1
 
+      - name: Verify native customer import, owner binding and restart
+        run: |
+          python3 -m pip install cryptography 'jsonschema==4.25.1' 'PyYAML==6.0.3'
+          python3 -m unittest discover -s scripts/security -p 'test_native*import*.py'
+          cargo test --locked -p citadel-keystore native_import_customer_python_interop -- --ignored
+          cargo test --locked -p citadel-api native_import_http_owner_reopen_cancel_and_customer_publication -- --ignored
+
       - name: Verify production startup, domain access and restart behavior
         run: python3 scripts/security/restart_durability.py target/debug/citadel-api
 

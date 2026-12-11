@@ -2505,6 +2505,8 @@ mod retirement;
 #[path = "rsa_oaep.rs"]
 pub mod rsa_oaep;
 
+#[path = "native_import.rs"]
+pub mod native_import;
 #[path = "reserved_generation.rs"]
 pub mod reserved_generation;
 #[path = "rsa_sign.rs"]

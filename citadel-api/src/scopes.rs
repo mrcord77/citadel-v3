@@ -116,6 +116,9 @@ pub(super) fn required_scope(path: &str, method: &str) -> Option<Scope> {
         return Some(Scope::Manage);
     }
     if path.starts_with("/api/v2/kms/tenants") {
+        if path.split('/').nth(12) == Some("native-import-jobs") {
+            return Some(Scope::Manage);
+        }
         if path.split('/').nth(12) == Some("key-handles") {
             return Some(Scope::KeyHandle);
         }

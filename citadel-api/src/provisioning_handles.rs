@@ -312,16 +312,16 @@ pub(super) fn validate_handles(catalog: &Catalog) -> Result<(), String> {
     Ok(())
 }
 
-type HandlePath = (String, String, String, String, String);
+pub(super) type HandlePath = (String, String, String, String, String);
 
-struct TargetHandle {
-    name: String,
-    ring: String,
-    tenant: String,
-    parent: KeyId,
+pub(super) struct TargetHandle {
+    pub(super) name: String,
+    pub(super) ring: String,
+    pub(super) tenant: String,
+    pub(super) parent: KeyId,
 }
 
-async fn authorized(
+pub(super) async fn authorized(
     state: &Shared,
     auth: &AuthContext,
     path: HandlePath,
