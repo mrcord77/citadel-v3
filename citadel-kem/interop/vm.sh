@@ -67,7 +67,17 @@ case "${CITADEL_KEM_VM_CASE:-interop}" in
     ;;
   *) echo "unknown KEM VM case" >&2; exit 2 ;;
 esac
-ldd "$py" /usr/bin/{setpriv,curl,openssl} "$server" "${node:-$client}" /usr/lib/"$pyver"/lib-dynload/*.so |
+for executable in "$py" /usr/bin/{setpriv,curl,openssl} "$server" "${node:-$client}" /usr/lib/"$pyver"/lib-dynload/*.so; do
+ if dependencies=$(ldd "$executable" 2>&1); then
+   printf '%s\n' "$dependencies"
+ else
+   # The documented CGO_ENABLED=0 provider has no dynamic dependencies.
+   case "$(printf '%s' "$dependencies" | tr -d '[:space:]')" in
+     notadynamicexecutable|staticallylinked) ;;
+     *) printf '%s\n' "$dependencies" >&2; exit 1 ;;
+   esac
+ fi
+done |
  awk '/=> \//{print $3}' | sort -u | while read -r lib; do
  mkdir -p "$g$(dirname "$lib")"
  cp -L "$lib" "$g$lib"
