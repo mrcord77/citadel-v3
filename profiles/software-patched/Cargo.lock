@@ -563,6 +563,7 @@ dependencies = [
  "aes",
  "aes-gcm",
  "aws-lc-rs",
+ "base64",
  "citadel-core",
  "citadel-envelope",
  "citadel-signer",

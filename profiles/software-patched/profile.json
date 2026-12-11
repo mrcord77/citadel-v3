@@ -1,6 +1,6 @@
 {
     "resolution_only_fips_sys":  "0.13.17",
-    "lock_sha256":  "5897c9ab397b361612762c1123599c5c0d47b139ff572b3b5c21f7a64a634105",
+    "lock_sha256":  "a6092c6911ef5fe221a19cdeb2de400f80fe58497b2e4fd3ebaa2e0e42aa1511",
     "profile":  "software-patched",
     "format":  "citadel-cargo-profile-v1",
     "aws_lc_sys":  "0.45.0",
