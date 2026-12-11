@@ -82,6 +82,10 @@ struct BackupPayload {
     key_count: usize,
 }
 
+#[path = "backup_inventory.rs"]
+mod inventory;
+pub use inventory::wrapping_inventory;
+
 // ---------------------------------------------------------------------------
 // Create backup
 // ---------------------------------------------------------------------------

@@ -75,6 +75,25 @@ def exercise(api, cli, helper, directory):
         read_invoice(port, jobs[0])
     archive = source / "customer-native.ctdlbak"
     backup_command(cli, store, env, "create-native", archive)
+    def archive_inventory():
+        cmd = [str(cli), "backup", "wrapping-inventory", str(archive)]
+        actual = dict(env, CITADEL_DATA_DIR=str(store), CITADEL_MASTER_KEY=master.read_bytes().hex())
+        result = subprocess.run(cmd, env=actual, check=True, capture_output=True, timeout=30)
+        report = json.loads(result.stdout)
+        assert report["archive_sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
+        assert {v["key_id"]: v["phase"] for v in report["native_imports"]} == {
+            jobs[0][2]: "completed", jobs[1][2]: "prepared"}
+        assert all(v["parent_id"] == parent and v["retained_wrapping_version"] == 1 and
+                   set(v) == {"key_id","job_id","phase","parent_id","retained_wrapping_version"}
+                   for v in report["native_imports"])
+        assert all(set(v) <= {"key_id","version","mode","parent_id","parent_version","xwing_version","hqc_version"}
+                   for v in report["versions"])
+        wrong = dict(actual, CITADEL_MASTER_KEY=secrets.token_hex(32))
+        refused = subprocess.run(cmd, env=wrong, capture_output=True, timeout=30)
+        assert refused.returncode != 0 and not refused.stdout
+        return report
+
+    before_inventory = archive_inventory()
     old_archive = hashlib.sha256(archive.read_bytes()).hexdigest()
     manifest = source / "rekey.json"
     inventory = json.loads(manifest.read_bytes())
@@ -98,6 +117,8 @@ def exercise(api, cli, helper, directory):
             raise RuntimeError(f"offline {step} failed: {detail[-1200:]}")
     assert master.read_bytes() == next_file.read_bytes() and master.read_bytes() != old
     assert hashlib.sha256(archive.read_bytes()).hexdigest() != old_archive
+    after_inventory = archive_inventory()
+    assert before_inventory["native_imports"] == after_inventory["native_imports"]
     with server(api, store, env) as port:
         read_invoice(port, jobs[0])
         pending = call(port, "GET", jobs[1][0])
@@ -112,7 +133,8 @@ def exercise(api, cli, helper, directory):
         read_invoice(port, jobs[1])
     return dict(result="PASS", scope="one software store and its declared archives, retained credentials and authority",
                 api_sha256=hashlib.sha256(api.read_bytes()).hexdigest(), declared_archives=len(inventory["backups"]),
-                native_archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(), http=observations)
+                native_archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+                public_archive_inventory=True, retained_import_versions=[v["retained_wrapping_version"] for v in after_inventory["native_imports"]], http=observations)
 
 
 if __name__ == "__main__":

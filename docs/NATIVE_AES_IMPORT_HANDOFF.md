@@ -109,3 +109,7 @@ closure or human-review readiness from this subset. Windows static checks do not
 qualify the child worker; Linux compilation and all individual outcomes are pending.
 
 The native encrypted archive uses catalog schema 5 when a job exists. The API and archive reader use one job format. The reader checks phase, parent KEK, tenant, ring, reserved identities and native publication state before accepting the catalog. The process rehearsal now invokes the production CLI to create and restore this archive before decrypting independently produced customer invoices.
+
+### Offline dependency inspection
+
+Run `citadel backup wrapping-inventory path/to/native.ctdlbak` with the archive master available to the offline CLI. It authenticates the archive and prints the archive digest, per-version wrapping modes, parent version references, any stored dual-provider pins, and native import job phases with their retained wrapping versions. It reads one supplied archive. Independently enumerate retained copies before retiring a root or provider.

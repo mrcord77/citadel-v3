@@ -97,6 +97,18 @@ fn transport_label(descriptor: &[u8]) -> Vec<u8> {
 }
 
 impl ImportRecipient {
+    /// Parent key version retained by this job's encrypted credential or staged material.
+    pub(crate) fn archive_wrapping_reference(&self) -> Option<(&str, u32)> {
+        let version = self
+            .credential
+            .as_ref()
+            .or_else(|| self.staged.as_ref().map(|s| &s.version))?;
+        Some((
+            version.wrapping_key_id.as_deref()?,
+            version.wrapping_key_version?,
+        ))
+    }
+
     /// Release only after the encrypted record has been durably committed.
     pub fn descriptor(&self) -> &[u8] {
         &self.descriptor

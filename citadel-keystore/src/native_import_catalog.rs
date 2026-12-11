@@ -59,6 +59,13 @@ impl Job {
         {
             return false;
         }
+        if !r.cancelled
+            && !r
+                .archive_wrapping_reference()
+                .is_some_and(|(parent, version)| parent == self.scope.parent_id && version > 0)
+        {
+            return false;
+        }
         match self.phase {
             Phase::Reserved => false,
             Phase::Prepared => {
