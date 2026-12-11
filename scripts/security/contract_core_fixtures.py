@@ -47,6 +47,8 @@ def exercise(api,cli,root):
             assertion=call('POST','/api/assertions/issue',body)
             result=call('POST','/api/assertions/verify',dict(assertion=assertion,signing_key_id=signer))
             assert result['valid'] is True and result['has_sealed_claims']==sealed
+            missing=call('POST','/api/assertions/verify',dict(assertion=assertion,signing_key_id='0'*32),(404,))
+            assert 'valid' not in missing
             tampered=dict(assertion,public_claims={'aud':'altered contract claim'})
             assert call('POST','/api/assertions/verify',dict(assertion=tampered,signing_key_id=signer),(422,))['valid'] is False
             if sealed:

@@ -2753,6 +2753,8 @@ paths:
                     type: boolean
         '400':
           description: Verification failed
+        '404':
+          description: Signing key could not be found.
         '403':
           description: Domain authorization denied or selected version disabled or destroyed
         '401':

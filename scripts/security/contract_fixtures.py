@@ -4,7 +4,7 @@ Records hashes/schema verdicts, never credentials or assertion-token values.
 Existing fixtures retain their semantic assertions; generated-data warnings are
 mapped individually and do not become security or whole-API coverage claims.
 """
-import argparse, functools, hashlib, importlib, io, json, re, tempfile, urllib.error, urllib.parse, urllib.request
+import argparse, functools, hashlib, importlib, json, re, tempfile, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 import jsonschema, yaml
 from referencing import Registry, Resource
