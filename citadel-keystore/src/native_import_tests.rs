@@ -28,7 +28,7 @@ async fn setup() -> (Keystore, ImportScope) {
         key_id: "22".repeat(16),
         parent_id: parent.as_str().into(),
         domain_id: domain.as_str().into(),
-        issuer_id: "33".repeat(16),
+        issuer_id: "ck_bootstrap".into(),
     };
     (ks, scope)
 }
@@ -247,4 +247,168 @@ async fn native_import_customer_python_interop() {
         .await
         .unwrap();
     assert_eq!(&raw[..], &[0x65; 32]);
+}
+
+#[tokio::test]
+async fn native_import_publication_required_audit_retry_and_ordinary_aes() {
+    struct Failure;
+    impl AuditSinkSync for Failure {
+        fn record(&self, _: AuditEvent) {}
+        fn try_record(&self, _: AuditEvent) -> std::io::Result<()> {
+            Err(std::io::Error::other("injected import audit failure"))
+        }
+    }
+    let (mut ks, scope) = setup().await;
+    ks.register_policy(KeyPolicy::managed_symmetric(100));
+    let enforcer = Arc::new(RwLock::new(StateEnforcer::new()));
+    ks = ks.with_enforcer(enforcer.clone());
+    let mut job = ks
+        .prepare_native_aes_import(scope.clone(), Timestamp::now().as_second() + 3600)
+        .await
+        .unwrap();
+    let request = packet(&job, &[0x65; 32], &transport_label(job.descriptor()));
+    ks.stage_native_aes_import(&mut job, &scope, &request)
+        .await
+        .unwrap();
+    let retained = serde_json::to_vec(&job).unwrap();
+    ks.audit = Arc::new(Failure);
+    assert!(ks
+        .publish_native_import(&job, &scope, "invoice")
+        .await
+        .is_err());
+    let id = KeyId::new(&scope.key_id);
+    assert!(ks.storage.get(&id).unwrap().is_none());
+    ks.audit = Arc::new(InMemoryAuditSink::new());
+    let reopened: ImportRecipient = serde_json::from_slice(&retained).unwrap();
+    let mut wrong = scope.clone();
+    wrong.issuer_id = "ck_other".into();
+    assert!(ks
+        .publish_native_import(&reopened, &wrong, "invoice")
+        .await
+        .is_err());
+    assert_eq!(
+        ks.publish_native_import(&reopened, &scope, "invoice")
+            .await
+            .unwrap(),
+        id
+    );
+    let before = serde_json::to_value(ks.get(&id).await.unwrap().versions).unwrap();
+    assert_eq!(
+        ks.publish_native_import(&reopened, &scope, "invoice")
+            .await
+            .unwrap(),
+        id
+    );
+    assert!(ks
+        .publish_native_import(&reopened, &scope, "different")
+        .await
+        .is_err());
+    enforcer
+        .write()
+        .await
+        .register_key(id.to_string(), Some(scope.domain_id.clone()));
+    let aad = b"invoice-account";
+    let plaintext = b"USD 99\0\xff";
+    let capability = enforcer
+        .read()
+        .await
+        .authorize_managed_aes(
+            id.as_str(),
+            Some(&scope.domain_id),
+            citadel_core::SymmetricRequest::Encrypt { plaintext, aad },
+        )
+        .unwrap();
+    let blob = ks
+        .managed_aes_encrypt_authorized(&capability, plaintext, aad)
+        .await
+        .unwrap();
+    let nonce = hex::decode(&blob.nonce_hex).unwrap();
+    let ciphertext = hex::decode(&blob.ciphertext_hex).unwrap();
+    let capability = enforcer
+        .read()
+        .await
+        .authorize_managed_aes(
+            id.as_str(),
+            Some(&scope.domain_id),
+            citadel_core::SymmetricRequest::Decrypt {
+                version: 1,
+                nonce: &nonce,
+                ciphertext: &ciphertext,
+                aad,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        &ks.managed_aes_decrypt_authorized(&capability, &blob, aad)
+            .await
+            .unwrap()[..],
+        plaintext
+    );
+    assert_eq!(
+        serde_json::to_value(ks.get(&id).await.unwrap().versions).unwrap(),
+        before
+    );
+    assert_eq!(
+        ks.verify_native_import(&reopened, &scope, "invoice")
+            .await
+            .unwrap(),
+        id
+    );
+    let mut changed = ks.get(&id).await.unwrap();
+    changed.versions[0].disabled = true;
+    ks.storage.put(&changed).unwrap();
+    assert!(ks
+        .verify_native_import(&reopened, &scope, "invoice")
+        .await
+        .is_err());
+    assert!(ks
+        .publish_native_import(&reopened, &scope, "invoice")
+        .await
+        .is_err());
+    ks.storage.delete(&id).unwrap();
+    assert!(ks
+        .verify_native_import(&reopened, &scope, "invoice")
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn native_import_publication_expiry_cancellation_and_parent_change() {
+    let (mut ks, scope) = setup().await;
+    ks.register_policy(KeyPolicy::managed_symmetric(100));
+    let mut job = ks
+        .prepare_native_aes_import(scope.clone(), Timestamp::now().as_second() + 3600)
+        .await
+        .unwrap();
+    let request = packet(&job, &[0x65; 32], &transport_label(job.descriptor()));
+    ks.stage_native_aes_import(&mut job, &scope, &request)
+        .await
+        .unwrap();
+    let saved = serde_json::to_vec(&job).unwrap();
+    // Change the test record, never the host clock.
+    job.expires_unix = Timestamp::now().as_second();
+    assert!(ks
+        .publish_native_import(&job, &scope, "invoice")
+        .await
+        .is_err());
+    job = serde_json::from_slice(&saved).unwrap();
+    job.cancel(&scope).unwrap();
+    assert!(ks
+        .publish_native_import(&job, &scope, "invoice")
+        .await
+        .is_err());
+    job = serde_json::from_slice(&saved).unwrap();
+    let parent = KeyId::new(&scope.parent_id);
+    let mut meta = ks.get(&parent).await.unwrap();
+    meta.policy_id = Some(PolicyId::new("changed-policy"));
+    ks.storage.put(&meta).unwrap();
+    assert!(ks
+        .publish_native_import(&job, &scope, "invoice")
+        .await
+        .is_err());
+    assert!(ks
+        .storage
+        .get(&KeyId::new(&scope.key_id))
+        .unwrap()
+        .is_none());
 }

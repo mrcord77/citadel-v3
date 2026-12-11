@@ -189,7 +189,7 @@ fn valid_resource(name: &str) -> bool {
         return false;
     }
     pairs.iter().enumerate().all(|(i, p)| {
-        (p[0] == labels[i] || (i == 4 && p[0] == "key-handles"))
+        (p[0] == labels[i] || (i == 4 && matches!(p[0], "key-handles" | "native-import-jobs")))
             && !p[1].is_empty()
             && p[1].len() <= 128
             && p[1]

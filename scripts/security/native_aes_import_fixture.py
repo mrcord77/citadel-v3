@@ -42,9 +42,11 @@ def descriptor(raw, approved_sha256, *, now_unix):
             or job["algorithm"] != "aes-256-gcm"
             or job["protection"] != "software"):
         raise ValueError("unsupported native import profile")
-    for name in ("job_id", "key_id", "parent_id", "domain_id", "issuer_id"):
+    for name in ("job_id", "key_id", "parent_id", "domain_id"):
         if not isinstance(job[name], str) or not re.fullmatch(r"[0-9a-f]{32}", job[name]):
             raise ValueError("invalid scoped identity")
+    if not isinstance(job["issuer_id"], str) or not 0 < len(job["issuer_id"].encode("utf-8")) <= 128:
+        raise ValueError("invalid authenticated issuer")
     if type(job["expires_unix"]) is not int or not now_unix < job["expires_unix"] <= now_unix + 604800:
         raise ValueError("expired or excessive job lifetime")
     public = serialization.load_der_public_key(base64.b64decode(job["public_key"], validate=True))

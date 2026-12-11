@@ -553,6 +553,241 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/native-import-jobs/{operation}:
+    get:
+      summary: Read a native AES import job
+      description: Native software AES-256-GCM import only. Requires the single-writer
+        file catalog, current Manage and KeyHandle scopes, CreateSymmetricKey authorization,
+        an existing ring, configured location/grant policy and an enrolled parent
+        retention inventory. Issuer is the exact authenticated credential ID. Jobs
+        expire within seven days. No raw key material is accepted. The catalog, native
+        store and independent retention/audit authorities must be restored together.
+      parameters: &native_import_002
+      - name: tenant
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[a-z0-9][a-z0-9_-]*$
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[a-z0-9][a-z0-9_-]*$
+      - name: location
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[a-z0-9][a-z0-9_-]*$
+      - name: ring
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[a-z0-9][a-z0-9_-]*$
+      - name: operation
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[a-z0-9][a-z0-9_-]*$
+      responses: &native_import_003
+        '200':
+          description: Durably retained job view; key result only after required audit
+            and native publication.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - job_id
+                - phase
+                - expired
+                - cancellation_supported
+                - descriptor
+                - descriptor_sha256
+                - descriptor_utf8
+                - result
+                properties:
+                  job_id:
+                    type: string
+                    pattern: ^[0-9a-f]{32}$
+                  phase:
+                    enum:
+                    - reserved
+                    - prepared
+                    - staged
+                    - publishing
+                    - completed
+                    - cancelled
+                  expired:
+                    type: boolean
+                  cancellation_supported:
+                    type: boolean
+                  descriptor:
+                    type:
+                    - object
+                    - 'null'
+                  descriptor_sha256:
+                    type:
+                    - string
+                    - 'null'
+                    pattern: ^[0-9a-f]{64}$
+                  descriptor_utf8:
+                    type:
+                    - string
+                    - 'null'
+                    description: Exact descriptor bytes as a UTF-8 string. Encode
+                      this string, not the parsed descriptor object, for customer
+                      approval and wrapping.
+                  result:
+                    oneOf:
+                    - &native_import_001
+                      type: object
+                      additionalProperties: false
+                      required:
+                      - key_id
+                      - version
+                      properties:
+                        key_id:
+                          type: string
+                          pattern: ^[0-9a-f]{32}$
+                        version:
+                          const: 1
+                    - type: 'null'
+                allOf:
+                - if:
+                    properties:
+                      phase:
+                        const: completed
+                  then:
+                    properties:
+                      result: *native_import_001
+                  else:
+                    properties:
+                      result:
+                        type: 'null'
+        '400':
+          description: Request denied or unavailable.
+        '401':
+          description: Request denied or unavailable.
+        '403':
+          description: Request denied or unavailable.
+        '404':
+          description: Request denied or unavailable.
+        '409':
+          description: Conflicting intent, ciphertext, expiry, or non-cancellable
+            publication.
+        '413':
+          description: Request denied or unavailable.
+        '503':
+          description: Required custody, retention, audit, policy, or storage unavailable;
+            retry the same operation.
+        '507':
+          description: Request denied or unavailable.
+    post:
+      summary: Prepare or resume a native AES import job
+      description: Native software AES-256-GCM import only. Requires the single-writer
+        file catalog, current Manage and KeyHandle scopes, CreateSymmetricKey authorization,
+        an existing ring, configured location/grant policy and an enrolled parent
+        retention inventory. Issuer is the exact authenticated credential ID. Jobs
+        expire within seven days. No raw key material is accepted. The catalog, native
+        store and independent retention/audit authorities must be restored together.
+        The operation path is immutable and owner-bound. A fresh internal job/key
+        identity is reserved before generating a recipient. Exact intent retries return
+        the retained descriptor.
+      parameters: *native_import_002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - name
+              - expires_unix
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                expires_unix:
+                  type: integer
+                  format: int64
+      responses: *native_import_003
+    delete:
+      summary: Cancel before native publication begins
+      description: Native software AES-256-GCM import only. Requires the single-writer
+        file catalog, current Manage and KeyHandle scopes, CreateSymmetricKey authorization,
+        an existing ring, configured location/grant policy and an enrolled parent
+        retention inventory. Issuer is the exact authenticated credential ID. Jobs
+        expire within seven days. No raw key material is accepted. The catalog, native
+        store and independent retention/audit authorities must be restored together.
+        Publishing is a durable commit decision and cannot be cancelled. Completed
+        keys use ordinary native lifecycle operations. Cancellation retains the reservation
+        and clears encrypted recipient/stage material. Backup-aware retention release
+        is a separate operator action.
+      parameters: *native_import_002
+      responses: *native_import_003
+  ? /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/native-import-jobs/{operation}/submit
+  : post:
+      summary: Submit or resume a wrapped native AES import
+      description: Native software AES-256-GCM import only. Requires the single-writer
+        file catalog, current Manage and KeyHandle scopes, CreateSymmetricKey authorization,
+        an existing ring, configured location/grant policy and an enrolled parent
+        retention inventory. Issuer is the exact authenticated credential ID. Jobs
+        expire within seven days. No raw key material is accepted. The catalog, native
+        store and independent retention/audit authorities must be restored together.
+        Exact accepted packets resume the retained stage. A different packet is rejected.
+        Required audit precedes active metadata. Completed retries verify the original
+        stored material; missing or changed material is never regenerated.
+      parameters: *native_import_002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - packet
+              properties:
+                packet:
+                  type: object
+                  additionalProperties: false
+                  required:
+                  - format
+                  - job_id
+                  - descriptor_sha256
+                  - wrapped
+                  properties:
+                    format:
+                      const: citadel-native-aes-import-fixture-v1
+                    job_id:
+                      type: string
+                      pattern: ^[0-9a-f]{32}$
+                    descriptor_sha256:
+                      type: string
+                      pattern: ^[0-9a-f]{64}$
+                    wrapped:
+                      type: string
+                      minLength: 568
+                      maxLength: 568
+      responses: *native_import_003
   /api/v2/kms/external-connection/verify:
     post:
       summary: Verify the deployment's pinned external software custody connection

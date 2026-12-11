@@ -2,8 +2,9 @@
 //!
 //! The controller must authorize current scope, hold its single-writer lease,
 //! and atomically persist the returned job before releasing a descriptor or
-//! acknowledging staging/cancellation. No method publishes or activates a key.
-//! Persist only in the authenticated custody store, never caller-editable labels.
+//! acknowledging staging/cancellation. Publication requires a separate durable
+//! non-cancellable controller intent and the required audit in `publication`.
+//! Persist only in trusted custody state, never caller-editable labels or requests.
 use super::*;
 use aws_lc_rs::encoding::{AsDer, PublicKeyX509Der};
 use aws_lc_rs::key_wrap::{AesKek, KeyWrapPadded, AES_256};
@@ -11,6 +12,8 @@ use aws_lc_rs::rsa::{OaepPrivateDecryptingKey, PrivateDecryptingKey, OAEP_SHA256
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[path = "native_import_publication.rs"]
+mod publication;
 
 const FORMAT: &str = "citadel-native-aes-import-fixture-v1";
 const SUITE: &str = "RSA-OAEP-3072-SHA256-AES-256-KWP";
@@ -60,7 +63,7 @@ pub struct ImportStage {
 }
 
 /// Authenticated-store record; private fields deliberately prevent material access.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportRecipient {
     scope: ImportScope,
@@ -69,6 +72,7 @@ pub struct ImportRecipient {
     credential: Option<KeyVersion>,
     staged: Option<ImportStage>,
     cancelled: bool,
+    parent_binding: String,
 }
 
 fn denied() -> KeystoreError {
@@ -115,10 +119,11 @@ impl Keystore {
             &scope.key_id,
             &scope.parent_id,
             &scope.domain_id,
-            &scope.issuer_id,
         ]
         .into_iter()
         .all(|id| valid_id(id))
+            || scope.issuer_id.is_empty()
+            || scope.issuer_id.len() > 128
             || scope.job_id == scope.key_id
             || !self.has_root_custody()
             || self.device_root.is_some()
@@ -194,6 +199,7 @@ impl Keystore {
             return Err(denied());
         }
         self.import_scope_available(&scope).await?;
+        let parent_binding = self.native_import_parent_binding(&scope).await?;
         let (public_hex, private) = Self::rsa_oaep_material().await?;
         self.import_scope_available(&scope).await?;
         if Timestamp::now().as_second() >= expires_unix {
@@ -206,6 +212,9 @@ impl Keystore {
                 &private,
             )
             .await?;
+        if self.native_import_parent_binding(&scope).await? != parent_binding {
+            return Err(denied());
+        }
         let descriptor = Descriptor {
             format: FORMAT.into(),
             suite: SUITE.into(),
@@ -226,6 +235,7 @@ impl Keystore {
             credential: Some(credential),
             staged: None,
             cancelled: false,
+            parent_binding,
         })
     }
 
@@ -249,6 +259,7 @@ impl Keystore {
         }
         let _permit = RECIPIENT_JOBS.acquire().await.map_err(|_| denied())?;
         self.import_scope_available(current_scope).await?;
+        self.check_native_import_parent(job).await?;
         let descriptor: Descriptor =
             serde_json::from_slice(&job.descriptor).map_err(|_| denied())?;
         if descriptor.format != FORMAT
@@ -336,6 +347,7 @@ impl Keystore {
             packet_sha256: digest,
             version,
         };
+        self.check_native_import_parent(job).await?;
         job.staged = Some(stage.clone());
         // Retain only hierarchy-wrapped AES material after acceptance.
         job.credential = None;

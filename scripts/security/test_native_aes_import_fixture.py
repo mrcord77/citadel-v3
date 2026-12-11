@@ -56,10 +56,17 @@ class NativeImportFixtureTests(unittest.TestCase):
         for changes in ({"algorithm": "xwing"}, {"protection": "hsm"},
                         {"expires_unix": 1000}, {"expires_unix": True},
                         {"expires_unix": 605801}, {"domain_id": ""},
-                        {"issuer_id": "other"}, {"extra": "unsupported"}):
+                        {"issuer_id": ""}, {"extra": "unsupported"}):
             raw, digest = self.job(**changes)
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 fixture.wrap(raw, digest, bytes(32), now_unix=1000)
+
+    def test_actual_credential_ids_are_bound_without_hex_assumption(self):
+        for issuer in ("ck_bootstrap", "service-account:billing", "?quipe"):
+            raw, digest = self.job(issuer_id=issuer)
+            job, _ = fixture.descriptor(raw, digest, now_unix=1000)
+            self.assertEqual(job["issuer_id"], issuer)
+            self.assertNotEqual(fixture.label(raw), fixture.label(self.job(issuer_id=issuer + "x")[0]))
 
     def test_duplicate_fields_refused(self):
         raw, _ = self.job()
