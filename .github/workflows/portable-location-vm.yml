@@ -2,12 +2,12 @@ name: Portable location checkpoint VM
 
 on:
   push:
-    branches: ['stage1/portable-vm-inputs']
     paths:
       - '.github/workflows/portable-location-vm.yml'
       - 'scripts/security/build_ubuntu_vm_inputs.py'
       - 'scripts/security/portable_vm_public.py'
       - 'scripts/security/clean_restore_vm.sh'
+      - 'scripts/security/signing_provisioning_recovery.py'
   workflow_dispatch:
 
 permissions:
@@ -20,7 +20,7 @@ concurrency:
 jobs:
   location-checkpoint:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 70
     env:
       CARGO_BUILD_JOBS: '2'
       CARGO_INCREMENTAL: '0'
@@ -39,7 +39,7 @@ jobs:
       - name: Verify portable input and public artifact controls
         run: /usr/bin/python3 -m unittest discover -s scripts/security -p test_portable_vm_inputs.py -v
       - name: Build candidate binaries using the runner cache
-        run: cargo build --locked -p citadel-api -p citadel-cli
+        run: cargo build --release --locked -p citadel-api -p citadel-cli --bin citadel-api --bin citadel
       - name: Assemble package-recorded portable Ubuntu inputs
         run: sudo /usr/bin/python3 scripts/security/build_ubuntu_vm_inputs.py "$RUNNER_TEMP/vm-inputs"
       - name: Select usable KVM or explicit TCG fallback
@@ -64,13 +64,14 @@ jobs:
       - name: Run real source and detached restore guests
         env:
           CITADEL_VM_LOCATION_CHECKPOINT: '1'
-          CITADEL_VM_TIMEOUT_SECONDS: '900'
+          CITADEL_VM_SIGNING_CREATION: '1'
+          CITADEL_VM_TIMEOUT_SECONDS: '1800'
         run: |
-          bash scripts/security/clean_restore_vm.sh "$RUNNER_TEMP/vm-inputs" "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/location-vm" >"$RUNNER_TEMP/location-vm-private.log" 2>&1
+          bash scripts/security/clean_restore_vm.sh "$RUNNER_TEMP/vm-inputs" "$PWD/target/release/citadel-api" "$PWD/target/release/citadel" "$RUNNER_TEMP/location-vm" >"$RUNNER_TEMP/location-vm-private.log" 2>&1
       - name: Collect allowlisted public outcome only
         if: always()
         run: |
-          /usr/bin/python3 scripts/security/portable_vm_public.py --results "$RUNNER_TEMP/location-vm" --inputs-manifest "$RUNNER_TEMP/vm-inputs/manifest.json" --output "$RUNNER_TEMP/public-vm-evidence/location-vm-public.json"
+          /usr/bin/python3 scripts/security/portable_vm_public.py --results "$RUNNER_TEMP/location-vm" --inputs-manifest "$RUNNER_TEMP/vm-inputs/manifest.json" --signing --output "$RUNNER_TEMP/public-vm-evidence/location-vm-public.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

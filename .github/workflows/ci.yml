@@ -178,6 +178,7 @@ jobs:
           name: native-import-process-receipt
           path: |
             ${{ runner.temp }}/native-import/rehearsal/receipt.json
+            ${{ runner.temp }}/native-import/rehearsal/outcomes.json
             ${{ runner.temp }}/native-import/build.exit
             ${{ runner.temp }}/native-import/replay.exit
 
