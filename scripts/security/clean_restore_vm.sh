@@ -259,10 +259,12 @@ if phase == 'prepare':
         print('RSA_OAEP_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/slh_signing.py').exists():
         os.environ['CITADEL_SLH_GO_REFERENCE']='/bin/slh-go-reference'
-        run('python3', '/slh_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/slh.json', '--recovery-package', '/package/slh')
-        record=json.loads(Path('/tmp/slh.json').read_text())
+        run('python3', '/slh_signing.py', '/bin/citadel-api', '/bin/citadel', '/source/slh.json', '--recovery-package', '/package/slh')
+        evidence=Path('/source/slh.json').read_bytes()
+        record=json.loads(evidence)
         assert record['result']=='PASS'
-        print('SLH_GUEST_RESULT '+json.dumps(record,separators=(',', ':')),flush=True)
+        print('SLH_GUEST_SHA256 '+hashlib.sha256(evidence).hexdigest(),flush=True)
+        print('SLH_GUEST_SUMMARY '+json.dumps({key:record[key] for key in ('result','checks','independent_verification_checks','circl_verification_checks','openssl_verification_checks','api_sha256','cli_sha256')},separators=(',', ':')),flush=True)
     if Path('/ed25519_signing.py').exists():
         run('python3', '/ed25519_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ed25519.json')
         record = json.loads(Path('/tmp/ed25519.json').read_text())
@@ -519,7 +521,9 @@ if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     grep '^ECDSA_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^ECDSA_RESTORE_RESULT //' > "$results/ecdsa-restore.json"
 fi
 if [[ ${CITADEL_VM_SLH:-0} == 1 ]]; then
-    grep '^SLH_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^SLH_GUEST_RESULT //' > "$results/slh.json"
+    debugfs -R 'cat /slh.json' "$results/source.raw" > "$results/slh.json"
+    actual=$(sha256sum "$results/slh.json" | cut -d ' ' -f1)
+    grep -Eq "^SLH_GUEST_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
     grep '^SLH_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^SLH_RESTORE_RESULT //' > "$results/slh-restore.json"
 fi
 if [[ ${CITADEL_VM_ED25519:-0} == 1 ]]; then
@@ -603,7 +607,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
+    for receipt in slh.json slh-restore.json rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"
