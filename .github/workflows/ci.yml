@@ -17,6 +17,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the optional adapter and ownership probe
         run: cargo build --locked -p citadel-api -p citadel-keystore -p citadel-cli --features postgres-backend --bins --example postgres_replay_probe
+      - name: Verify operator signing limits and stale archive recovery
+        run: |
+          python3 scripts/security/signing_policy_operator.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-operator.json"
+          python3 scripts/security/signing_policy_restore.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-restore.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signing-policy-receipts
+          path: ${{ runner.temp }}/signing-*.json
       - name: Prepare disposable database image
         run: docker pull postgres:16-alpine
       - name: Verify shared claims and retained replay history
