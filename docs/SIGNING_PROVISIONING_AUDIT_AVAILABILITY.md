@@ -19,3 +19,7 @@ The restored archive reader permits bounded retries only for the explicit busy-a
 ## Fault placement barrier
 
 Before replacing the audit file with a FIFO, each signing interruption now observes a new completed ExpirationCheckRun audit record after that process starts, then performs the existing authorized parent GET. This separates the background startup append from the append deliberately blocked for key creation; otherwise the startup writer can own the FIFO first and prevent creation from ever reaching the intended post-material boundary. The before/after record counts are retained in each cut. A missed startup or material boundary still fails rather than being retried as a success.
+
+## Excluded archived identities
+
+Native restore intentionally excludes a key withdrawn in the separately retained revocation/destruction/retirement history. Its completed creation reservation still exists. Creation retry now checks that retained whole-key exclusion explicitly and returns409 without releasing an identity or generating replacement material. Unknown missing/corrupt material and unavailable authority still return503. Per-version destruction alone is not a whole-key exclusion. This fixes the response classification rather than teaching the fixture to accept arbitrary unavailability.
