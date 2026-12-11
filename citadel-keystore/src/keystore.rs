@@ -3136,8 +3136,29 @@ impl Keystore {
         authz
             .require_sign_for_payload(authz.key_id(), message)
             .map_err(SignError)?;
-        self.sign_with_authorization(&key_id, message, Some(authz))
+        self.sign_with_authorization(&key_id, message, Some(authz), None)
             .await
+    }
+
+    /// Sign a document only while the version embedded in that document is current.
+    /// A concurrent rotation withholds the result without consuming signing usage.
+    pub async fn sign_authorized_for_version(
+        &self,
+        authz: &citadel_core::AuthorizedContext,
+        message: &[u8],
+        expected_version: u32,
+    ) -> Result<SignedPayload, SignError> {
+        self.validate_authz(authz).await.map_err(SignError)?;
+        authz
+            .require_sign_for_payload(authz.key_id(), message)
+            .map_err(SignError)?;
+        self.sign_with_authorization(
+            &KeyId::new(authz.key_id()),
+            message,
+            Some(authz),
+            Some(expected_version),
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -3146,7 +3167,8 @@ impl Keystore {
         key_id: &KeyId,
         message: &[u8],
     ) -> Result<SignedPayload, SignError> {
-        self.sign_with_authorization(key_id, message, None).await
+        self.sign_with_authorization(key_id, message, None, None)
+            .await
     }
 
     async fn sign_with_authorization(
@@ -3154,6 +3176,7 @@ impl Keystore {
         key_id: &KeyId,
         message: &[u8],
         authorization: Option<&citadel_core::AuthorizedContext>,
+        expected_version: Option<u32>,
     ) -> Result<SignedPayload, SignError> {
         let _guard = self.lock_mutation(key_id).await;
         self.check_execution_freshness(authorization)
@@ -3200,6 +3223,11 @@ impl Keystore {
             return Err(SignError(reason));
         }
 
+        if expected_version.is_some_and(|version| version != meta.current_version) {
+            return Err(SignError(
+                "signing version changed; reconstruct and retry the document".into(),
+            ));
+        }
         self.enforce_signing_policy(&meta)?;
         let kv = meta
             .current_key_version()

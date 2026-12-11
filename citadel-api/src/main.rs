@@ -2459,7 +2459,7 @@ async fn issue_assertion(
     // sign_authorized — AuthorizedContext carried to keystore boundary (P369 + P378)
     let signed_payload = match state
         .keystore
-        .sign_authorized(&authz_ctx, &signing_input)
+        .sign_authorized_for_version(&authz_ctx, &signing_input, key_version)
         .await
     {
         Ok(sp) => sp,
@@ -2501,10 +2501,20 @@ async fn verify_assertion(
         Err(resp) => return resp,
     };
 
-    // Get verifying key from current version
-    let kv = match meta.current_key_version() {
+    if req.assertion.signing_key_id != req.signing_key_id
+        || meta.key_type != citadel_keystore::KeyType::Signing
+        || !matches!(meta.state, KeyState::Active | KeyState::Rotated)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error":"assertion signing key unavailable or mismatched"})),
+        )
+            .into_response();
+    }
+    // Historical assertions select their declared eligible public key version.
+    let kv = match meta.get_version(req.assertion.signing_key_version) {
         Some(kv) => kv,
-        None => return err("no current key version").into_response(),
+        None => return err("assertion key version unavailable").into_response(),
     };
 
     let vk_bytes = match hex::decode(&kv.public_key_hex) {

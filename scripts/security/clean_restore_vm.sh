@@ -29,13 +29,17 @@ g="$results/overlay"
 cp "$api" "$g/bin/citadel-api"
 cp "$cli" "$g/bin/citadel"
 cp "$here/clean_restore_guest.py" "$here/replica_revocation.py" "$g/"
-if [[ ${CITADEL_VM_MLDSA_POLICY:-0} == 1 ]]; then
+if [[ ${CITADEL_VM_MLDSA_POLICY:-0} == 1 || ${CITADEL_VM_CNA_VERSION:-0} == 1 ]]; then
     : "${CITADEL_MLDSA_BEFORE_TESTS:?supply the retained baseline contract executable}"
     : "${CITADEL_MLDSA_AFTER_TESTS:?supply the corrected contract executable}"
     cp "$CITADEL_MLDSA_BEFORE_TESTS" "$g/bin/mldsa-before-tests"
     cp "$CITADEL_MLDSA_AFTER_TESTS" "$g/bin/mldsa-after-tests"
     chmod 0755 "$g/bin/mldsa-before-tests" "$g/bin/mldsa-after-tests"
-    cp "$here/mldsa_policy_vm.py" "$g/"
+    if [[ ${CITADEL_VM_CNA_VERSION:-0} == 1 ]]; then
+        cp "$here/cna_version_vm.py" "$g/mldsa_policy_vm.py"
+    else
+        cp "$here/mldsa_policy_vm.py" "$g/"
+    fi
     ldd "$g/bin/mldsa-before-tests" "$g/bin/mldsa-after-tests" | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
         mkdir -p "$g$(dirname "$lib")"
         cp -L "$lib" "$g$lib"
@@ -521,7 +525,7 @@ if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
     actual=$(sha256sum "$results/g40.json" | cut -d ' ' -f1)
     grep -Eq "^G40_GUEST_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
 fi
-if [[ ${CITADEL_VM_MLDSA_POLICY:-0} == 1 ]]; then
+if [[ ${CITADEL_VM_MLDSA_POLICY:-0} == 1 || ${CITADEL_VM_CNA_VERSION:-0} == 1 ]]; then
     grep '^MLDSA_POLICY ' "$results/prepare.serial.log" | sed 's/^MLDSA_POLICY //' > "$results/mldsa-policy.json"
 fi
 if [[ ${CITADEL_VM_RSA_SIGN:-0} == 1 ]]; then
