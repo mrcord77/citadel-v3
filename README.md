@@ -38,6 +38,8 @@ Software RSA-3072 keys support PSS/SHA-256 and PKCS#1 v1.5/SHA-256 signatures of
 
 Native software RSA3072/OAEP-SHA256 accepts independently encrypted short messages through a separate domain-scoped asymmetric-decrypt purpose. [RSA-OAEP](docs/RSA_OAEP.md)
 
+An optional OpenBao Transit connection can hold the master wrapping key in a separate software service. Citadel checks the configured provider identity before use. A provider outage withholds the record. [External custody and recovery](docs/EXTERNAL_KMS_PROVIDER.md)
+
 Native ML-DSA signing enforces registered purpose, usage and cryptoperiod policies. [Signing policy accounting](docs/MLDSA_POLICY_ACCOUNTING.md). [CNA signing-version semantics](docs/CNA_VERSION_SEMANTICS.md)
 
 Software ECDSA keys support P-256/SHA-256, P-384/SHA-384, and secp256k1/SHA-256

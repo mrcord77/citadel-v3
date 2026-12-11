@@ -89,6 +89,8 @@ The API scope names, legacy grants and HTTP route permissions are in `citadel-ap
 | Switch or surface | Actual boundary and remaining qualification |
 |---|---|
 | API `kem-records` | Optional Linux API module plus envelope `record-aead`; includes X-Wing/client dependencies. Runtime binding configuration also gates routes. Not exercised here. |
+| API and CLI `slh-signing` | Optional software signing with pure SHA2-128s, two admitted workers and independent signature verification. This provider has no independent audit recorded here. [Profile](SLH_DSA_SOFTWARE.md) |
+| Native external custody | Optional OpenBao Transit integration. Review identity, credential replacement, certificate trust, outage handling and external key continuity separately from the native record algorithms. [Operator guide](EXTERNAL_KMS_PROVIDER.md) |
 | API `hqc-records` | Enables `kem-records` and envelope `experimental-hqc-records`; record inspector is Linux and non-FIPS gated. Experimental qualification remains separate. |
 | API/envelope `mlkem-native` | Optional native provider; native crate is excluded from workspace membership but reachable as an optional dependency. Separate provider/build qualification required. |
 | API/envelope `fips` | Optional AWS-LC FIPS forwarding/backend graph; incompatible native-provider combination is compile-gated. A feature name is not regulatory qualification of the whole product. |

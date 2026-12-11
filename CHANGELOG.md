@@ -5,6 +5,10 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Native assertion issuance checks the selected signing version under the rotation lock. Historical verification uses the eligible version named in the assertion. [Signing versions](docs/CNA_VERSION_SEMANTICS.md)
+- An optional OpenBao Transit connection supports external software custody of the master wrapping key and an administrator verification endpoint. [External custody](docs/EXTERNAL_KMS_PROVIDER.md)
+- .NET applications can exchange native stored-record blobs with Python over HTTPS. [Reference client](examples/dotnet/README.md)
+
 ### Added
 - Opt-in pure SLH-DSA-SHA2-128s software message signing with bounded worker admission, versioned public export and independent functional controls; see [profile and limits](docs/SLH_DSA_SOFTWARE.md).
 
