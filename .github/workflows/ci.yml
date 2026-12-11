@@ -21,6 +21,8 @@ jobs:
         run: |
           python3 scripts/security/signing_policy_operator.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-operator.json"
           python3 scripts/security/signing_policy_restore.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-restore.json"
+      - name: Restore resumable signing operations into a fresh native directory
+        run: python3 scripts/security/signing_provisioning_recovery.py same-runner "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-directory-restore.json"
       - name: Interrupt and resume native signing key creation
         run: python3 scripts/security/signing_provisioning.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-provisioning.json"
       - uses: actions/upload-artifact@v4
@@ -159,6 +161,17 @@ jobs:
           python3 -m unittest discover -s scripts/security -p 'test_native*import*.py'
           cargo test --locked -p citadel-keystore native_import_customer_python_interop -- --ignored
           cargo test --locked -p citadel-api native_import_http_owner_reopen_cancel_and_customer_publication -- --ignored
+
+      - name: Interrupt native import and verify independent customer invoices
+        run: bash scripts/security/replay_native_import_process.sh "$RUNNER_TEMP/native-import" --locked
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-import-process-receipt
+          path: |
+            ${{ runner.temp }}/native-import/rehearsal/receipt.json
+            ${{ runner.temp }}/native-import/build.exit
+            ${{ runner.temp }}/native-import/replay.exit
 
       - name: Verify production startup, domain access and restart behavior
         run: python3 scripts/security/restart_durability.py target/debug/citadel-api
