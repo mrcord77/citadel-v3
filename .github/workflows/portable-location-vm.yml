@@ -1,0 +1,80 @@
+name: Portable location checkpoint VM
+
+on:
+  push:
+    branches: ['stage1/portable-vm-inputs']
+    paths:
+      - '.github/workflows/portable-location-vm.yml'
+      - 'scripts/security/build_ubuntu_vm_inputs.py'
+      - 'scripts/security/portable_vm_public.py'
+      - 'scripts/security/clean_restore_vm.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portable-location-vm-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  location-checkpoint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: portable-clean-vm
+      - name: Install distribution guest and emulator prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends linux-image-generic kmod busybox-static cpio qemu-system-x86 qemu-system-data seabios e2fsprogs zstd xz-utils python3-minimal libssl-dev cmake clang
+      - name: Verify portable input and public artifact controls
+        run: /usr/bin/python3 -m unittest discover -s scripts/security -p test_portable_vm_inputs.py -v
+      - name: Build candidate binaries using the runner cache
+        run: cargo build --locked -p citadel-api -p citadel-cli
+      - name: Assemble package-recorded portable Ubuntu inputs
+        run: sudo /usr/bin/python3 scripts/security/build_ubuntu_vm_inputs.py "$RUNNER_TEMP/vm-inputs"
+      - name: Select usable KVM or explicit TCG fallback
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import fcntl,os
+          accelerator='tcg'
+          try:
+              fd=os.open('/dev/kvm',os.O_RDWR)
+              try:
+                  vm=fcntl.ioctl(fd,0xAE01,0)
+                  os.close(vm)
+                  accelerator='kvm'
+              finally:
+                  os.close(fd)
+          except OSError:
+              pass
+          with open(os.environ['GITHUB_ENV'],'a') as stream:
+              stream.write('CITADEL_VM_ACCEL='+accelerator+'\n')
+          print('Selected accelerator:',accelerator)
+          PY
+      - name: Run real source and detached restore guests
+        env:
+          CITADEL_VM_LOCATION_CHECKPOINT: '1'
+          CITADEL_VM_TIMEOUT_SECONDS: '900'
+        run: |
+          bash scripts/security/clean_restore_vm.sh "$RUNNER_TEMP/vm-inputs" "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/location-vm" >"$RUNNER_TEMP/location-vm-private.log" 2>&1
+      - name: Collect allowlisted public outcome only
+        if: always()
+        run: |
+          /usr/bin/python3 scripts/security/portable_vm_public.py --results "$RUNNER_TEMP/location-vm" --inputs-manifest "$RUNNER_TEMP/vm-inputs/manifest.json" --output "$RUNNER_TEMP/public-vm-evidence/location-vm-public.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: portable-location-vm-public
+          path: ${{ runner.temp }}/public-vm-evidence/location-vm-public.json
+          if-no-files-found: error
+          retention-days: 14

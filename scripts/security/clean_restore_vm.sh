@@ -18,12 +18,15 @@ if [[ -f "$source_root/.git" ]]; then
         export GIT_DIR=$(wslpath "$git_location") GIT_WORK_TREE="$source_root"
     fi
 fi
+guest_timeout=${CITADEL_VM_TIMEOUT_SECONDS:-300}
+[[ "$guest_timeout" =~ ^[0-9]+$ ]] && (( guest_timeout >= 300 && guest_timeout <= 1800 )) || { echo "VM timeout must be 300..1800 seconds" >&2; exit 2; }
 accel=${CITADEL_VM_ACCEL:-kvm}
 case "$accel" in kvm) cpu=host;; tcg) cpu=max;; *) exit 2;; esac
 for file in "$api" "$cli" "$inputs/inputs/kernel" "$inputs/inputs/provider-initrd.gz" \
-            "$inputs/inputs/virtio_blk.ko" "$inputs/tools/busybox" "$inputs/tools/qemu-system-x86_64"; do
+            "$inputs/tools/busybox" "$inputs/tools/qemu-system-x86_64"; do
     test -r "$file"
 done
+[[ -r "$inputs/inputs/virtio_blk.ko" || -r "$inputs/inputs/guest-load-modules.sh" ]] || { echo "A block module or explicit portable module loader is required" >&2; exit 2; }
 mkdir -p "$results/overlay/bin"
 g="$results/overlay"
 cp "$api" "$g/bin/citadel-api"
@@ -171,7 +174,8 @@ if [[ ${CITADEL_VM_RAW_GCM:-0} == 1 ]]; then
         cp -L "$lib" "$g$lib"
     done
 fi
-cp "$inputs/inputs/virtio_blk.ko" "$g/"
+if [[ -r "$inputs/inputs/virtio_blk.ko" ]]; then cp "$inputs/inputs/virtio_blk.ko" "$g/"; fi
+if [[ -r "$inputs/inputs/guest-load-modules.sh" ]]; then cp "$inputs/inputs/guest-load-modules.sh" "$g/"; fi
 cp /usr/bin/openssl "$g/bin/"
 ldd "$api" "$cli" /usr/bin/openssl | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
     mkdir -p "$g$(dirname "$lib")"
@@ -223,7 +227,11 @@ mount -t tmpfs -o mode=1777 tmpfs /tmp
 ip link set lo up
 export PYTHONDONTWRITEBYTECODE=1
 echo GUEST_BOOT=$(cat /proc/sys/kernel/random/boot_id)
-insmod /virtio_blk.ko || poweroff -f
+if [ -x /guest-load-modules.sh ]; then
+    /guest-load-modules.sh || poweroff -f
+else
+    insmod /virtio_blk.ko || poweroff -f
+fi
 for n in $(seq 1 100); do [ -b /dev/vda ] && break; sleep .1; done
 mkdir -p /package
 phase=$(cat /phase)
@@ -618,7 +626,7 @@ for phase in "${phases[@]}"; do
         "${disks[@]}" -kernel "$inputs/inputs/kernel" -initrd "$results/$phase.initrd.gz" \
         -append 'console=ttyS0 rdinit=/init panic=1 quiet' >"$results/$phase.serial.log" 2>&1 &
     pid=$!
-    deadline=$((SECONDS + 300))
+    deadline=$((SECONDS + guest_timeout))
     cut=0
     while kill -0 "$pid" 2>/dev/null; do
         if (( rekey )) && [[ "$phase" == prepare ]] && grep -q '^REKEY_CUT_READY' "$results/$phase.serial.log"; then
