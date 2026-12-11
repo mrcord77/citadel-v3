@@ -7,8 +7,19 @@ import subprocess
 import sys
 
 
+POLICY_TESTS = (
+    "integration::mldsa_policy_contract::actual_process_restart_retains_policy_charge",
+    "integration::mldsa_policy_contract::assertions_and_raw_signatures_consume_the_same_policy_budget",
+    "integration::mldsa_policy_contract::concurrent_public_signing_obeys_one_shared_budget",
+    "integration::mldsa_policy_contract::expired_and_rotation_due_policies_withhold_signatures",
+    "integration::mldsa_policy_contract::failed_required_audit_retains_a_conservative_signature_charge",
+    "integration::mldsa_policy_contract::failed_signatures_rotation_and_restart_retain_budget",
+    "integration::mldsa_policy_contract::missing_and_inapplicable_signing_policies_withhold_results",
+)
+
+
 def execute(binary, passed, failed):
-    result = subprocess.run([binary,"mldsa_policy_contract","--test-threads=1","--nocapture"],capture_output=True,text=True,timeout=120)
+    result = subprocess.run([binary, "--exact", *POLICY_TESTS, "--test-threads=1", "--nocapture"],capture_output=True,text=True,timeout=120)
     expected = 0 if failed == 0 else 101
     assert result.returncode == expected,(binary,result.returncode,result.stdout,result.stderr)
     assert re.search(rf"test result: (?:ok|FAILED). {passed} passed; {failed} failed; 0 ignored",result.stdout)
