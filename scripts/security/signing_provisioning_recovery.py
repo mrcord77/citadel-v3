@@ -67,6 +67,7 @@ def prepare(api,cli,source,package,openssl='openssl',include_slh=False):
             verification=verify_signature(call,source,openssl,kid,kind,digest,message,signed,fixture['survivor'])
             fixture['entries'].append(dict(kind=kind,operation=operation,key_id=kid,request=body,material_sha256=fingerprint(data,kid),ready=True,original_signature=signed,digest=digest,verification=verification))
         withdrawn,withdrawn_body=create('Ed25519',parent,'withdrawn-key',fixture['survivor'])
+        call('POST',f'/api/keys/{withdrawn}/activate',{})
         fixture['withdrawn']=dict(key_id=withdrawn,request=withdrawn_body,operation='withdrawn-key')
         revoked,revoked_body=create('Ed25519',parent,'revoked-creator',fixture['revoked_creator'])
         fixture['revoked_request']=revoked_body
