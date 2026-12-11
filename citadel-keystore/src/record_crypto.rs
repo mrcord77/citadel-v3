@@ -97,6 +97,7 @@ impl Keystore {
             .await
             .map_err(|e| EncryptError(e.to_string()))?;
 
+        let observed = meta.clone();
         if !meta.state.can_encrypt() {
             return Err(EncryptError(format!(
                 "key {} is {}, cannot encrypt",
@@ -207,7 +208,7 @@ impl Keystore {
         meta.usage_count += 1;
         meta.updated_at = Timestamp::now();
         self.storage
-            .put(&meta)
+            .compare_and_put(&observed, &meta)
             .map_err(|e| EncryptError(e.to_string()))?;
 
         self.record_required_operation(AuditEvent::key_event(

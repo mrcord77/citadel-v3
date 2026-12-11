@@ -112,6 +112,16 @@ pub trait StorageBackend: Send + Sync {
     }
 
     fn put(&self, meta: &KeyMetadata) -> Result<(), KeystoreError>;
+    /// Compare the exact observed record before publication. The compatibility
+    /// default retains single-writer backend semantics; transactional backends
+    /// must override this to fence independently running writers.
+    fn compare_and_put(
+        &self,
+        _expected: &KeyMetadata,
+        replacement: &KeyMetadata,
+    ) -> Result<(), KeystoreError> {
+        self.put(replacement)
+    }
     fn delete(&self, id: &KeyId) -> Result<(), KeystoreError>;
     fn list(&self) -> Result<Vec<KeyMetadata>, KeystoreError>;
     fn list_by_state(&self, state: KeyState) -> Result<Vec<KeyMetadata>, KeystoreError>;
@@ -403,6 +413,15 @@ impl FileBackend {
     }
 
     fn open(dir: PathBuf, revocations: Option<Revocations>) -> Result<Self, KeystoreError> {
+        match std::fs::symlink_metadata(dir.join(".postgres-native-binding")) {
+            Ok(_) => {
+                return Err(KeystoreError::StorageError(
+                    "enrolled PostgreSQL native store cannot use FileBackend".into(),
+                ))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(KeystoreError::StorageError(error.to_string())),
+        }
         std::fs::create_dir_all(&dir)
             .map_err(|e| KeystoreError::StorageError(format!("create dir: {}", e)))?;
 

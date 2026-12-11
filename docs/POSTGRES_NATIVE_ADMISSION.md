@@ -1,0 +1,103 @@
+# PostgreSQL native record admission: experimental library milestone
+
+This branch implements an explicit `PostgresNativeStore` backend for the native
+Root/Domain/KEK/DEK hierarchy. **Hosted compilation and functional qualification
+are pending.** Rustfmt parsing is not a correctness result. The HTTP server does
+not select this backend yet; existing file/default and other custody profiles
+are unchanged. G45 is not complete.
+
+The backend is an authoritative PostgreSQL native record store, not a replicated
+copy of a file directory. Each mutation locks the namespace row, compares the
+complete observed native record, validates its current ancestors and publishes
+one new generation. A stale independent writer is refused. Plain `put` inserts
+only an absent, pending version-1 key; it cannot overwrite an existing record.
+This makes an omitted read/modify/write conversion fail closed.
+
+The additive `StorageBackend::compare_and_put` compatibility default preserves
+existing single-writer backends. The PostgreSQL override supplies actual
+conditional publication. Activation, rotation, primary/version enablement,
+revocation, expiration and stored-record encryption usage use this operation.
+The old wire formats and primary revision meaning are preserved. This does not
+make every multi-key workflow atomic.
+
+## Admission and custody
+
+Use a separately initialized PostgreSQL replay authority for its supported
+loopback/Unix-socket connection policy and bounded worker/deadline contract.
+Configure the existing independently retained revocation authority and
+`CITADEL_POSTGRES_NATIVE_CHECKPOINT` to an absolute file path in an existing,
+separately retained directory. Initialization requires a stopped, existing,
+absolute native key directory and acquires its parent data-directory writer
+lease. Existing JSON key files refuse implicit migration. Each participating
+writer must be stopped before enrollment.
+
+The library's explicit initializer creates a namespace, an independent native
+floor enrollment and a `.postgres-native-binding` marker. Normal open never
+initializes missing state. New FileBackend constructors refuse that marker.
+Historical executable downgrades and already-open nonparticipating writers are
+outside this enrollment contract; keep them stopped and retain deployment
+configuration.
+
+The actual software master is checked with a public enrollment canary using the
+existing `rekey::encrypt_material/decrypt_material` implementation. There is no
+new cipher or padding implementation. Stored Root/Domain secrets must have valid
+existing AES wrapping under that master; KEK/DEK secrets retain their typed parent
+Citadel envelopes and exact historical wrapping references. Plaintext, device,
+live/HQC custody and non-core key types are refused. The constructor retains its
+software master in zeroizing memory. This is exportable software custody.
+
+A separately retained generation and canonical complete-native-state digest is
+checked on every operation. Its lease spans the database transaction; the floor
+is synchronized after commit before returning success. Older full database
+restores and same-generation substitutions refuse service. Canonicalization
+sorts nested objects, including native tag maps, while preserving array order.
+Independent revocation intent remains effective even if a database publication
+fails or is restored. The floor and denial authority are trusted retained state;
+rolling them back with the DB invalidates this guarantee.
+
+The namespace has at most 10,000 records and a 16 MiB serialized payload. Public
+key hex is bounded at 16 KiB and each encrypted private-material string at 64 KiB.
+Runtime roles need SELECT on native schema/enrollment and UPDATE(revision,payload)
+on `native_key_authorities`, plus existing replay read privileges. They do not
+need native-row insertion, deletion or enrollment/canary update privileges.
+
+## Functional gate
+
+The synthetic probe uses two independent Keystore/StateEnforcer contexts and
+fresh OS processes with actual cryptographic input/output, not mocked SQL or
+constant success responses. Its fixed public test master is exclusively for the
+disposable test. The driver is intended to check:
+
+- exact original stored-record plaintext through the other context/process;
+- exactly one winner for concurrent revision-bound rotation and observed-record
+  CAS, with one successful rotation audit event and no false rotation event;
+- old ciphertext after rotation and a separate control ciphertext after revoke;
+- acknowledged withdrawal, stale complete DB refusal and exact current restore;
+- wrong master, unconditional overwrite and plaintext admission refusal;
+- full-state canonical tag preservation, same-generation substitution refusal,
+  missing floor, DB outage and return to service with the same ciphertext.
+
+```sh
+cargo build --locked -p citadel-keystore --features postgres-backend \
+  --example postgres_native_probe
+python3 scripts/security/postgres_native_recovery.py \
+  --probe target/debug/examples/postgres_native_probe --output /new/results
+```
+
+The feature-branch `Native transactional admission` workflow records the actual
+source/tool versions, runs regression/lint gates and retains failed evidence.
+Only its completed receipts can qualify these claims.
+
+## Deliberate limits
+
+No HTTP opt-in, credential/key single-transaction authorization boundary or
+native file migration is exposed in this milestone. No HSM/FIPS, HQC, signing,
+MAC, managed/raw AES, custom policy, scheduling, destruction, retirement,
+metadata deletion or multi-key rewrap profile is qualified. Unsupported writes
+refuse rather than falling back to files. Per-process enforcer registration and
+policy configuration remain the caller's responsibility until API integration.
+Audit sinks retain their existing contract: cryptographic result delivery uses
+required audit append, while lifecycle publication and per-replica audit are not
+one database transaction. A database/floor/audit failure can follow a committed
+state change and must not be interpreted as proof that no change occurred.
+No independent-host/database failover or physical durability claim is made.

@@ -8,6 +8,7 @@ impl Keystore {
     ) -> Result<(), LifecycleError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(LifecycleError)?;
+        let observed = meta.clone();
         let reason = reason.into();
 
         if meta.state != KeyState::Active {
@@ -21,7 +22,9 @@ impl Keystore {
         meta.state = KeyState::Revoked;
         meta.revoked_at = Some(Timestamp::now());
         meta.updated_at = Timestamp::now();
-        self.storage.put(&meta).map_err(LifecycleError)?;
+        self.storage
+            .compare_and_put(&observed, &meta)
+            .map_err(LifecycleError)?;
         self.audit.record(AuditEvent::key_event(
             id,
             meta.key_type,
@@ -123,13 +126,16 @@ impl Keystore {
     pub async fn expire(&self, id: &KeyId) -> Result<ExpirationSource, ExpireError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(ExpireError)?;
+        let observed = meta.clone();
         let decision = self.check_expiration(&meta);
 
         match decision {
             ExpirationDecision::Required { reason, source } => {
                 meta.state = KeyState::Expired;
                 meta.updated_at = Timestamp::now();
-                self.storage.put(&meta).map_err(ExpireError)?;
+                self.storage
+                    .compare_and_put(&observed, &meta)
+                    .map_err(ExpireError)?;
                 self.audit.record(AuditEvent::key_event(
                     id,
                     meta.key_type,

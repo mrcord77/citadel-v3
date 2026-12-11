@@ -1,0 +1,48 @@
+name: Native transactional admission
+on:
+  push:
+    branches: [stage1/postgres-native-admission]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-admission:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-admission-software
+      - name: Record actual source and tools
+        run: |
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/source.txt
+          rustc -Vv > evidence/rustc.txt
+          cargo -V > evidence/cargo.txt
+      - name: Check formatting and compile the actual probe
+        run: |
+          cargo fmt --all -- --check
+          cargo build --locked -j2 -p citadel-keystore --features postgres-backend --example postgres_native_probe
+      - name: Run library regression and strict lint
+        run: |
+          cargo test --locked -j2 -p citadel-keystore --features postgres-backend 2>&1 | tee evidence/keystore-tests.log
+          cargo clippy --locked -j2 -p citadel-keystore --features postgres-backend --examples -- -D warnings 2>&1 | tee evidence/clippy.log
+      - name: Prepare disposable actual PostgreSQL service
+        run: docker pull postgres:16-alpine
+      - name: Verify encrypted native records and conditional lifecycle publication
+        run: |
+          python3 scripts/security/postgres_native_recovery.py --probe target/debug/examples/postgres_native_probe --output evidence/native-state
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-admission-${{ github.sha }}
+          path: evidence
+          retention-days: 30
