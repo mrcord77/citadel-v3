@@ -379,4 +379,5 @@ mod mldsa_policy_contract {
             println!("{output}");
         }
     }
+    include!("cna_version_tests.rs");
 }

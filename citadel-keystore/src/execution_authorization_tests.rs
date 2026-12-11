@@ -506,3 +506,25 @@ async fn slh_queued_expiry() {
     let _slh_test_guard = crate::keystore::slh_sign::TEST_LOCK.lock().await;
     queued_expiry(Case::Slh).await;
 }
+
+#[tokio::test]
+async fn declared_signing_version_is_checked_under_rotation_lock() {
+    let f = Fixture::new(Case::MlDsa).await;
+    let cap = f.authorize(Case::MlDsa).await;
+    f.ks.rotate(&f.id).await.unwrap();
+    let result = f.ks.sign_authorized_for_version(&cap, &f.payload, 1).await;
+    assert!(result.is_err());
+    assert_eq!(f.ks.get(&f.id).await.unwrap().usage_count, 0);
+    let cap = f.authorize(Case::MlDsa).await;
+    let signed =
+        f.ks.sign_authorized_for_version(&cap, &f.payload, 2)
+            .await
+            .unwrap();
+    assert_eq!(signed.key_version, 2);
+    assert!(f
+        .ks
+        .verify_signature(&f.id, &f.payload, &signed)
+        .await
+        .unwrap());
+    assert_eq!(f.ks.get(&f.id).await.unwrap().usage_count, 1);
+}
