@@ -141,13 +141,11 @@ def run(api,cli,root,package=None):
      try:waits.append((task/'wchan').read_text().strip())
      except FileNotFoundError:pass
     raise AssertionError(dict(case='missed material-before-audit cut',reserved=bool(entry),ready=entry and entry['ready'],process_exit=process.poll(),wait_channels=sorted(set(waits)),http_status=response_status))
-   try:
-    code,_=request(port,'GET','/api/v2/kms/key-creation-operations/crash-before-ready',manager,timeout=1)
-   except TimeoutError:
-    cut['status_poll']='withheld-by-blocked-audit-health'
-   else:
-    assert code==503, ('status released during blocked audit append',code)
-    cut['status_poll']='service-unavailable-during-audit-fault'
+   began=time.monotonic()
+   code,_=request(port,'GET','/api/v2/kms/key-creation-operations/crash-before-ready',manager,timeout=1)
+   cut['status_poll_ms']=(time.monotonic()-began)*1000
+   assert code==503, ('status released during blocked audit append',code)
+   cut['status_poll']='service-unavailable-during-audit-fault'
    assert material_hash(cut['key_id'])==cut['material_sha256']
    connection.close();connection=None;process.kill();process.wait(timeout=10)
   finally:

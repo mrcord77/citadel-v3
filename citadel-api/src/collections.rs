@@ -1,5 +1,8 @@
 //! Versioned metadata collections. A tenant is explicitly bound to an existing Domain key.
 use super::*;
+
+pub(super) const KEY_CREATION_STATUS_PATH: &str = "/api/v2/kms/key-creation-operations/:operation";
+
 use axum::extract::{OriginalUri, Query};
 use axum::http::HeaderMap;
 use sha2::Digest;
@@ -958,10 +961,8 @@ async fn list(
 }
 
 pub(super) fn routes() -> Router<Shared> {
-    let mut router = provisioning::routes().route(
-        "/api/v2/kms/key-creation-operations/:operation",
-        get(key_creation::status),
-    );
+    let mut router =
+        provisioning::routes().route(KEY_CREATION_STATUS_PATH, get(key_creation::status));
     for (collection, item) in [
         ("/api/v2/kms/tenants", "tenant"),
         ("/api/v2/kms/tenants/:tenant/projects", "project"),

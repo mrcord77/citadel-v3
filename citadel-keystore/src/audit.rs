@@ -300,6 +300,12 @@ pub trait AuditSinkSync: Send + Sync {
         Ok(())
     }
 
+    /// Inspect health for a status poll. Sinks with a blocking append lock can
+    /// return WouldBlock while a writer owns the chain.
+    fn poll_health(&self) -> std::io::Result<()> {
+        self.check_health()
+    }
+
     /// Fallible append for sinks that can report storage failures. The default
     /// preserves compatibility with existing best-effort third-party sinks.
     fn try_record(&self, event: AuditEvent) -> std::io::Result<()> {
@@ -483,18 +489,38 @@ impl IntegrityChainSink {
     }
 }
 
+impl ChainState {
+    fn check_health(&self) -> std::io::Result<()> {
+        if self.failed {
+            return Err(std::io::Error::other(
+                "audit append failed; operator recovery required",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl AuditSinkSync for IntegrityChainSink {
     fn check_health(&self) -> std::io::Result<()> {
         let state = self
             .state
             .lock()
             .map_err(|_| std::io::Error::other("audit chain lock poisoned"))?;
-        if state.failed {
-            return Err(std::io::Error::other(
-                "audit append failed; operator recovery required",
-            ));
-        }
+        state.check_health()?;
         self.inner.check_health()
+    }
+
+    fn poll_health(&self) -> std::io::Result<()> {
+        let state = self.state.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => {
+                std::io::Error::from(std::io::ErrorKind::WouldBlock)
+            }
+            std::sync::TryLockError::Poisoned(_) => {
+                std::io::Error::other("audit chain lock poisoned")
+            }
+        })?;
+        state.check_health()?;
+        self.inner.poll_health()
     }
 
     fn record(&self, event: AuditEvent) {

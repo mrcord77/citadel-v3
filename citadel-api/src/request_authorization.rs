@@ -11,7 +11,9 @@ pub(super) async fn audit_health_middleware(
     next: Next,
 ) -> Response {
     fn unavailable(error: std::io::Error) -> Response {
-        tracing::error!(%error, "audit persistence unavailable; request failed");
+        if error.kind() != std::io::ErrorKind::WouldBlock {
+            tracing::error!(%error, "audit persistence unavailable; request failed");
+        }
         (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(ApiError {
@@ -21,11 +23,25 @@ pub(super) async fn audit_health_middleware(
         )
             .into_response()
     }
-    if let Err(error) = state.keystore.audit_health() {
+    let polling_creation = matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    ) && request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .is_some_and(|path| path.as_str() == collections::KEY_CREATION_STATUS_PATH);
+    let check_health = || {
+        if polling_creation {
+            state.keystore.poll_audit_health()
+        } else {
+            state.keystore.audit_health()
+        }
+    };
+    if let Err(error) = check_health() {
         return unavailable(error);
     }
     let response = next.run(request).await;
-    if let Err(error) = state.keystore.audit_health() {
+    if let Err(error) = check_health() {
         return unavailable(error);
     }
     response
