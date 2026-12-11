@@ -2937,6 +2937,20 @@ async fn main() {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "citadel_api=info,tower_http=info".into());
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--validate-key-handle-policy") {
+        if args.len() != 2 {
+            eprintln!("Usage: citadel-api --validate-key-handle-policy POLICY_PATH");
+            std::process::exit(2);
+        }
+        match collections::validate_key_handle_policy(std::path::Path::new(&args[1])) {
+            Ok(value) => println!("{value}"),
+            Err(error) => {
+                eprintln!("Key handle policy validation failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("--validate-resource-policy") {
         if args.len() != 2 {
             eprintln!("Usage: citadel-api --validate-resource-policy POLICY_PATH");

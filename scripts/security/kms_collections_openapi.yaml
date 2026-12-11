@@ -690,6 +690,69 @@ paths:
         '422': *id052
         '503': *id053
         '507': *id054
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/execution-profile:
+    parameters:
+    - name: tenant
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: project
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: location
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: ring
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    - name: handle
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Identifier'}
+    get:
+      summary: Read the admitted native handle execution profile without using secret material
+      description: Requires the current key-handle grant and location admission. Location is operator asserted; physical placement, root custody and external holdings are not established.
+      responses:
+        '200':
+          description: Public metadata snapshot and explicit assurance boundaries
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [name, key_id, key_version, primary_revision, key_version_enabled, scope, provider, provider_basis, purpose, algorithm, logical_home_location, asserted_execution_location, location_basis, execution_role, policy_revision, policy_sha256, checkpoint_enrolled, physical_residency, root_custody, external_holdings, readiness_basis]
+                properties:
+                  name: {type: string}
+                  key_id: {type: string, pattern: '^[a-f0-9]{32}$'}
+                  key_version: {type: integer, minimum: 1}
+                  primary_revision: {type: integer, minimum: 0}
+                  key_version_enabled: {type: boolean}
+                  scope: {const: named-native-handle-execution}
+                  provider: {const: native-software-aes256gcm}
+                  provider_basis: {const: implementation-selected}
+                  purpose: {const: symmetric-encryption}
+                  algorithm: {const: aes256-gcm}
+                  logical_home_location: {type: string}
+                  asserted_execution_location: {type: string}
+                  location_basis: {const: operator-asserted}
+                  execution_role: {enum: [same-location-default, primary, fallback]}
+                  policy_revision: {type: [integer, 'null'], minimum: 1}
+                  policy_sha256: {type: [string, 'null'], pattern: '^[a-f0-9]{64}$'}
+                  checkpoint_enrolled: {type: boolean}
+                  physical_residency: {const: not-attested}
+                  root_custody: {const: not-assessed-by-this-report}
+                  external_holdings: {const: not-enumerated}
+                  readiness_basis: {const: public-metadata-snapshot}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+        '503': {$ref: '#/components/responses/503'}
+        '507': {$ref: '#/components/responses/507'}
   /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}:
     parameters:
     - name: tenant

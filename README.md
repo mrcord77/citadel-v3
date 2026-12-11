@@ -10,6 +10,7 @@ The opt-in [patched software dependency profile](docs/DEPENDENCY_PROFILES.md) ex
 
 The opt-in [shared credential authority](docs/POSTGRES_CREDENTIALS.md) adds PostgreSQL transactions and a retained rollback floor for credentials. Native key state remains in its selected store.
 
+
 ## Quick start
 
 Start the disposable development service from this repository:
@@ -31,6 +32,8 @@ For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{recor
 General native DEK creation can retain one identity across lost responses and process restarts with an opt-in Idempotency-Key. [Creation retries](docs/GENERAL_KEY_CREATION.md)
 
 Managed AES-256-GCM keys encrypt application bytes with a fresh service nonce and authenticated domain, key, version and caller AAD. Their invocation budget is retained outside recoverable key metadata. [Managed symmetric encryption](docs/MANAGED_SYMMETRIC.md)
+
+Named workload handles can admit configured logical execution locations and retain policy revisions across restores. Their execution inventory separates the native AES implementation from operator location assertions. [Logical location policy and inventory](docs/LOCATION_POLICY.md)
 
 Separate HMAC keys authenticate application messages with independent permissions for creating and verifying tags. [MAC operations](docs/HMAC_KEYS.md)
 

@@ -611,6 +611,8 @@ paths:
         '503': {description: External custody or a required authority service unavailable}
         '504': {$ref: '#/components/responses/RequestDeadline504'}
 
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/execution-profile:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1{tenant}~1projects~1{project}~1locations~1{location}~1key-rings~1{ring}~1key-handles~1{handle}~1execution-profile'
   /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}:
     $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1{tenant}~1projects~1{project}~1locations~1{location}~1key-rings~1{ring}~1key-handles~1{handle}'
   /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/encrypt:
