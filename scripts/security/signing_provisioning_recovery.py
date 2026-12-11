@@ -31,7 +31,15 @@ def prepare(api,cli,source,package,openssl='openssl',include_slh=False):
     env=environment(source,fixture)
     for name in ('journal','checkpoint'):(source/name).mkdir()
     offline(cli,data,env,'init-revocations')
-    # Bootstrap writes its explicit credential path into the retained package.
+    # Explicit shared credential paths must already exist: the service refuses
+    # missing authority files instead of silently creating replacement credentials.
+    # Bootstrap its ordinary native table first, then enroll that exact table.
+    bootstrap_env=dict(env);bootstrap_env.pop('CITADEL_API_KEYS_PATH')
+    with server_process(api,data,bootstrap_env):pass
+    assert not (source/'credentials.json').exists()
+    (data/'api-keys.json').rename(source/'credentials.json')
+    assert (source/'credentials.json').is_file()
+    # Subsequent processes use the explicitly retained credential authority.
     http=[]
     def call(method,path,body=None,token=None,operation=None,codes=(200,)):
         code,value=request(port,method,path,fixture['admin'] if token is None else token,body,operation,timeout=120)
@@ -85,7 +93,9 @@ def prepare(api,cli,source,package,openssl='openssl',include_slh=False):
                             cut=dict(kind=kind,operation=operation,key_id=row['key_id'],request=body,material_sha256=fingerprint(data,row['key_id']),ready=row['ready'],digest=digest,blocked_threads=waits);break
                     time.sleep(.01)
                 assert cut and not cut['ready'],'missed the post-material/pre-publication cut'
-                assert request(port,'GET','/api/v2/kms/key-creation-operations/'+operation,fixture['survivor'],timeout=1)[0]==503
+                blocked_code,blocked_value=request(port,'GET','/api/v2/kms/key-creation-operations/'+operation,fixture['survivor'],timeout=1)
+                assert blocked_code==503 and blocked_value.get('error')=='audit persistence busy; retry status polling',(blocked_code,blocked_value)
+                cut['blocked_status']={'status':blocked_code,'response':blocked_value}
             finally:
                 if connection:connection.close()
                 process.kill();process.wait(timeout=10)
@@ -118,16 +128,29 @@ def restore(api,cli,package,root,openssl='openssl',require_source_detached=False
     assert hashlib.sha256(Path(api).read_bytes()).hexdigest()==fixture['api_sha256']
     assert hashlib.sha256(Path(cli).read_bytes()).hexdigest()==fixture['cli_sha256']
     offline(cli,data,env,'restore-native',str(root/'native.ctdlbak'))
-    http=[];checks=[];message=bytes.fromhex(fixture['message_hex'])
+    http=[];checks=[];status_polls=[];message=bytes.fromhex(fixture['message_hex'])
     def call(method,path,body=None,token=None,operation=None,codes=(200,)):
         code,value=request(port,method,path,fixture['admin'] if token is None else token,body,operation,timeout=120)
         http.append(dict(method=method,path=path,status=code));assert code in codes,(http[-1],value,codes);return value
+    def status(operation):
+        attempts=[];deadline=time.monotonic()+5
+        catalog_before=(data/'resource-collections.json').read_bytes()
+        while True:
+            value=call('GET','/api/v2/kms/key-creation-operations/'+operation,token=fixture['survivor'],codes=(200,503))
+            code=http[-1]['status'];attempts.append(code)
+            assert (data/'resource-collections.json').read_bytes()==catalog_before,'status polling changed retained reservation'
+            if code==200:
+                status_polls.append(dict(operation=operation,attempts=attempts));return value
+            print(json.dumps(dict(control='restored-creation-status-availability',operation=operation,attempt=len(attempts),status=code,response=value)),flush=True)
+            assert value.get('error')=='audit persistence busy; retry status polling',(operation,attempts,value)
+            if time.monotonic()>=deadline:raise AssertionError(('audit did not recover without restart',operation,attempts,value))
+            time.sleep(.05)
     for restart in (False,True):
         with server_process(api,data,env) as (port,_):
             count=len(list((data/'keys').glob('*.json')))
             for entry in fixture['entries']:
                 before=fingerprint(data,entry['key_id']);assert before==entry['material_sha256']
-                op=call('GET','/api/v2/kms/key-creation-operations/'+entry['operation'],token=fixture['survivor'])
+                op=status(entry['operation']);assert fingerprint(data,entry['key_id'])==before
                 expected='completed' if entry['ready'] or restart else 'reserved'
                 assert op['status']==expected and op['cancellation_supported'] is False
                 assert op['result']==({'key_id':entry['key_id']} if expected=='completed' else None)
@@ -145,7 +168,7 @@ def restore(api,cli,package,root,openssl='openssl',require_source_detached=False
             assert 'key_id' not in denied
             for method,path,body,operation in [('GET','/api/v2/kms/key-creation-operations/revoked-creator',None,None),('POST','/api/keys',fixture['revoked_request'],'revoked-creator')]:
                 denied=call(method,path,body,fixture['revoked_creator'],operation,(401,));assert 'key_id' not in denied
-    return dict(result='PASS',phase='restore',source_disk_absent=require_source_detached,native_archive_restored=True,profiles=sorted({x['kind'] for x in fixture['entries']}),checks=checks,http=http,service_restarts=1,exact_material_preserved=True,no_extra_keys=True,withdrawn_key_denied=True,revoked_creator_denied=True,api_sha256=fixture['api_sha256'])
+    return dict(result='PASS',phase='restore',source_disk_absent=require_source_detached,native_archive_restored=True,profiles=sorted({x['kind'] for x in fixture['entries']}),checks=checks,http=http,status_polls=status_polls,service_restarts=1,exact_material_preserved=True,no_extra_keys=True,withdrawn_key_denied=True,revoked_creator_denied=True,api_sha256=fixture['api_sha256'])
 
 
 if __name__=='__main__':
