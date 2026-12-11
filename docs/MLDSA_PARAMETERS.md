@@ -1,5 +1,7 @@
 # Native pure ML-DSA signing parameters
 
+The [signing HTTP handlers](../citadel-api/src/signing_handlers.rs) call the [native ML-DSA keystore methods](../citadel-keystore/src/mldsa_signing.rs).
+
 The existing `Signing` key type and default functions remain ML-DSA-65. `MlDsa87` (`ml-dsa-87` in discovery and inventory) selects ML-DSA-87 explicitly. Both use the existing pinned RustCrypto `ml-dsa` 0.1.0-rc.9 provider. No dependency or provider upgrade is part of this change, and conformance results do not imply an independent audit or a validated FIPS module.
 
 | Parameter | Public key bytes | Signature bytes | Stored seed bytes | Public SPKI DER bytes | Public PEM bytes |
