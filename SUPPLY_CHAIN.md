@@ -18,7 +18,7 @@ tree when identifying a deployed build.
 | Classical digest signing | p256, p384 and k256 0.14.0, ecdsa 0.17.1, elliptic-curve 0.14.3 | Native software signing of SHA-256 or SHA-384 digests |
 | Native RSA signing | aws-lc-rs =1.17.1 with aws-lc-sys | RSA-3072 PSS and PKCS1-v1.5 software signing with SHA-256 |
 | Post-quantum signing | ml-dsa =0.1.0-rc.9 with zeroization | Signatures, assertions and custody approval |
-| Linux X-Wing/ML-KEM provider | CIRCL 1.6.5, Go 1.26.12 | Separate UID-authorized service |
+| Linux X-Wing/ML-KEM provider | CIRCL 1.6.5, Tink Go 2.9.0 KWP, Go 1.26.12 | Separate UID-authorized service |
 | Experimental HQC | Pinned HQC v5.1 source and C bridge | Explicit HQC-enabled Linux build |
 | Optional native ML-KEM | Pinned mlkem-native submodule | Explicit native feature |
 | Optional FIPS backend | aws-lc-rs with aws-lc-fips-sys =0.13.11 | Explicit fips feature |
@@ -149,3 +149,6 @@ The KEM provider and Tink Go reference client require Go 1.26.12 or later. The D
 The Java stored-record example builds separately with JDK 21 and two checksum-pinned dependencies. Operators distributing its classes should also retain their JDK and jar identities. [Java dependency hashes](examples/java/DEPENDENCIES.sha256)
 
 The local release builder reads the selected Go compiler from the provider module directory and compares it with the version embedded in the packaged executable before signing. The signed provenance records that compiler under `provider_compiler`. The full build metadata remains in `go-binary-modules.txt`. Earlier manifests can be checked against their retained build metadata.
+
+
+The explicit RSA3072/AES256-KWP customer-seed import method adds only Tink Go 2.9.0's `kwp/subtle` primitive to the Linux provider, using the existing Go RSA and AES implementations. No Tink keyset parser or envelope AEAD is used by that import path. The service go.mod/go.sum pin this addition without changing existing module versions; the resolved binary inventory distinguishes linked modules from test-only module checksums. Tink describes maintained code review/testing practices, but this does not establish an independent audit of this integration or module validation. See the [bounded import contract](citadel-kem/CUSTOMER_KEY_IMPORT.md) and [pinned Tink primitive documentation](https://pkg.go.dev/github.com/tink-crypto/tink-go/v2@v2.9.0/kwp/subtle).

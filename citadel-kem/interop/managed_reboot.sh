@@ -8,7 +8,7 @@ fi
 scenario=${CITADEL_VM_SCENARIO:-managed}
 case "$scenario" in
     managed) guest=managed_guest.py ;;
-    import|import-rsa) guest=import_guest.py ;;
+    import|import-rsa|import-rsa-kwp) guest=import_guest.py ;;
     custody-import) guest=custody_import_guest.py ;;
     *) echo "CITADEL_VM_SCENARIO must be managed, import or custody-import" >&2; exit 2 ;;
 esac
@@ -101,6 +101,9 @@ umount /store || result=1
 echo MANAGED_GUEST_EXIT=$result
 poweroff -f
 INIT
+if [[ "$scenario" == import-rsa-kwp ]]; then
+    sed -i '2a export CITADEL_IMPORT_METHOD=rsa-oaep-3072-sha256-aes256-kwp' "$g/init"
+fi
 if [[ "$scenario" == import-rsa ]]; then
     sed -i '2a export CITADEL_IMPORT_METHOD=rsa-oaep-3072-sha256' "$g/init"
 fi
@@ -156,7 +159,7 @@ for phase in prepare restore; do
         continue
     fi
     for algorithm in xwing ml-kem-768 ml-kem-1024; do
-        if [[ "$scenario" == import || "$scenario" == import-rsa ]]; then
+        if [[ "$scenario" == import || "$scenario" == import-rsa || "$scenario" == import-rsa-kwp ]]; then
             if [[ "$phase" == prepare ]]; then
                 if [[ "$algorithm" == xwing ]]; then
                     for moment in credential enroll-committed; do

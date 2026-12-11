@@ -12,6 +12,8 @@ All notable changes to Citadel are documented here. Format loosely follows
 ### Added
 - Opt-in pure SLH-DSA-SHA2-128s software message signing with bounded worker admission, versioned public export and independent functional controls; see [profile and limits](docs/SLH_DSA_SOFTWARE.md).
 
+- Added explicitly selected RSA3072/OAEP-SHA256 plus AES256-KWP transport for existing approved software KEM seed imports, with pinned Tink/OpenSSL interoperability controls. HPKE remains default; Google wire/API compatibility and new native import targets are not claimed. [Customer import profile](citadel-kem/CUSTOMER_KEY_IMPORT.md)
+
 - Integrated offline external-master rotation, signed clean-guest recovery, Linux device-root custody, guarded customer key import and distributed credential authority improvements. The release record links each operating procedure, functional results and outstanding qualification limits. [December 9 upgrade record](docs/releases/2026-12-09.md)
 
 - The [December 8 documentation edition](docs/releases/2026-12-08.md) replaces the earlier deployment, integration and migration instructions. It covers provider health, cold recovery, fresh release grants and separate deployment profiles.

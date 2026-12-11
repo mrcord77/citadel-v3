@@ -98,7 +98,7 @@ type importEnvelope struct {
 }
 
 func importRead(path string, limit int64, private bool) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +188,7 @@ func importValidatePublic(job importPublic) error {
 	if err != nil {
 		return err
 	}
-	if job.Format != "citadel-import-job-v1" || (job.Suite != transport.suite && job.Suite != importRSASuite) {
+	if job.Format != "citadel-import-job-v1" || (job.Suite != transport.suite && !isRSAImportSuite(job.Suite)) {
 		return errors.New("unsupported import job format or suite")
 	}
 	if _, enabled := algorithms[job.Algorithm]; !enabled {
@@ -204,7 +204,7 @@ func importValidatePublic(job importPublic) error {
 	if len(job.Context) == 0 || len(job.Context) > 4096 {
 		return errors.New("invalid import destination context")
 	}
-	if job.Suite == importRSASuite {
+	if isRSAImportSuite(job.Suite) {
 		return importValidateRSA(job)
 	}
 	_, err = transport.kem.NewPublicKey(job.PublicKey)
@@ -385,6 +385,8 @@ func importCommand(args []string) (bool, error) {
 		}
 	}
 	switch {
+	case args[0] == "import-job-create-rsa-kwp" && len(args) == 6:
+		return true, importCreateRSAMethod(importRSAKWPSuite, args[1], args[2], args[3], args[4], args[5])
 	case args[0] == "import-job-create-rsa" && len(args) == 6:
 		return true, importCreateRSA(args[1], args[2], args[3], args[4], args[5])
 	case args[0] == "import-job-create" && len(args) == 6:
@@ -394,6 +396,6 @@ func importCommand(args []string) (bool, error) {
 	case args[0] == "import-unwrap" && len(args) == 6:
 		return true, importUnwrapWithCustody(args[1], args[2], args[3], args[4], args[5], custody)
 	default:
-		return true, fmt.Errorf("usage: import-job-create ALGORITHM EXPECTED_VERSION CONTEXT PRIVATE PUBLIC | import-wrap PUBLIC RAW_SEED ENVELOPE APPROVED_JOB_SHA256 | import-unwrap PRIVATE ENVELOPE CONTEXT EXPECTED_VERSION CREDENTIAL")
+		return true, fmt.Errorf("usage: import-job-create[-rsa|-rsa-kwp] ALGORITHM EXPECTED_VERSION CONTEXT PRIVATE PUBLIC | import-wrap PUBLIC RAW_SEED ENVELOPE APPROVED_JOB_SHA256 | import-unwrap PRIVATE ENVELOPE CONTEXT EXPECTED_VERSION CREDENTIAL")
 	}
 }
