@@ -2,6 +2,7 @@ name: ci
 
 on:
   push:
+    branches-ignore: [stage1/signing-audit-repair]
   pull_request:
 
 env:

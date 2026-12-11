@@ -1,6 +1,12 @@
 name: Signing provisioning qualification
 on:
   workflow_dispatch:
+  push:
+    branches: [stage1/signing-audit-repair]
+    paths:
+      - .github/workflows/signing-provisioning-qualification.yml
+      - scripts/security/signing_provisioning.py
+      - citadel-api/src/request_authorization.rs
 permissions:
   contents: read
 jobs:
