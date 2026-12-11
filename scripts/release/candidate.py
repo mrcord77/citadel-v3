@@ -42,6 +42,14 @@ def read_json_stream(value):
     return values
 
 
+def provider_build_info(binary, module):
+    compiler = run(["go", "env", "GOVERSION"], module)
+    info = run(["go", "version", "-m", str(binary)], module)
+    if info.splitlines()[0] != f"{binary}: {compiler}":
+        raise ValueError("Packaged Go provider and selected module compiler differ")
+    return compiler, info
+
+
 def build(args):
     if platform.system() != "Linux":
         raise ValueError("Build on Linux for the Linux software-provider candidate")
@@ -77,7 +85,8 @@ def build(args):
     write_json(output / "go-modules.json", modules)
     (output / "go-module-graph.txt").write_text(go_graph + "\n")
     (output / "cargo-default-tree.txt").write_text(run(["cargo", "tree", "--locked", "-e", "normal,build", "-p", "citadel-api", "-p", "citadel-cli", "-p", "citadel-keystore"], repo, environment) + "\n")
-    (output / "go-binary-modules.txt").write_text(run(["go", "version", "-m", str(output / "bin/citadel-kem")]) + "\n")
+    go_compiler, binary_info = provider_build_info(output / "bin/citadel-kem", repo / "citadel-kem")
+    (output / "go-binary-modules.txt").write_text(binary_info + "\n")
     created = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     packages = []
     rust_ids = {}
@@ -123,7 +132,7 @@ def build(args):
         "source_repository": "https://github.com/mrcord77/citadel-v3",
         "created": created, "builder": "local operator", "platform": platform.platform(),
         "rustc": run(["rustc", "-Vv"]), "cargo": run(["cargo", "-V"]),
-        "go": run(["go", "version"]), "openssl": run(["openssl", "version"]),
+        "go": run(["go", "version"], repo / "citadel-kem"), "provider_compiler": go_compiler, "openssl": run(["openssl", "version"]),
         "go_environment": json.loads(run(["go", "env", "-json", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOTOOLCHAIN"], repo / "citadel-kem")),
         "rust_environment": {name: environment.get(name, "") for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET")},
         "commands": commands, "features": "default Rust workspace; default Go software provider",
