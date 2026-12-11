@@ -2817,6 +2817,15 @@ pub async fn build_app() -> Router {
 }
 
 async fn build_app_for_store(data_dir: String, rate_rps: f64, rate_burst: u32) -> Router {
+    build_app_for_store_with_policies(data_dir, rate_rps, rate_burst, Vec::new()).await
+}
+
+async fn build_app_for_store_with_policies(
+    data_dir: String,
+    rate_rps: f64,
+    rate_burst: u32,
+    additional_policies: Vec<KeyPolicy>,
+) -> Router {
     #[cfg(not(target_os = "linux"))]
     assert!(
         std::env::var_os("CITADEL_REQUIRE_CUSTODY_APPROVAL").is_none(),
@@ -2892,7 +2901,10 @@ async fn build_app_for_store(data_dir: String, rate_rps: f64, rate_burst: u32) -
         || std::fs::read_dir(&keys_dir)
             .map(|mut d| d.next().is_none())
             .unwrap_or(true);
-    let ks = create_keystore(&data_dir, device_root.clone());
+    let mut ks = create_keystore(&data_dir, device_root.clone());
+    for policy in additional_policies {
+        ks.register_policy(policy);
+    }
     #[cfg(all(target_os = "linux", feature = "hqc-records", not(feature = "fips")))]
     let ks = {
         let bindings = proposal.bindings(1).expect("invalid KEK binding manifest");

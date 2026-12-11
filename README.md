@@ -38,6 +38,8 @@ Software RSA-3072 keys support PSS/SHA-256 and PKCS#1 v1.5/SHA-256 signatures of
 
 Native software RSA3072/OAEP-SHA256 accepts independently encrypted short messages through a separate domain-scoped asymmetric-decrypt purpose. [RSA-OAEP](docs/RSA_OAEP.md)
 
+Native ML-DSA signing enforces registered purpose, usage and cryptoperiod policies. [Signing policy accounting](docs/MLDSA_POLICY_ACCOUNTING.md)
+
 Software ECDSA keys support P-256/SHA-256, P-384/SHA-384, and secp256k1/SHA-256
 digest signing with standard public-key export. The secp256k1 profile returns low-S
 DER signatures and uses software custody. [ECDSA signing](docs/ECDSA_SIGNING.md)
