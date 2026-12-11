@@ -2823,6 +2823,11 @@ impl Keystore {
         self.audit.check_health()
     }
 
+    /// Fail closed if the audit chain is busy during a creation-status poll.
+    pub fn poll_audit_health(&self) -> std::io::Result<()> {
+        self.audit.poll_health()
+    }
+
     fn record_required_operation(&self, event: AuditEvent) -> Result<(), KeystoreError> {
         self.audit
             .try_record(event)
