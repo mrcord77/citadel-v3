@@ -12,10 +12,10 @@ General import destinations can be SOFTWARE, HSM or HSM_SINGLE_TENANT subject to
 
 | Wrapping method | Imported material | Software single | Software guarded/release | HSM / external |
 | --- | --- | --- | --- | --- |
-| Existing HPKE X-Wing | X-Wing seed32 | Existing qualified | Existing qualified | Unsupported |
-| Existing HPKE ML-KEM-768 | ML-KEM-768 seed64 d||z | Existing qualified | Existing qualified | Unsupported |
-| Existing HPKE ML-KEM-1024 | ML-KEM-1024 seed64 d||z | Existing qualified | Existing qualified | Unsupported |
-| Existing HPKE X-Wing | Experimental opt-in HQC seed32 | Existing experimental | Existing experimental | Unsupported |
+| Existing HPKE X-Wing | X-Wing seed 32 | Existing qualified | Existing qualified | Unsupported |
+| Existing HPKE ML-KEM-768 | ML-KEM-768 seed 64 d||z | Existing qualified | Existing qualified | Unsupported |
+| Existing HPKE ML-KEM-1024 | ML-KEM-1024 seed 64 d||z | Existing qualified | Existing qualified | Unsupported |
+| Existing HPKE X-Wing | Experimental opt-in HQC seed 32 | Existing experimental | Existing experimental | Unsupported |
 | Candidate RSA3072/OAEP-SHA256 | Each of the three standard seed targets above | Qualified bounded extension | Rejected explicitly | Unsupported |
 | RSA4096/direct SHA256 | Any material | Unimplemented | Unimplemented | Unsupported |
 | RSA3072/OAEP-SHA256 + AES256-KWP | The same three standard seed targets | Bounded software extension | Rejected explicitly | Unsupported |
@@ -42,6 +42,6 @@ Google's direct RSA import uses its own packet/label contract. Citadel's context
 
 ## RSA+KWP bounded extension
 
-`rsa-oaep-3072-sha256-aes256-kwp` adds only standardized wrapping of the existing software seed targets, using maintained pinned Tink Go2.9.0 KWP and the existing Go RSA provider. It preserves the approved descriptor/context label and therefore is not Google's wire protocol. No native key import or hardware profile is implied. Exact target32/64-byte seed checks and an exact32-byte AES key requirement prevent exposing a short-wrap interface. Google recommends the analogous3072/SHA256/AES256 composition; Citadel's default remains quantum-safe HPKE.
+`rsa-oaep-3072-sha256-aes256-kwp` adds only standardized wrapping of the existing software seed targets, using maintained pinned Tink Go 2.9.0 KWP and the existing Go RSA provider. It preserves the approved descriptor/context label and therefore is not Google's wire protocol. No native key import or hardware profile is implied. Exact target32/64-byte seed checks and an exact32-byte AES key requirement prevent exposing a short-wrap interface. Google recommends the analogous 3072/SHA256/AES256 composition; Citadel's default remains quantum-safe HPKE.
 
-The published checksum-pinned C2SP AES-KWP corpus is unchanged. The AES256 provider scope checks10 exact positive vectors and69 invalid vectors;15 valid inputs shorter than16 bytes are outside Tink's wrapping policy and Citadel's narrower seed profile. The independent OpenSSL EVP reference checks all25 valid AES256 vectors (including those15 short inputs) and rejects all69 negatives. Three-target customer/recipient interop verifies both directions and exact original seed recovery. The new VM selector explicitly verifies suite and424/456-byte packets before executing the existing lifecycle/recovery controls. None of these checks is a module validation or independent security audit.
+The published checksum-pinned C2SP AES-KWP corpus is unchanged. The AES256 provider scope checks 10 exact positive vectors and 69 invalid vectors; 15 valid inputs shorter than 16 bytes are outside Tink's wrapping policy and Citadel's narrower seed profile. The independent OpenSSL EVP reference checks all 25 valid AES256 vectors (including those 15 short inputs) and rejects all 69 negatives. Three-target customer/recipient interop verifies both directions and exact original seed recovery. The new VM selector explicitly verifies suite and424/456-byte packets before executing the existing lifecycle/recovery controls. None of these checks is a module validation or independent security audit.
