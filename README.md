@@ -6,6 +6,8 @@ Development on the Stage 1 branch includes additional key management and recover
 
 The optional PostgreSQL profile coordinates replay claims and resource metadata across local API processes. Resource mutations retain idempotent results and delivery events in the same transaction. Each replica uses its configured native key store. [Transactional metadata and outbox](docs/POSTGRES_CATALOG.md)
 
+The opt-in [shared credential authority](docs/POSTGRES_CREDENTIALS.md) adds PostgreSQL transactions and a retained rollback floor for credentials. Native key state remains in its selected store.
+
 ## Quick start
 
 Start the disposable development service from this repository:

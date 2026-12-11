@@ -33,6 +33,26 @@ use domain_authorization::{authorize_domain_access, require_global_admin, Operat
 mod algorithm_contracts;
 mod credential_admission;
 mod credential_management;
+#[cfg(feature = "postgres-backend")]
+mod credential_postgres;
+
+fn postgres_credentials() -> std::io::Result<bool> {
+    match std::env::var("CITADEL_CREDENTIAL_STORE") {
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Ok(value) if value == "file" => Ok(false),
+        Ok(value) if value == "postgres" => {
+            if cfg!(feature = "postgres-backend") {
+                Ok(true)
+            } else {
+                Err(std::io::Error::other(
+                    "PostgreSQL credentials require postgres-backend",
+                ))
+            }
+        }
+        _ => Err(std::io::Error::other("invalid CITADEL_CREDENTIAL_STORE")),
+    }
+}
+
 mod signing_handlers;
 #[cfg(test)]
 use credential_management::{authorize_api_key_admin_action, ApiKeyAction};
@@ -199,6 +219,9 @@ impl ApiKeyStore {
 
     fn save(&self, path: &str) -> Result<(), String> {
         use std::io::Write;
+        if postgres_credentials().map_err(|e| e.to_string())? {
+            return Err("transactional credentials require atomic update".into());
+        }
         let data = serde_json::to_string_pretty(self).map_err(|e| format!("serialize: {}", e))?;
         // P087 — Atomic write with 0600 permissions (mirrors FileBackend pattern).
         // Write to a temp file alongside the target, set permissions, fsync, rename.
@@ -235,6 +258,13 @@ impl ApiKeyStore {
     }
 
     fn read_current(path: &str) -> std::io::Result<Self> {
+        #[cfg(feature = "postgres-backend")]
+        if postgres_credentials()? {
+            return credential_postgres::read(path);
+        }
+        if postgres_credentials()? {
+            return Err(std::io::Error::other("PostgreSQL credentials unavailable"));
+        }
         let file = std::fs::File::open(path)?;
         // Serde's reader parses byte by byte. Buffer this one freshly opened
         // snapshot so NFS does not perform a file read for each JSON byte.
@@ -256,8 +286,18 @@ impl ApiKeyStore {
             tracing::warn!(stage, error_kind = ?error.kind(), os_error = ?error.raw_os_error(),
                 "credential authority lookup failed");
         };
-        let mut store =
+        let store =
             Self::read_current(path).inspect_err(|err| report_lookup("credential_file", err))?;
+        Self::apply_constraints(store, authority)
+    }
+
+    fn apply_constraints(
+        mut store: Self,
+        authority: &CredentialRevocations,
+    ) -> std::io::Result<Self> {
+        let report_lookup = |stage: &'static str, error: &std::io::Error| {
+            tracing::warn!(stage, error_kind = ?error.kind(), "credential authority lookup failed");
+        };
         if let Some((history, deployment)) = authority {
             let (revoked, policies) = history
                 .credential_constraints(deployment)
@@ -333,6 +373,12 @@ impl ApiKeyStore {
         authority: CredentialRevocations,
         edit: impl FnOnce(&mut Self) -> Result<(), Box<axum::response::Response>> + Send + 'static,
     ) -> Result<(), axum::response::Response> {
+        if postgres_credentials().map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())? {
+            #[cfg(feature = "postgres-backend")]
+            return credential_postgres::update(path, authority, edit).await;
+            #[cfg(not(feature = "postgres-backend"))]
+            return Err(StatusCode::SERVICE_UNAVAILABLE.into_response());
+        }
         tokio::task::spawn_blocking(move || {
             let unavailable = || Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response());
             let _guard = Self::writer_lock(&path).map_err(|_| unavailable())?;
@@ -2462,6 +2508,30 @@ async fn build_app_for_store_with_policies(
     // initialization can append audit events or reconcile persisted metadata.
     let collections = collections::Store::open(std::path::Path::new(&data_dir))
         .expect("invalid resource collections");
+    let transactional_credentials = postgres_credentials().expect("invalid credential backend");
+    let credential_marker =
+        std::path::Path::new(&data_dir).join("postgres-credential-binding.json");
+    match std::fs::symlink_metadata(&credential_marker) {
+        Ok(_) => {
+            assert!(
+                transactional_credentials,
+                "enrolled PostgreSQL credentials cannot fall back to file"
+            );
+            #[cfg(feature = "postgres-backend")]
+            {
+                let path = std::env::var("CITADEL_API_KEYS_PATH")
+                    .expect("enrolled PostgreSQL credential path required");
+                credential_postgres::validate_local(std::path::Path::new(&data_dir), &path)
+                    .expect("local PostgreSQL credential enrollment invalid");
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => assert!(
+            !transactional_credentials,
+            "PostgreSQL credentials require explicit local enrollment"
+        ),
+        Err(error) => panic!("local credential enrollment unavailable: {error}"),
+    }
+
     let api_keys_path = {
         match std::env::var("CITADEL_API_KEYS_PATH") {
             Ok(path) => {
@@ -2471,6 +2541,7 @@ async fn build_app_for_store_with_policies(
                 path
             }
             Err(std::env::VarError::NotPresent) => {
+                assert!(!transactional_credentials, "transactional credentials require an explicitly initialized CITADEL_API_KEYS_PATH");
                 let path = format!("{data_dir}/api-keys.json");
                 let _guard =
                     ApiKeyStore::writer_lock(&path).expect("cannot lock API credential store");
@@ -2877,6 +2948,37 @@ async fn main() {
             }
         }
         return;
+    }
+    if args.first().map(String::as_str) == Some("--init-postgres-credentials") {
+        #[cfg(not(feature = "postgres-backend"))]
+        {
+            eprintln!("[FATAL] PostgreSQL credentials require postgres-backend");
+            std::process::exit(1);
+        }
+        #[cfg(feature = "postgres-backend")]
+        {
+            let result = (|| {
+                if args.len() != 2 || !postgres_credentials().map_err(|e| e.to_string())? {
+                    return Err("usage: CITADEL_CREDENTIAL_STORE=postgres --init-postgres-credentials SEED_FILE".to_string());
+                }
+                let path = std::env::var("CITADEL_API_KEYS_PATH")
+                    .map_err(|_| "CITADEL_API_KEYS_PATH is required")?;
+                let directory = std::env::var("CITADEL_DATA_DIR")
+                    .map_err(|_| "CITADEL_DATA_DIR is required for explicit replica enrollment")?;
+                let directory = std::path::Path::new(&directory);
+                if !directory.is_dir() {
+                    return Err("existing replica data directory required".into());
+                }
+                let _lease = citadel_keystore::storage::acquire_store_writer(directory)?;
+                credential_postgres::initialize(std::path::Path::new(&args[1]), &path)?;
+                credential_postgres::bind_local(directory, &path)
+            })();
+            if let Err(error) = result {
+                eprintln!("[FATAL] PostgreSQL credential initialization failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
     }
     if args.first().map(String::as_str) == Some("--init-postgres-catalog") {
         #[cfg(not(feature = "postgres-backend"))]
