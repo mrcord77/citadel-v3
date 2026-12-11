@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 
 
@@ -63,13 +64,26 @@ def build(args):
     revision = run(["git", "rev-parse", "HEAD"], repo)
     if output.exists():
         raise ValueError("Choose a new output directory")
+    if args.dependency_profile == "source-lock":
+        build_from_sources(args, repo, revision, output, key, repo)
+        return
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="citadel-profile-",dir=output.parent) as folder:
+        prepared = Path(folder) / "prepared"
+        tool = repo / "scripts/dependency_profiles.py"
+        evidence = json.loads(run([sys.executable,str(tool),"prepare","--profile",args.dependency_profile,
+                                   "--repo",str(repo),"--revision",revision,"--output",str(prepared)]))
+        build_from_sources(args, repo, revision, output, key, prepared, evidence["receipt_sha256"])
+
+
+def build_from_sources(args, repo, revision, output, key, rust_source, profile_hash=None):
     output.mkdir(parents=True)
     (output / "bin").mkdir()
     environment = os.environ.copy()
     target = args.target.resolve()
     environment["CARGO_TARGET_DIR"] = str(target)
     rust_command = ["cargo", "build", "--locked", "--release", "-p", "citadel-api", "-p", "citadel-cli", "-p", "citadel-keystore", "--bin", "citadel-api", "--bin", "citadel", "--bin", "citadel-rekey-artifact", "--bin", "hash-apikey"]
-    subprocess.run(rust_command, cwd=repo, env=environment, check=True)
+    subprocess.run(rust_command, cwd=rust_source, env=environment, check=True)
     for name in ("citadel-api", "citadel", "citadel-rekey-artifact", "hash-apikey"):
         shutil.copy2(target / "release" / name, output / "bin" / name)
     go_command = ["go", "build", "-mod=readonly", "-trimpath", "-o", str(output / "bin/citadel-kem"), "."]
@@ -78,13 +92,13 @@ def build(args):
     (output / "tools").mkdir()
     for relative in ("scripts/release/candidate.py", "scripts/release/rehearse.py", "scripts/release/README.md", "scripts/offline_master_rekey.py", "scripts/device_root_provider.py"):
         shutil.copy2(repo / relative, output / "tools" / Path(relative).name)
-    metadata = json.loads(run(["cargo", "metadata", "--locked", "--format-version", "1"], repo, environment))
+    metadata = json.loads(run(["cargo", "metadata", "--locked", "--format-version", "1"], rust_source, environment))
     modules = read_json_stream(run(["go", "list", "-mod=readonly", "-m", "-json", "all"], repo / "citadel-kem"))
     go_graph = run(["go", "mod", "graph"], repo / "citadel-kem")
     write_json(output / "cargo-metadata.json", metadata)
     write_json(output / "go-modules.json", modules)
     (output / "go-module-graph.txt").write_text(go_graph + "\n")
-    (output / "cargo-default-tree.txt").write_text(run(["cargo", "tree", "--locked", "-e", "normal,build", "-p", "citadel-api", "-p", "citadel-cli", "-p", "citadel-keystore"], repo, environment) + "\n")
+    (output / "cargo-default-tree.txt").write_text(run(["cargo", "tree", "--locked", "-e", "normal,build", "-p", "citadel-api", "-p", "citadel-cli", "-p", "citadel-keystore"], rust_source, environment) + "\n")
     go_compiler, binary_info = provider_build_info(output / "bin/citadel-kem", repo / "citadel-kem")
     (output / "go-binary-modules.txt").write_text(binary_info + "\n")
     created = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -126,6 +140,12 @@ def build(args):
         "documentDescribes": described, "packages": packages, "relationships": relationships})
     if run(["git", "status", "--porcelain", "--untracked-files=all"], repo) or run(["git", "rev-parse", "HEAD"], repo) != revision:
         raise ValueError("Source checkout changed during the build; discard this unsigned candidate")
+    if profile_hash:
+        verified_profile = json.loads(run([sys.executable,str(repo/"scripts/dependency_profiles.py"),"verify",
+                                           "--source",str(rust_source),"--receipt-sha256",profile_hash]))
+        if verified_profile["profile"] != args.dependency_profile:
+            raise ValueError("Prepared dependency profile differs")
+        shutil.copy2(rust_source/"profile-receipt.json",output/"dependency-profile.json")
     commands = [rust_command, go_command]
     write_json(output / "provenance.json", {
         "schema": "citadel-local-candidate-v1", "source_commit": revision,
@@ -136,7 +156,8 @@ def build(args):
         "go_environment": json.loads(run(["go", "env", "-json", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOTOOLCHAIN"], repo / "citadel-kem")),
         "rust_environment": {name: environment.get(name, "") for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET")},
         "commands": commands, "features": "default Rust workspace; default Go software provider",
-        "cargo_lock_sha256": digest(repo / "Cargo.lock"),
+        "dependency_profile": args.dependency_profile, "dependency_profile_receipt_sha256": profile_hash,
+        "cargo_lock_sha256": digest(rust_source / "Cargo.lock"),
         "go_sum_sha256": digest(repo / "citadel-kem/go.sum"),
         "assurance": "Operator-signed local build record. No hosted builder or reproducible-build claim."})
     manifest = {str(path.relative_to(output)): digest(path) for path in sorted(output.rglob("*")) if path.is_file()}
@@ -202,8 +223,20 @@ def verify(args):
     provenance = json.loads((directory / "provenance.json").read_text())
     if provenance["source_commit"] != args.source_commit:
         raise ValueError("Candidate source commit differs from the independently expected commit")
+    profile = provenance.get("dependency_profile", "source-lock")
+    if args.expected_dependency_profile and profile != args.expected_dependency_profile:
+        raise ValueError("Candidate dependency profile differs from independently expected profile")
+    if profile == "software-patched":
+        name = "dependency-profile.json"
+        if name not in expected or provenance.get("dependency_profile_receipt_sha256") != expected[name]:
+            raise ValueError("Missing or inconsistent signed dependency profile receipt")
+        receipt = json.loads((directory/name).read_text())
+        if (receipt["source_revision"],receipt["profile"],receipt["lock_sha256"]) != (args.source_commit,profile,provenance["cargo_lock_sha256"]):
+            raise ValueError("Signed dependency profile is inconsistent with build provenance")
+    elif profile != "source-lock" or "dependency-profile.json" in expected:
+        raise ValueError("Unsupported or inconsistent release profile")
     print(json.dumps({"verified": True, "source_commit": args.source_commit,
-                      "files": len(expected), "signer_revocation": revocation, "signer_spki_sha256": spki,
+                      "dependency_profile":profile, "files": len(expected), "signer_revocation": revocation, "signer_spki_sha256": spki,
                       "public_key_sha256": digest(args.public_key.resolve())}))
 
 
@@ -215,10 +248,12 @@ def main():
     builder.add_argument("--output", type=Path, required=True)
     builder.add_argument("--target", type=Path, required=True)
     builder.add_argument("--signing-key", type=Path, required=True)
+    builder.add_argument("--dependency-profile",choices=["source-lock","software-patched"],default="source-lock")
     verifier = commands.add_parser("verify")
     verifier.add_argument("--candidate", type=Path, required=True)
     verifier.add_argument("--public-key", type=Path, required=True)
     verifier.add_argument("--source-commit", required=True)
+    verifier.add_argument("--expected-dependency-profile", choices=["source-lock","software-patched"])
     verifier.add_argument("--signer-policy", type=Path, help="independently installed, expiring signer revocation list")
     args = parser.parse_args()
     if args.command == "build":

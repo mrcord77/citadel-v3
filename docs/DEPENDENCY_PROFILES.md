@@ -117,3 +117,6 @@ API binary:
 `85584c50c1c322c076d2ad078eb47db11ad82a46c2af540fa382b88ea7a7a2c0`.
 CLI binary:
 `4a5778995456e83ab6a0af82759d54035397069997f34878c79328d8006ca238`.
+## Signed software candidate
+
+Pass `--dependency-profile software-patched` to `scripts/release/candidate.py build` to compile the optimized Rust tools from the prepared source. The signed manifest includes the preparation receipt, and the SBOM and linked-feature inventory come from that same source. The source archive contains the original revision and its preparation tool. Verify with an independently held public key, the expected source commit, and `--expected-dependency-profile software-patched`. The `source-lock` selection uses the repository's ordinary Cargo lock. Older candidates without an explicit profile identify as `source-lock`.
