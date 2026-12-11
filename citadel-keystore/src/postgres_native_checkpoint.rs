@@ -1,5 +1,6 @@
 //! Separately retained rollback floor for the PostgreSQL native key authority.
 use super::*;
+use rand_core::RngCore;
 use sha2::Digest;
 
 #[derive(Clone)]
@@ -97,7 +98,9 @@ impl Locked {
                 return Err(failure());
             }
             let mut id = [0u8; 16];
-            getrandom::getrandom(&mut id).map_err(|_| failure())?;
+            rand_core::OsRng
+                .try_fill_bytes(&mut id)
+                .map_err(|_| failure())?;
             self.record = Some(Record {
                 version: 1,
                 id: hex::encode(id),
