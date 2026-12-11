@@ -251,6 +251,13 @@ def run(phase):
             (PROVIDER/'state').mkdir(mode=0o700);os.chown(PROVIDER/'state',PROVIDER_UID,PROVIDER_UID)
             provider=start_provider();alternate=initialize();_,alternate_token=configure(alternate)
             save(APP/'provider-token',alternate_token.encode(),APP_UID);helper('probe',False)
+            before={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (APP/'data/keys').glob('*.json')}
+            refusal=command([API],False,APP_UID,dict(environment(),CITADEL_DATA_DIR=str(APP/'data'),CITADEL_PORT='0'))
+            after={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (APP/'data/keys').glob('*.json')}
+            assert before==after,'refused startup changed retained key metadata'
+            save(APP/'native-substitution-refusal.json',dict(result='DENIED',exit_code=refusal.returncode,stderr_sha256=hashlib.sha256(refusal.stderr).hexdigest(),key_metadata_before=before,key_metadata_after=after,original_ciphertext_sha256=hashlib.sha256(json.dumps(fixture['blob'],sort_keys=True,separators=(',',':')).encode()).hexdigest()),APP_UID)
+            print('EXTERNAL_NATIVE_SUBSTITUTION_STARTUP_DENIED same_names_versions=true key_metadata_unchanged=true exit='+str(refusal.returncode),flush=True)
+
             # Restore exactly the original retained service and a fresh authorized token.
             stop_provider(provider);provider=None
             (PROVIDER/'state').rename(PROVIDER/'substitute-state');(PROVIDER/'original-state').rename(PROVIDER/'state')
