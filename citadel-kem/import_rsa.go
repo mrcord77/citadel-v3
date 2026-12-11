@@ -16,6 +16,11 @@ import (
 // RSA is an explicit classical transport. It never replaces the default HPKE
 // method or silently substitutes for an unsupported custody profile.
 const importRSASuite = "RSA-OAEP-3072-SHA256-Citadel-context-v1"
+const importRSAKWPSuite = "RSA-OAEP-3072-SHA256-AES-256-KWP-Citadel-context-v1"
+
+func isRSAImportSuite(suite string) bool {
+	return suite == importRSASuite || suite == importRSAKWPSuite
+}
 
 func importRSAPublic(job importPublic) (*rsa.PublicKey, error) {
 	value, err := x509.ParsePKIXPublicKey(job.PublicKey)
@@ -45,6 +50,12 @@ func importRSALabel(job importPublic) []byte {
 	return digest[:]
 }
 func importCreateRSA(algorithm, version, contextPath, privatePath, publicPath string) error {
+	return importCreateRSAMethod(importRSASuite, algorithm, version, contextPath, privatePath, publicPath)
+}
+func importCreateRSAMethod(suite, algorithm, version, contextPath, privatePath, publicPath string) error {
+	if !isRSAImportSuite(suite) {
+		return errors.New("unsupported RSA import suite")
+	}
 	if algorithm != "xwing" && algorithm != "ml-kem-768" && algorithm != "ml-kem-1024" {
 		return errors.New("unsupported RSA import target")
 	}
@@ -69,7 +80,7 @@ func importCreateRSA(algorithm, version, contextPath, privatePath, publicPath st
 	if _, err = rand.Read(id); err != nil {
 		return err
 	}
-	job := importPublic{Format: "citadel-import-job-v1", Suite: importRSASuite, JobID: hex.EncodeToString(id), Algorithm: algorithm, Version: version, Context: context, PublicKey: public}
+	job := importPublic{Format: "citadel-import-job-v1", Suite: suite, JobID: hex.EncodeToString(id), Algorithm: algorithm, Version: version, Context: context, PublicKey: public}
 	if err = importValidatePublic(job); err != nil {
 		return err
 	}
@@ -79,10 +90,13 @@ func importCreateRSA(algorithm, version, contextPath, privatePath, publicPath st
 	return importWriteJSON(publicPath, job, 0644)
 }
 func importSeal(job importPublic, seed []byte) ([]byte, error) {
-	if job.Suite == importRSASuite {
+	if isRSAImportSuite(job.Suite) {
 		public, err := importRSAPublic(job)
 		if err != nil {
 			return nil, err
+		}
+		if job.Suite == importRSAKWPSuite {
+			return importRSAKWPSeal(job, public, seed)
 		}
 		return rsa.EncryptOAEP(sha256.New(), rand.Reader, public, seed, importRSALabel(job))
 	}
@@ -98,8 +112,12 @@ func importSeal(job importPublic, seed []byte) ([]byte, error) {
 }
 func importOpen(secret importPrivate, wrapped []byte) ([]byte, error) {
 	job := secret.Public
-	if job.Suite == importRSASuite {
-		if len(secret.Seed) != 0 || len(secret.RSAPKCS8) == 0 || len(wrapped) != 384 {
+	if isRSAImportSuite(job.Suite) {
+		expected := 384
+		if job.Suite == importRSAKWPSuite {
+			expected += algorithms[job.Algorithm].seedSize + 8
+		}
+		if len(secret.Seed) != 0 || len(secret.RSAPKCS8) == 0 || len(wrapped) != expected {
 			return nil, errors.New("invalid RSA import wrapping credential or length")
 		}
 		value, err := x509.ParsePKCS8PrivateKey(secret.RSAPKCS8)
@@ -116,6 +134,9 @@ func importOpen(secret importPrivate, wrapped []byte) ([]byte, error) {
 		}
 		if key.Validate() != nil || key.E != public.E || key.N.Cmp(public.N) != 0 {
 			return nil, errors.New("import wrapping credential differs from job")
+		}
+		if job.Suite == importRSAKWPSuite {
+			return importRSAKWPOpen(job, key, wrapped)
 		}
 		return rsa.DecryptOAEP(sha256.New(), rand.Reader, key, wrapped, importRSALabel(job))
 	}

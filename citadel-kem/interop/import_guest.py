@@ -35,15 +35,24 @@ def selected(root):
 
 
 def create(root, operation, algorithm, customer, predecessor, ttl=86400):
-    return invoke([sys.executable, MANAGER, "create", root, operation, algorithm, customer,
+    result = invoke([sys.executable, MANAGER, "create", root, operation, algorithm, customer,
                    "--provider", SERVER, "--client", CLIENT,
                    "--runtime-uid", check.RUNTIME, "--application-uid", check.APPLICATION,
                    "--expected", predecessor, "--ttl", ttl, "--import-method", IMPORT_METHOD])
+    if IMPORT_METHOD == "rsa-oaep-3072-sha256-aes256-kwp":
+        descriptor=json.loads((root / "imports" / operation / "job.public").read_bytes())
+        assert descriptor["suite"] == "RSA-OAEP-3072-SHA256-AES-256-KWP-Citadel-context-v1"
+        assert descriptor["algorithm"] == algorithm
+    return result
 
 
 def wrap(job, seed, envelope, success=True):
     fingerprint = hashlib.sha256(job.read_bytes()).hexdigest()
-    return invoke([SERVER, "import-wrap", job, seed, envelope, fingerprint], success)
+    result=invoke([SERVER, "import-wrap", job, seed, envelope, fingerprint], success)
+    if success and IMPORT_METHOD == "rsa-oaep-3072-sha256-aes256-kwp":
+        descriptor=json.loads(job.read_bytes());packet=json.loads(envelope.read_bytes())
+        assert len(base64.b64decode(packet["wrapped"],validate=True)) == 384+(32 if descriptor["algorithm"]=="xwing" else 64)+8
+    return result
 
 
 def inspect_job(root, name, phase, published, elapsed=False):

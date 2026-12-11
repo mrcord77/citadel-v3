@@ -202,7 +202,7 @@ def create(root, operation_id, algorithm, customer_version, provider, client,
            runtime_uid, application_uid, expected, ttl=86400, custody="single", witness=None,
            verification=None, import_method="hpke"):
     valid_id(operation_id)
-    if import_method not in ("hpke", "rsa-oaep-3072-sha256"):
+    if import_method not in ("hpke", "rsa-oaep-3072-sha256", "rsa-oaep-3072-sha256-aes256-kwp"):
         raise ValueError("unsupported import method")
     if import_method != "hpke" and (custody != "single" or algorithm == "hqc-1-v5.1"):
         raise ValueError("RSA import supports only the three standard software seed targets")
@@ -284,7 +284,7 @@ def create(root, operation_id, algorithm, customer_version, provider, client,
             managed.write_json(staged / "intent.json", state)
             managed.write_json(staged / "context", context)
             subprocess.run(managed.custody_command(
-                dict(provider=provider, **policy), "import-job-create" if import_method == "hpke" else "import-job-create-rsa", algorithm, customer_version,
+                dict(provider=provider, **policy), {"hpke":"import-job-create", "rsa-oaep-3072-sha256":"import-job-create-rsa", "rsa-oaep-3072-sha256-aes256-kwp":"import-job-create-rsa-kwp"}[import_method], algorithm, customer_version,
                 staged / "context", staged / "job.private", staged / "job.public"), check=True)
             state["job_public_sha256"] = hashlib.sha256((staged / "job.public").read_bytes()).hexdigest()
             managed.write_json(staged / "intent.json", state)
@@ -537,7 +537,7 @@ def main():
     new.add_argument("--application-uid", type=int, required=True)
     new.add_argument("--expected", required=True)
     new.add_argument("--ttl", type=int, default=86400)
-    new.add_argument("--import-method", choices=("hpke", "rsa-oaep-3072-sha256"), default="hpke")
+    new.add_argument("--import-method", choices=("hpke", "rsa-oaep-3072-sha256", "rsa-oaep-3072-sha256-aes256-kwp"), default="hpke")
     new.add_argument("--custody", choices=("single", "guarded", "release"), default="single")
     new.add_argument("--witness", type=Path)
     new.add_argument("--verification", type=Path)
