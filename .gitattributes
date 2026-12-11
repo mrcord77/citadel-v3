@@ -6,3 +6,6 @@
 *.md text eol=lf
 *.sh text eol=lf
 *.json text eol=lf
+
+# Preserve the exact bytes hashed by dependency profile receipts.
+profiles/software-patched/profile.json -text whitespace=cr-at-eol
