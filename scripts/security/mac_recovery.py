@@ -7,13 +7,60 @@ import json
 import os
 from pathlib import Path
 import secrets
+import subprocess
 import sys
 import tempfile
+import time
 
-from replica_revocation import request, server
+from general_key_creation import request as creation_request, send_without_read
+from replica_revocation import request, server, server_process
 
 
-def exercise(api, root, algorithm):
+def interrupted_creation(api, directory, env, credential, body):
+    operation = "mac-interruption"
+    audit = directory / "citadel-audit.jsonl"
+    saved = directory / "pre-cut-audit.jsonl"
+    catalog = directory / "resource-collections.json"
+    before = set(json.loads(catalog.read_bytes())["creations"])
+    with server_process(api, directory, env) as (port, process):
+        assert creation_request(port,"GET","/api/v2/kms/key-creation-operations/mac-fixture",credential)[0] == 200
+        audit.rename(saved)
+        try:
+            os.mkfifo(audit, 0o600)
+            with send_without_read(port, credential, body, operation):
+                deadline = time.monotonic()+20
+                while time.monotonic()<deadline and process.poll() is None:
+                    entries = json.loads(catalog.read_bytes())["creations"]
+                    added = entries.keys()-before
+                    if added:
+                        assert len(added)==1
+                        entry = entries[added.pop()]
+                        key_id = entry["key_id"]
+                        material = directory/"keys"/(key_id+".json")
+                        if material.is_file():
+                            assert not entry["ready"]
+                            original = json.loads(material.read_bytes())["versions"]
+                            process.kill()
+                            process.wait(timeout=10)
+                            break
+                    time.sleep(.01)
+                else:
+                    raise AssertionError("missed persisted-material interruption")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+            if audit.is_fifo():
+                audit.unlink()
+            saved.rename(audit)
+    with server(api, directory, env) as port:
+        status = creation_request(port,"GET","/api/v2/kms/key-creation-operations/"+operation,credential)
+        assert status[0]==200 and status[1]["status"]=="reserved" and status[1]["result"] is None
+        assert creation_request(port,"POST","/api/keys",credential,body,operation)==(201,{"key_id":key_id})
+        assert original == json.loads(material.read_bytes())["versions"]
+
+
+def exercise(api, root, algorithm, cli=None):
     tag_bytes = {"hmac-sha224": 28, "hmac-sha256": 32, "hmac-sha384": 48, "hmac-sha512": 64}[algorithm]
     master, admin = secrets.token_bytes(32), secrets.token_hex(24)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
@@ -61,6 +108,16 @@ def exercise(api, root, algorithm):
         return body
 
     directory = root / "store"
+    if cli:
+        root.mkdir(exist_ok=True)
+        for field,name in [("CITADEL_REVOCATION_DIR","journal"),("CITADEL_CHECKPOINT_DIR","checkpoint")]:
+            (root/name).mkdir(mode=0o700)
+            env[field]=str(root/name)
+        subprocess.run([cli,"backup","init-revocations"],env=dict(env,CITADEL_DATA_DIR=str(directory)),check=True)
+        with server(api,directory,env):
+            pass
+        (directory/"api-keys.json").rename(root/"credentials.json")
+        env["CITADEL_API_KEYS_PATH"]=str(root/"credentials.json")
     message = b"invoice 28; amount 783.41; recipient 9872"
     with server(api, directory, env) as port:
         domain = key("Domain", key("Root"))
@@ -68,7 +125,25 @@ def exercise(api, root, algorithm):
         kek = key("KeyEncrypting", domain)
         call("POST", "/api/keys", data={"name": "wrong-purpose", "key_type": "DataEncrypting",
              "parent_id": kek, "algorithm": algorithm}, status=400)
-        kid = key("Mac", kek)
+        if cli:
+            credential = identity("manage", domain)
+            body = {"name":"resumable-mac", "parent_id":kek, "key_type":"Mac", "algorithm":algorithm}
+            def provision(payload):
+                return creation_request(port,"POST","/api/keys",credential,payload,"mac-fixture")
+            count = len(list((directory/"keys").glob("*.json")))
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                responses = list(pool.map(provision,[body]*8))
+            assert all(code==201 and result==responses[0][1] for code,result in responses)
+            kid=responses[0][1]["key_id"]
+            assert len(list((directory/"keys").glob("*.json")))==count+1
+            assert provision(dict(body,algorithm="hmac-sha384" if algorithm=="hmac-sha256" else "hmac-sha256"))[0]==409
+            if algorithm=="hmac-sha256":
+                assert provision({k:v for k,v in body.items() if k!="algorithm"})==(201,{"key_id":kid})
+            assert provision(dict(body,record_suite="x25519-mlkem768"))[0]==400
+            call("POST",f"/api/keys/{kid}/activate",data={})
+            checks.append("Eight concurrent creations returned one persisted MAC identity. Conflicting inputs refused.")
+        else:
+            kid = key("Mac", kek)
         dek = key("DataEncrypting", kek)
         signing = key("Signing", kek)
         base = f"/api/v2/kms/keys/{kid}"
@@ -130,7 +205,19 @@ def exercise(api, root, algorithm):
         finally:
             offline.rename(parent)
         assert sign(message) == two
+    if cli:
+        interrupted_creation(api,directory,env,credential,dict(body,name="interrupted MAC"))
+        checks.append("Hard stop after native material persistence; resumed with identical wrapped bytes and key ID.")
+        archive=root/"native.ctdlbak"
+        restored=root/"restored"
+        for store,cmd in [(directory,"create-native"),(restored,"restore-native")]:
+            subprocess.run([cli,"backup",cmd,str(archive)],env=dict(env,CITADEL_DATA_DIR=str(store)),check=True)
+        directory=restored
     with server(api, directory, env) as port:
+        if cli:
+            assert provision(body)==(201,{"key_id":kid})
+            assert call("GET","/api/v2/kms/key-creation-operations/mac-fixture",credential)["result"]=={"key_id":kid}
+            checks.append("Native restore retained the completed operation and the same rotated MAC identity.")
         assert sign(message) == two
         verify(message, one)
         verify(message, two)
@@ -144,6 +231,9 @@ def exercise(api, root, algorithm):
         call("POST", base + "/mac-sign", signer, {"payload_hex": message.hex()}, 404)
         call("POST", base + "/mac-verify", verifier,
              {"payload_hex": message.hex(), "key_version": 1, "mac_hex": one["mac_hex"]}, 404)
+        if cli:
+            assert provision(body)[0]==409
+            checks.append("Retry after revocation refused to return or regenerate the reserved MAC key.")
     return {"result": "PASS", "algorithm": algorithm, "checks": checks, "samples": samples,
             "scope": "One Linux software keystore. Native KAT test covers RFC 4231 vectors separately.",
             "api_sha256": hashlib.sha256(Path(api).read_bytes()).hexdigest()}
@@ -151,7 +241,7 @@ def exercise(api, root, algorithm):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="citadel-mac-") as directory:
-        results = [exercise(str(Path(sys.argv[1]).resolve()), Path(directory) / algorithm, algorithm)
+        results = [exercise(str(Path(sys.argv[1]).resolve()), Path(directory) / algorithm, algorithm, str(Path(sys.argv[3]).resolve()) if len(sys.argv)>3 else None)
                    for algorithm in ("hmac-sha224", "hmac-sha256", "hmac-sha384", "hmac-sha512")]
     receipt = {"result": "PASS", "algorithms": results,
                "checks": [result["algorithm"] + " " + check for result in results for check in result["checks"]]}
