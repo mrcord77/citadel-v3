@@ -5,6 +5,8 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Add operator-owned startup signing policies and no-clobber CLI initialization, with strict bounded loading shared by API and CLI; missing assigned definitions continue to deny signing. See docs/OPERATOR_SIGNING_POLICIES.md.
+
 - Native assertion issuance checks the selected signing version under the rotation lock. Historical verification uses the eligible version named in the assertion. [Signing versions](docs/CNA_VERSION_SEMANTICS.md)
 - An optional OpenBao Transit connection supports external software custody of the master wrapping key and an administrator verification endpoint. [External custody](docs/EXTERNAL_KMS_PROVIDER.md)
 - .NET applications can exchange native stored-record blobs with Python over HTTPS. [Reference client](examples/dotnet/README.md)

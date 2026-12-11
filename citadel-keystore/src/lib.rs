@@ -479,3 +479,5 @@ mod tests {
         assert!(rendered.contains("no keys") || rendered.is_empty() || rendered.contains("└"));
     }
 }
+
+pub mod signing_policy_config;

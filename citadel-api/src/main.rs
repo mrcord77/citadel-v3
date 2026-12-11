@@ -2226,6 +2226,8 @@ fn create_keystore(data_dir: &str, device: Option<Arc<DeviceRootProvider>>) -> K
     ks.register_policy(KeyPolicy::managed_symmetric(
         managed_aes::configured_limit().expect("invalid managed AES configuration"),
     ));
+    citadel_keystore::signing_policy_config::load_configured(&mut ks)
+        .expect("invalid signing policy configuration");
     ks
 }
 
