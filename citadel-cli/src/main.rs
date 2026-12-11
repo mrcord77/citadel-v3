@@ -9,6 +9,7 @@
 //! citadel key graph                  — display hierarchy tree
 //! citadel key generate               — create a new key
 //! citadel key inspect <id>           — show key details
+//! citadel key dependents <id> --version N — inspect direct native version references
 //! citadel key rotate <id>            — rotate a key
 //! citadel key revoke <id>            — revoke a key
 //! citadel key destroy <id>           — destroy a key
@@ -136,7 +137,84 @@ async fn main() {
 
     let cli = Cli::parse();
     let ctx = CliContext::new(cli.data_dir, cli.output.as_deref().unwrap_or("text"));
+    if !matches!(
+        &cli.command,
+        Commands::Backup {
+            action: backup::BackupAction::RestoreNative { .. }
+                | backup::BackupAction::Verify { .. }
+        }
+    ) {
+        if let Err(error) = citadel_keystore::backup::ensure_native_ready(&ctx.data_dir) {
+            eprintln!("Cannot access store: {error}");
+            std::process::exit(1);
+        }
+    }
 
+    // This read-only query acquires its own exclusive existing fences. It must
+    // precede bootstrap/custody dispatch and the ordinary shared directory lease.
+    if let Commands::Key {
+        action: key::KeyAction::Dependents { id, version },
+    } = &cli.command
+    {
+        std::process::exit(commands::dependents::run(&ctx, id, *version));
+    }
+
+    if let Commands::Key { action } = &cli.command {
+        let result = match action {
+            key::KeyAction::Retire {
+                id,
+                operation_id,
+                expected_revision,
+                inventory_revision,
+                confirm,
+            } => Some(
+                commands::retirement::retire(
+                    &ctx,
+                    id,
+                    operation_id,
+                    *expected_revision,
+                    *inventory_revision,
+                    *confirm,
+                )
+                .await,
+            ),
+            key::KeyAction::Retention { id, action } => {
+                Some(commands::retirement::retention(&ctx, id, action).await)
+            }
+            _ => None,
+        };
+        if let Some(result) = result {
+            std::process::exit(result);
+        }
+    }
+
+    let writes_store = match &cli.command {
+        Commands::Key { action } => !matches!(
+            action,
+            key::KeyAction::Graph
+                | key::KeyAction::Inspect { .. }
+                | key::KeyAction::Dependents { .. }
+        ),
+        Commands::Migrate {
+            action:
+                migrate::MigrateAction::Hierarchy {
+                    execute, dry_run, ..
+                },
+        } => *execute && !*dry_run,
+        Commands::Backup { action } => matches!(
+            action,
+            backup::BackupAction::InitRevocations
+                | backup::BackupAction::CreateNative { .. }
+                | backup::BackupAction::Restore { dry_run: false, .. }
+        ),
+        _ => false,
+    };
+    if writes_store {
+        std::fs::create_dir_all(&ctx.data_dir).unwrap_or_else(|err| {
+            eprintln!("Cannot open store: {err}");
+            std::process::exit(1);
+        });
+    }
     #[cfg(target_os = "linux")]
     let _rekey_guard =
         citadel_keystore::rekey_fence::enter_existing(&ctx.data_dir).unwrap_or_else(|err| {
@@ -162,13 +240,23 @@ async fn main() {
                 action: backup::BackupAction::InitRevocations
             }
         );
-        if (enrolled || std::env::var("CITADEL_PROFILE").as_deref() == Ok("device-root"))
+        if (enrolled
+            || matches!(
+                std::env::var("CITADEL_PROFILE").as_deref(),
+                Ok("device-root" | "external-root")
+            ))
             && !initialize_history
         {
             eprintln!("Device-root keystores require the device-aware API. File-key CLI operations are unavailable.");
             std::process::exit(1);
         }
     }
+    let _writer = writes_store.then(|| {
+        citadel_keystore::storage::acquire_store_writer(&ctx.data_dir).unwrap_or_else(|err| {
+            eprintln!("Cannot acquire file-store writer lease: {err}");
+            std::process::exit(1);
+        })
+    });
     let exit_code = match cli.command {
         Commands::Doctor => doctor::run(&ctx).await,
         Commands::Key { action } => key::run(&ctx, action).await,

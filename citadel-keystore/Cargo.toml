@@ -10,17 +10,24 @@ keywords = ["cryptography", "post-quantum", "keystore", "key-management"]
 categories = ["cryptography"]
 
 [features]
+slh-signing = ["citadel-signer/slh-signing"]
 default = []
 # Enable Redis-backed distributed replay store.
 # Requires CITADEL_REDIS_URL env var at runtime.
 # Activate with: cargo build --features redis-backend
 redis-backend = ["dep:redis"]
+postgres-backend = ["dep:postgres"]
 
 [lib]
 name = "citadel_keystore"
 path = "src/lib.rs"
 
+[[example]]
+name = "postgres_replay_probe"
+required-features = ["postgres-backend"]
+
 [dependencies]
+aws-lc-rs = { version = "=1.17.1", default-features = false, features = ["aws-lc-sys", "alloc"] }
 tempfile = "3"
 citadel-envelope = { path = "../citadel-envelope" }
 citadel-core = { path = "../citadel-core" }
@@ -30,6 +37,7 @@ serde_json = "1"
 rand_core = { version = "0.6", features = ["getrandom"] }
 hex = "0.4"
 sha2 = "0.10"
+hmac = "0.12"
 subtle = "2.6"
 # AES-256-GCM for at-rest secret key wrapping (P009 fix).
 # 0.11 pulls the GHASH-zeroize-fixed ghash 0.6 → polyval 0.7.3 (030-R); zeroize on so
@@ -44,13 +52,14 @@ tracing = "0.1"
 libc = "0.2"
 # Optional: Redis-backed distributed replay store (P078)
 redis = { version = "0.25", optional = true }
+postgres = { version = "=0.19.15", optional = true }
 # ML-DSA (NIST FIPS 204) — post-quantum digital signatures (P361/P364)
 # Pin exact — same philosophy as ml-kem pin. Any upgrade is an explicit reviewed decision.
 # Not yet independently audited; same experimental status as ml-kem at integration time.
 # Requires Rust 1.85+ (rust-version updated accordingly).
 # P372: citadel-signer is the single ML-DSA algorithm surface — keystore delegates to it.
 # This eliminates the duplicate signing path that existed in keystore.rs directly.
-citadel-signer = { path = "../citadel-signer" }
+citadel-signer = { path = "../citadel-signer", features = ["classical-signing"] }
 
 [dev-dependencies]
 getrandom = "0.2"

@@ -35,9 +35,12 @@ pub mod doctor;
 pub mod error;
 pub mod graph;
 pub mod hierarchy;
+pub mod inventory;
 pub mod keystore;
 pub mod migration;
 pub mod policy;
+#[cfg(feature = "postgres-backend")]
+pub mod postgres_replay;
 pub mod record_inspection;
 pub mod rekey;
 #[cfg(target_os = "linux")]
@@ -50,6 +53,7 @@ pub mod rekey_fence;
 )]
 pub mod replay;
 pub mod replay_store;
+pub mod retirement;
 pub mod revocations;
 pub mod root_key_provider;
 pub mod sharded_replay_cache; // P006
@@ -76,7 +80,10 @@ pub use graph::{GraphNode, KeyGraph};
 pub use hierarchy::{
     validate_wrapping_graph, GraphViolation, KeyRole, ViolationKind, WrapAlgorithm, WrappingMode,
 };
-pub use keystore::{EncryptedBlob, Keystore, SignError, SignedPayload, VerifyError};
+pub use keystore::{
+    EncryptedBlob, Keystore, MacOutput, ManagedAesBlob, ManagedAesFormat, RawGcmAlgorithm,
+    RawGcmBlob, SignError, SignedPayload, VerifyError,
+};
 pub use migration::{plan_migration, MigrationOptions, MigrationPlan};
 pub use policy::{KeyPolicy, PolicyVerdict, RotationTrigger};
 // P388: V2 replay types (FileReplayCache, InMemoryReplayCache, ReplayCacheBackend)
@@ -96,7 +103,11 @@ pub use threat::{
     AdaptationSummary, PolicyAdapter, SecurityMetrics, ThreatAssessor, ThreatConfig, ThreatEvent,
     ThreatEventKind, ThreatLevel,
 };
-pub use types::{KeyId, KeyMetadata, KeyState, KeyType, KeyVersion, PolicyId, SecretKeyMaterial};
+pub use types::{
+    KeyId, KeyMetadata, KeyState, KeyType, KeyVersion, PolicyId, RotationRecurrence,
+    ScheduledRotation, ScheduledRotationStatus, SecretKeyMaterial, VersionDestruction,
+    VersionDestructionStatus,
+};
 
 // ---------------------------------------------------------------------------
 // Tests (unchanged from V2 — all must still pass)

@@ -17,12 +17,12 @@
 //! The recommended production path uses `build_unsigned` + Citadel keystore signing.
 //! The signing key is Citadel-managed, audited, and never held as raw bytes in the caller:
 //!
-//! ```rust,ignore
+//! ```rust
 //! use citadel_signer::assertion::CitadelAssertion;
 //! use serde_json::json;
 //!
 //! // 1. Build unsigned assertion (no seed required)
-//! let mut assertion = CitadelAssertion::build_unsigned(
+//! let assertion = CitadelAssertion::build_unsigned(
 //!     "my-signing-key-id", 1, json!({"sub": "user123"}), 3600,
 //!     None, None, None,
 //! ).unwrap();
@@ -30,13 +30,12 @@
 //! // 2. Get canonical bytes to sign
 //! let canonical = assertion.canonical_signing_input().unwrap();
 //!
-//! // 3. Sign through Citadel keystore (sign_authorized) — never touches raw seed
-//! // let signed_payload = keystore.sign_authorized(&authz_ctx, &canonical).await?;
-//! // assertion.signature_hex = signed_payload.signature_hex;
-//!
-//! // 4. Verify (stateless — only needs verifying key bytes)
-//! // let claims = assertion.verify(&vk_bytes).unwrap();
+//! assert!(assertion.signature_hex.is_empty());
+//! assert_eq!(canonical, assertion.canonical_signing_input().unwrap());
 //! ```
+//!
+//! Pass these canonical bytes to the authorized keystore signing operation, store its signature
+//! in `signature_hex`, then verify the assertion with the public key for that signing version.
 //!
 //! ## Low-level / offline path (raw seed)
 //!
@@ -44,7 +43,7 @@
 //! Use this ONLY for offline tools, test fixtures, and migration utilities where
 //! Citadel key management is unavailable. **Do not use in production server code.**
 //!
-//! ```rust,ignore
+//! ```rust
 //! use citadel_signer::{dsa, assertion::CitadelAssertionIssuer};
 //! use serde_json::json;
 //!
@@ -52,11 +51,19 @@
 //! let issuer = CitadelAssertionIssuer::new("key-id-1", 1, seed.to_vec());
 //! let assertion = issuer.issue(json!({"sub": "user123"}), 3600).unwrap();
 //! let claims = assertion.verify(&vk_bytes).unwrap();
+//! assert_eq!(claims.public_claims["sub"], "user123");
+//! assert_eq!(claims.signing_key_id, "key-id-1");
 //! ```
 
 pub mod assertion;
+#[cfg(feature = "classical-signing")]
+pub mod classical;
 pub mod dsa;
+#[cfg(feature = "classical-signing")]
+pub mod ed25519;
 pub mod error;
+#[cfg(feature = "slh-signing")]
+pub mod slh;
 pub mod wire;
 
 // Convenient re-exports

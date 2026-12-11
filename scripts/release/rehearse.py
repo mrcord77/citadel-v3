@@ -2,6 +2,7 @@
 """Verify an actual candidate, execute its tools, and exercise rejection controls."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -48,6 +49,24 @@ def main():
         subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(wrong_private)], check=True)
         subprocess.run(["openssl", "pkey", "-in", str(wrong_private), "-pubout", "-out", str(wrong_public)], check=True)
         check("wrong-signing-key", verification(candidate, public_key=wrong_public), False)
+        policy = root / "operator-revocations.json"
+        enforced = verification(candidate) + ["--signer-policy", str(policy)]
+        check("missing-policy", enforced, False)
+        def publish(revoked, expires="2099-01-01T00:00:00Z"):
+            policy.write_text(json.dumps(dict(schema="citadel-release-revocations-v1",
+                                              expires_utc=expires, revoked_spki_sha256=revoked)))
+        def fingerprint(pubkey):
+            der = subprocess.check_output(["openssl", "pkey", "-pubin", "-in", str(pubkey),
+                                           "-pubout", "-outform", "DER"])
+            return hashlib.sha256(der).hexdigest()
+        publish([fingerprint(wrong_public)])
+        check("other-signer-revoked", enforced, True)
+        publish([fingerprint(args.public_key)])
+        check("candidate-signer-revoked", enforced, False)
+        publish([], expires="2020-01-01T00:00:00Z")
+        check("expired-policy", enforced, False)
+        publish(["invalid"])
+        check("malformed-policy", enforced, False)
         modified = root / "modified"
         shutil.copytree(candidate, modified)
         binary = modified / "bin/citadel"

@@ -26,24 +26,7 @@
 //! Enable `legacy-stream-v2` only while migrating V2 streams. New integrations
 //! must use [`stream_v3`].
 //!
-//! ```ignore
-//! use citadel_envelope::{Citadel, Aad, Context};
-//! use citadel_envelope::stream::{StreamEncryptor, StreamDecryptor};
-//!
-//! let cit = Citadel::new();
-//! let (pk, sk) = cit.generate_keypair();
-//! let aad = Aad::raw(b"my-file");
-//! let ctx = Context::for_application("myapp", "prod");
-//!
-//! let mut enc = StreamEncryptor::new(&pk, &aad, &ctx).unwrap();
-//! let header = enc.header().to_vec();
-//! let chunk = enc.encrypt_chunk(b"hello streaming", true, &aad).unwrap();
-//!
-//! let mut dec = StreamDecryptor::from_header(&sk, &header, &aad, &ctx).unwrap();
-//! let (plaintext, done) = dec.decrypt_chunk(&chunk, &aad).unwrap();
-//! assert!(done);
-//! assert_eq!(plaintext, b"hello streaming");
-//! ```
+//! See the `stream` module for a runnable example with the compatibility feature enabled.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]

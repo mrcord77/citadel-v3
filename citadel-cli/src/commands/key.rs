@@ -11,6 +11,25 @@ use std::sync::Arc;
 
 #[derive(Subcommand, Debug)]
 pub enum KeyAction {
+    /// Compact already-destroyed native leaf metadata into a permanent public tombstone.
+    Retire {
+        id: String,
+        #[arg(long)]
+        operation_id: String,
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(long)]
+        inventory_revision: u64,
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Manage declared native record, backup and metadata references offline.
+    Retention {
+        id: String,
+        #[command(subcommand)]
+        action: super::retirement::RetentionAction,
+    },
+
     /// Display the key hierarchy as an ASCII tree.
     Graph,
 
@@ -20,13 +39,22 @@ pub enum KeyAction {
         id: String,
     },
 
+    /// Inspect direct native version references in one offline fenced Linux store.
+    Dependents {
+        /// Exact canonical key ID (32 lowercase hexadecimal characters).
+        id: String,
+        /// Existing parent version to inspect.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        version: u32,
+    },
+
     /// Generate a new key.
     Generate {
         /// Human-readable name.
         #[arg(long)]
         name: String,
 
-        /// Key type: root, domain, kek, dek, hybrid-id.
+        /// Key purpose or algorithm ID, for example dek, EcdsaSecp256k1, raw-aes256-gcm.
         #[arg(long, default_value = "dek")]
         key_type: String,
 
@@ -41,6 +69,12 @@ pub enum KeyAction {
         /// Activate the key immediately after generation.
         #[arg(long)]
         activate: bool,
+    },
+
+    /// Activate a pending key in an offline file store.
+    Activate {
+        /// Exact canonical key ID.
+        id: String,
     },
 
     /// Rotate an active key (creates new version, keeps old for decryption).
@@ -93,8 +127,29 @@ pub enum KeyAction {
 
 pub async fn run(ctx: &CliContext, action: KeyAction) -> i32 {
     match action {
+        KeyAction::Retire {
+            id,
+            operation_id,
+            expected_revision,
+            inventory_revision,
+            confirm,
+        } => {
+            super::retirement::retire(
+                ctx,
+                &id,
+                &operation_id,
+                expected_revision,
+                inventory_revision,
+                confirm,
+            )
+            .await
+        }
+        KeyAction::Retention { id, action } => {
+            super::retirement::retention(ctx, &id, &action).await
+        }
         KeyAction::Graph => cmd_graph(ctx).await,
         KeyAction::Inspect { id } => cmd_inspect(ctx, &id).await,
+        KeyAction::Dependents { id, version } => super::dependents::run(ctx, &id, version),
         KeyAction::Generate {
             name,
             key_type,
@@ -111,6 +166,33 @@ pub async fn run(ctx: &CliContext, action: KeyAction) -> i32 {
                 activate,
             )
             .await
+        }
+        KeyAction::Activate { id } => {
+            if id.len() != 32
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                eprintln!("Expected a full lowercase hexadecimal key ID");
+                return 1;
+            }
+            let result = match open_keystore(ctx) {
+                Ok(store) => store
+                    .activate(&KeyId::new(&id))
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(()) => {
+                    println!("Activated key: {id}");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("Error activating key: {error}");
+                    1
+                }
+            }
         }
         KeyAction::Rotate { id } => cmd_rotate(ctx, &id).await,
         KeyAction::Revoke { id, reason } => cmd_revoke(ctx, &id, &reason).await,
@@ -175,7 +257,22 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
         "kek" | "keyencrypting" => Some(KeyType::KeyEncrypting),
         "dek" | "dataencrypting" => Some(KeyType::DataEncrypting),
         "hybrid-id" | "hybrididentity" => Some(KeyType::HybridIdentity),
+        "ecdsap256" | "ec-sign-p256-sha256" => Some(KeyType::EcdsaP256),
+        "ecdsap384" | "ec-sign-p384-sha384" => Some(KeyType::EcdsaP384),
+        "ecdsasecp256k1" | "ec-sign-secp256k1-sha256" => Some(KeyType::EcdsaSecp256k1),
+        "rsapss3072sha256" | "rsa-sign-pss-3072-sha256" => Some(KeyType::RsaPss3072Sha256),
+        "rsapkcs13072sha256" | "rsa-sign-pkcs1-3072-sha256" => Some(KeyType::RsaPkcs13072Sha256),
+        "ed25519" | "ec-sign-ed25519" => Some(KeyType::Ed25519),
+        "slhdsasha2128s" | "slh-dsa-sha2-128s" if cfg!(feature = "slh-signing") => {
+            Some(KeyType::SlhDsaSha2128s)
+        }
+        "rsaoaep3072sha256" | "rsa-decrypt-oaep-3072-sha256" => Some(KeyType::RsaOaep3072Sha256),
         "signing" | "sign" => Some(KeyType::Signing),
+        "mldsa87" | "ml-dsa-87" => Some(KeyType::MlDsa87),
+        "mac" | "hmac" => Some(KeyType::Mac),
+        "symmetric" | "aes" => Some(KeyType::Symmetric),
+        "raw-aes128-gcm" | "rawaes128gcm" => Some(KeyType::RawAes128Gcm),
+        "raw-aes256-gcm" | "rawaes256gcm" => Some(KeyType::RawAes256Gcm),
         _ => None,
     }
 }
@@ -185,7 +282,7 @@ fn parse_key_type(s: &str) -> Option<KeyType> {
 // ---------------------------------------------------------------------------
 
 async fn cmd_graph(ctx: &CliContext) -> i32 {
-    let keys = match FileBackend::inspect_keys(&ctx.keys_dir()) {
+    let keys = match FileBackend::inspect_effective_keys(&ctx.keys_dir()) {
         Ok(k) => k,
         Err(e) => {
             eprintln!("Error: cannot list keys: {}", e);
@@ -230,7 +327,7 @@ async fn cmd_graph(ctx: &CliContext) -> i32 {
 // ---------------------------------------------------------------------------
 
 async fn cmd_inspect(ctx: &CliContext, id_prefix: &str) -> i32 {
-    let keys = match FileBackend::inspect_keys(&ctx.keys_dir()) {
+    let keys = match FileBackend::inspect_effective_keys(&ctx.keys_dir()) {
         Ok(keys) => keys,
         Err(e) => {
             eprintln!("Error: cannot list keys: {}", e);
@@ -266,6 +363,8 @@ async fn cmd_inspect(ctx: &CliContext, id_prefix: &str) -> i32 {
                 let mut metadata = serde_json::json!({
                     "version": v.version,
                     "created_at": v.created_at,
+                    "disabled": v.disabled,
+                    "destroyed": v.is_destroyed(),
                     "public_key_hex": v.public_key_hex,
                     "wrapping_key_id": v.wrapping_key_id,
                     "wrapping_key_version": v.wrapping_key_version,
@@ -293,6 +392,10 @@ async fn cmd_inspect(ctx: &CliContext, id_prefix: &str) -> i32 {
     println!("  State:           {}", key.state);
     println!("  Current version: {}", key.current_version);
     println!("  Total versions:  {}", key.versions.len());
+    if let Some(receipt) = &key.retirement {
+        println!("  Retired:         {}", receipt.retired_at);
+        println!("  Retirement:      {}", receipt.operation_id);
+    }
     println!("  Usage count:     {}", key.usage_count);
     println!(
         "  Created:         {}",
@@ -319,6 +422,8 @@ async fn cmd_inspect(ctx: &CliContext, id_prefix: &str) -> i32 {
             v.version,
             if v.is_destroyed() {
                 "DESTROYED"
+            } else if v.disabled {
+                "DISABLED"
             } else if v.is_citadel_wrapped() {
                 "CitadelWrapped"
             } else if v.is_aes_wrapped() {
@@ -348,7 +453,7 @@ async fn cmd_generate(
         Some(kt) => kt,
         None => {
             eprintln!(
-                "Error: unknown key type '{}'. Valid: root, domain, kek, dek, hybrid-id, signing",
+                "Error: unknown key type '{}'. Valid: root, domain, kek, dek, hybrid-id, signing, mac, symmetric",
                 key_type_str
             );
             return 1;
@@ -382,10 +487,7 @@ async fn cmd_generate(
         println!("Generated and activated key: {}", id.as_str());
     } else {
         println!("Generated key (PENDING): {}", id.as_str());
-        println!(
-            "Activate with: citadel key generate ... then citadel key inspect {}",
-            &id.as_str()[..8]
-        );
+        println!("Activate with: citadel key activate {}", id.as_str());
     }
     0
 }

@@ -1,0 +1,189 @@
+openapi: 3.1.0
+info:
+  title: Citadel PostgreSQL metadata operations and outbox
+  version: 2.1.0
+  description: Optional postgres-backend routes with CITADEL_METADATA_STORE=postgres.
+    Shared resource mutations use the KMS collections contract and require Idempotency-Key.
+    Native key state uses each replica's configured local store.
+security:
+- bearerAuth: []
+paths:
+  /api/v2/kms/tenants/{tenant}/operations/{operation}:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - name: operation
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/OperationId'
+    get:
+      summary: Read the current principal's committed metadata operation
+      description: Requires manage or admin and current tenant authorization.
+      responses:
+        '200':
+          description: Original committed operation response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationResult'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v2/kms/tenants/{tenant}/outbox/claim:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    post:
+      summary: Lease one pending event for the current principal and worker
+      description: Requires outbox-deliver, manage or admin and current tenant authorization.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [worker_id, lease_seconds]
+              properties:
+                worker_id: { $ref: '#/components/schemas/WorkerId' }
+                lease_seconds: { type: integer, minimum: 1, maximum: 60 }
+      responses:
+        '200':
+          description: One leased event or an empty delivery
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '422':
+          description: Invalid JSON body
+          content:
+            text/plain:
+              schema: { type: string }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/v2/kms/tenants/{tenant}/outbox/{event}/ack:
+    parameters:
+    - $ref: '#/components/parameters/Tenant'
+    - name: event
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[a-f0-9]{32}$' }
+    post:
+      summary: Acknowledge an event with its current ownership receipt
+      description: Requires outbox-deliver, manage or admin. The principal, worker and token must
+        match. An identical committed acknowledgement is repeatable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [worker_id, lease_token]
+              properties:
+                worker_id: { $ref: '#/components/schemas/WorkerId' }
+                lease_token: { type: string, pattern: '^[a-fA-F0-9]{32}$' }
+      responses:
+        '200':
+          description: Durable acknowledgement
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AckResult' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422':
+          description: Invalid JSON body
+          content:
+            text/plain:
+              schema: { type: string }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer }
+  parameters:
+    Tenant:
+      name: tenant
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[a-f0-9]{32}$' }
+  responses:
+    Error:
+      description: Invalid input, denied authority, absent resource, ownership conflict or unavailable state
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: { type: string }
+              request_id: { type: [string, 'null'] }
+  schemas:
+    OperationId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[A-Za-z0-9_-]+$'
+    WorkerId:
+      type: string
+      minLength: 1
+      maxLength: 63
+      pattern: '^[a-z0-9][a-z0-9_-]*$'
+    MetadataResource:
+      type: object
+      required: [name, id, tenant_id, kind, parent, labels, revision]
+      properties:
+        name: { type: string }
+        id: { type: string }
+        tenant_id: { type: string }
+        kind: { enum: [tenants, projects, locations, key-rings, keys] }
+        parent: { type: [string, 'null'] }
+        labels:
+          type: object
+          maxProperties: 32
+          additionalProperties: { type: string, maxLength: 256 }
+        revision: { type: integer, minimum: 1 }
+        key: { type: object }
+      additionalProperties: false
+    OperationResult:
+      type: object
+      required: [operation_id, status, response_status, response]
+      additionalProperties: false
+      properties:
+        operation_id: { $ref: '#/components/schemas/OperationId' }
+        status: { const: completed }
+        response_status: { enum: [200, 201] }
+        response: { $ref: '#/components/schemas/MetadataResource' }
+    Event:
+      type: object
+      required: [event_id, operation_id, event_type, payload]
+      additionalProperties: false
+      properties:
+        event_id: { type: string, pattern: '^[a-f0-9]{32}$' }
+        operation_id: { $ref: '#/components/schemas/OperationId' }
+        event_type: { enum: [resource.created, resource.updated] }
+        payload: { $ref: '#/components/schemas/MetadataResource' }
+    Delivery:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required: [event]
+        properties:
+          event: { type: 'null' }
+      - type: object
+        additionalProperties: false
+        required: [event, lease_token, lease_expires_at_unix]
+        properties:
+          event: { $ref: '#/components/schemas/Event' }
+          lease_token: { type: string, pattern: '^[a-f0-9]{32}$' }
+          lease_expires_at_unix: { type: number, exclusiveMinimum: 0 }
+    AckResult:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { const: acknowledged }

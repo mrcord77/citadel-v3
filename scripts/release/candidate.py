@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,14 @@ def read_json_stream(value):
         values.append(item)
         value = value[end:].lstrip()
     return values
+
+
+def provider_build_info(binary, module):
+    compiler = run(["go", "env", "GOVERSION"], module)
+    info = run(["go", "version", "-m", str(binary)], module)
+    if info.splitlines()[0] != f"{binary}: {compiler}":
+        raise ValueError("Packaged Go provider and selected module compiler differ")
+    return compiler, info
 
 
 def build(args):
@@ -76,7 +85,8 @@ def build(args):
     write_json(output / "go-modules.json", modules)
     (output / "go-module-graph.txt").write_text(go_graph + "\n")
     (output / "cargo-default-tree.txt").write_text(run(["cargo", "tree", "--locked", "-e", "normal,build", "-p", "citadel-api", "-p", "citadel-cli", "-p", "citadel-keystore"], repo, environment) + "\n")
-    (output / "go-binary-modules.txt").write_text(run(["go", "version", "-m", str(output / "bin/citadel-kem")]) + "\n")
+    go_compiler, binary_info = provider_build_info(output / "bin/citadel-kem", repo / "citadel-kem")
+    (output / "go-binary-modules.txt").write_text(binary_info + "\n")
     created = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     packages = []
     rust_ids = {}
@@ -122,7 +132,7 @@ def build(args):
         "source_repository": "https://github.com/mrcord77/citadel-v3",
         "created": created, "builder": "local operator", "platform": platform.platform(),
         "rustc": run(["rustc", "-Vv"]), "cargo": run(["cargo", "-V"]),
-        "go": run(["go", "version"]), "openssl": run(["openssl", "version"]),
+        "go": run(["go", "version"], repo / "citadel-kem"), "provider_compiler": go_compiler, "openssl": run(["openssl", "version"]),
         "go_environment": json.loads(run(["go", "env", "-json", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOTOOLCHAIN"], repo / "citadel-kem")),
         "rust_environment": {name: environment.get(name, "") for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET")},
         "commands": commands, "features": "default Rust workspace; default Go software provider",
@@ -136,8 +146,36 @@ def build(args):
     print(json.dumps({"candidate": str(output), "source_commit": revision, "files": len(manifest)}))
 
 
+def signer_status(public_key, policy_file, directory):
+    der = subprocess.check_output(["openssl", "pkey", "-pubin", "-in", str(public_key),
+                                   "-outform", "DER", "-pubout"])
+    fingerprint = hashlib.sha256(der).hexdigest()
+    if policy_file is None:
+        return fingerprint, "unchecked"
+    path = policy_file.resolve()
+    if path.is_relative_to(directory):
+        raise ValueError("Load the signer policy from independently controlled storage")
+    policy = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(policy, dict) or policy.get("schema") != "citadel-release-revocations-v1":
+        raise ValueError("Unsupported release signer policy")
+    revoked = policy.get("revoked_spki_sha256")
+    if not isinstance(revoked, list) or any(not isinstance(item, str) or
+            not re.fullmatch("[0-9a-f]{64}", item) for item in revoked):
+        raise ValueError("Invalid revoked signer list")
+    expires = policy.get("expires_utc")
+    if not isinstance(expires, str):
+        raise ValueError("Missing signer policy expiry")
+    deadline = datetime.datetime.fromisoformat(expires.replace("Z", "+00:00"))
+    if deadline.tzinfo is None or deadline <= datetime.datetime.now(datetime.timezone.utc):
+        raise ValueError("Expired or ambiguous signer policy")
+    if fingerprint in revoked:
+        raise ValueError("Release signer has been revoked")
+    return fingerprint, "checked"
+
+
 def verify(args):
     directory = args.candidate.resolve()
+    spki, revocation = signer_status(args.public_key.resolve(), args.signer_policy, directory)
     subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(args.public_key.resolve()),
                     "-in", str(directory / "manifest.json"), "-sigfile", str(directory / "manifest.sig")], check=True)
     manifest = json.loads((directory / "manifest.json").read_text())
@@ -165,7 +203,8 @@ def verify(args):
     if provenance["source_commit"] != args.source_commit:
         raise ValueError("Candidate source commit differs from the independently expected commit")
     print(json.dumps({"verified": True, "source_commit": args.source_commit,
-                      "files": len(expected), "public_key_sha256": digest(args.public_key.resolve())}))
+                      "files": len(expected), "signer_revocation": revocation, "signer_spki_sha256": spki,
+                      "public_key_sha256": digest(args.public_key.resolve())}))
 
 
 def main():
@@ -180,6 +219,7 @@ def main():
     verifier.add_argument("--candidate", type=Path, required=True)
     verifier.add_argument("--public-key", type=Path, required=True)
     verifier.add_argument("--source-commit", required=True)
+    verifier.add_argument("--signer-policy", type=Path, help="independently installed, expiring signer revocation list")
     args = parser.parse_args()
     if args.command == "build":
         build(args)

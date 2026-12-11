@@ -18,20 +18,25 @@ name = "hash-apikey"
 path = "src/hash_apikey.rs"
 
 [features]
+slh-signing = ["citadel-keystore/slh-signing"]
 hqc-records = ["kem-records", "citadel-envelope/experimental-hqc-records"]
-kem-records = ["dep:x-wing", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "citadel-envelope/record-aead"]
+kem-records = ["dep:x-wing", "dep:hyper", "dep:hyper-util", "citadel-envelope/record-aead"]
 mlkem-native = ["citadel-envelope/mlkem-native"]
 default = []
+workload-tokens = ["dep:jsonwebtoken"]
 # Enable Redis-backed distributed replay store.
 # Must match the feature enabled in citadel-keystore.
 # Build: cargo build --features redis-backend
 redis-backend = ["citadel-keystore/redis-backend"]
+postgres-backend = ["citadel-keystore/postgres-backend"]
 # FIPS backend (packet 047): forwarding only — the API performs no crypto itself.
 # Selects the AWS-LC FIPS module inside citadel-envelope and makes /health report
 # the crypto backend, module identity and operating mode.
 fips = ["citadel-envelope/fips"]
 
 [dependencies]
+jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"], optional = true }
+http-body-util = "0.1"
 axum = { version = "0.7", features = ["macros"] }
 jiff = { version = "0.2", default-features = false, features = ["std", "serde"] }
 citadel-envelope = { path = "../citadel-envelope" }
@@ -51,21 +56,24 @@ sha2 = "0.10"
 hmac = "0.12"
 subtle = "2"
 hex = "0.4"
+pem-rfc7468 = { version = "=1.0.0", features = ["alloc"] }
 getrandom = "0.2"
 zeroize = "1.7"
+crc32c = "=0.6.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 x-wing = { version = "=0.1.1", features = ["zeroize", "getrandom"], optional = true }
 hyper = { version = "1", features = ["client", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
-http-body-util = { version = "0.1", optional = true }
 
 [dev-dependencies]
+tempfile = "=3.27.0"
+http-body = "1"
 # In-process HTTP testing via tower::ServiceExt
 tower = { version = "0.4", features = ["util"] }
 http-body-util = "0.1"
 axum = { version = "0.7", features = ["macros"] }
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 serde_json = "1"
 proptest = "1.8.0"

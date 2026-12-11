@@ -1,0 +1,48 @@
+# Retrying general native key creation
+
+`POST /api/keys` accepts an optional `Idempotency-Key` header for the native default-suite `DataEncrypting` profile beneath an active native KEK. Keep the same header value, credential identity and request when the caller loses a response. The result remains `201 {"key_id":"..."}` and the newly generated key remains pending until the normal activation operation. Requests without the header keep their existing behavior, including creating a new identity on each call.
+
+Header values contain 1–128 ASCII letters, digits, underscores or hyphens. Send exactly one header. The opt-in profile accepts a bounded nonempty name, parent KEK ID and optional policy ID. Explicit record/wrapping suites and other key types are refused by this profile; their existing headerless operations remain available. It requires single-writer file metadata. Distributed PostgreSQL provisioning is not covered and refuses this opt-in operation.
+
+The existing manage scope and owning-domain restrictions still apply. The service refreshes credential authority and checks the parent/domain before reserving and again before delivering the result. A key-handle credential does not gain general creation access. Conditional or workload credentials remain subject to their existing route restrictions.
+
+The service reserves a random key ID and the principal/request binding durably before generating material. Concurrent matching retries share that identity. A conflicting name, parent or policy returns 409. If a process stops after native material is saved, retry recovers those exact bytes. A required creation-confirmation audit append precedes result delivery. An append failure withholds success; after repair/restart, retry must reuse the retained identity. A completed reservation whose material is unavailable returns 503 and does not silently generate a replacement. A withdrawn key returns 409, an inactive credential returns 401, and an unavailable/withdrawn parent or domain is refused. Identity replay does not reactivate or reverse withdrawal.
+
+The creation ledger is bounded to 10,000 entries and does not expire or reuse operation IDs automatically. Current credentials must remain authorized; replacing a credential with another identity does not inherit its old operation namespace. A reservation stays bound to the original creation request and the first native version must remain retained. This profile does not promise replay after arbitrary metadata edits or discarded state.
+
+## Recovery and format
+
+Creation reservations use catalog schema 4. Existing schemas 1–3 remain readable and their serialization is unchanged when no reservations are present. Older software must not write schema 4. Existing key handles preserve the newer schema when they publish their own changes.
+
+Use `backup create-native` and `restore-native` to retain the catalog together with native key material. The attachment validates each reservation against its authenticated inventory and permits a pending reservation whose material was not committed yet. Standalone key-only archives do not contain the creation ledger and do not preserve this operation namespace. Retain the configured metadata checkpoint/floor and current credential/revocation authorities during recovery. Rolling back or discarding the ledger and its independent rollback controls can forget completed operations; this is distinct from process-restart recovery.
+
+## Functional rehearsal
+
+```sh
+cargo test --locked --offline -p citadel-keystore reserved_generation
+CITADEL_VM_GENERAL_CREATION=1 bash scripts/security/clean_restore_vm.sh BASE_INPUTS API CLI NEW_RESULTS
+```
+
+The disposable ext4 VM test measures actual behavior: concurrent retries, conflicting requests, a caller that never reads its response, a hard process cut after key material is committed but before audit/publication completes, failed audit append, unavailable material, credential/key/parent withdrawal, and exact record encryption/decryption. It checks actual wrapped-material fingerprints and rejects mismatched archive metadata. The second guest receives only the retained native package, replays a surviving creator's operation without minting another key, recovers its original canary, and refuses the withdrawn creator before and after service restart. A host run on C: that could not create the required FIFO is retained as an environment/control failure, not counted as a pass.
+
+These results cover the opt-in default native DEK/file profile. Other generation algorithms, distributed provisioning and a second physical computer require their own implementations and qualification.
+
+With inherited resource policy enabled, the parent KEK needs an eligible named binding. Current inherited denials also apply to retries. To exercise concurrent retries, a policy update, service restart, recovery of the original invoice and the separate crash-cut rehearsal in a disposable guest, set `CITADEL_VM_CREATE_WITH_POLICY=1` on the existing VM command.
+
+## Inspecting an operation after caller loss
+
+`GET /api/v2/kms/key-creation-operations/OPERATION_ID` reports the durable state of the caller's original `Idempotency-Key`. Use the same credential identity that created the reservation. Each read preserves the original request validity limits, refreshes the current manage permission and checks the original active parent, domain and configured inherited policy. Existing conditional credentials and workload JWTs retain their qualified route restrictions.
+
+The response contains `operation_id`, `operation_type` set to `native-key-creation`, `status`, `cancellation_supported` set to `false`, and `result`. A `reserved` operation has `result` set to `null`. Its reservation may already have saved native material while confirmation or publication remains pending. A `completed` operation has `result` set to `{"key_id":"..."}` and records that creation publication finished. Activation is still a separate operation, and subsequent key lifecycle changes retain their normal effects. A poll observes the durable marker at one point during the request. Repeating the original POST resumes pending work. The marker describes the retained creation publication, and the original POST drives execution. A later failed retry can leave a previously completed marker intact.
+
+The read preserves reservation identity and material. Deletion and cancellation are unsupported because committed material and retained recovery packages can depend on that identity. A DELETE receives HTTP 405. The operation remains in the bounded creation ledger under its original retention rules.
+
+An unknown ID or an ID belonging to a different principal returns 404. Read-only credentials receive 403. Revocation of the creator receives 401, and withdrawal of the parent/domain or an applicable inherited denial refuses the status request. PostgreSQL uses its separately documented transactional operation endpoint; this native creation status requires the same file profile as creation.
+
+The functional campaign checks status after a real creation is interrupted by a hard process cut, after restart and after recovery of the native package on a fresh VM. A GET or HEAD for creation status checks the native audit chain without waiting for its append lock. If a writer holds that lock or the chain reports failure, the service returns 503 and withholds the status. Retry after the writer finishes or the audit condition is repaired. Ordinary decrypt and mutation requests retain their required audit checks. The earlier implementation could leave the status poll waiting while an append was stalled. It confirms a reserved operation becomes completed using the same key material, proves an abandoned completed response can be inspected, and verifies permission withdrawal and unsupported cancellation preserve the ledger.
+
+To check the published response schema against the saved guest responses, run the following from the repository root in a Python environment with PyYAML, jsonschema and openapi-spec-validator. The checker requires both durable states and changes each response in five ways to verify that the schema rejects incorrect values.
+
+```sh
+python3 scripts/security/check_creation_status_contract.py NEW_RESULTS/general-creation.json
+```

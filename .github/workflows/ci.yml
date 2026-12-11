@@ -8,6 +8,26 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  postgres-replay:
+    name: PostgreSQL replay recovery
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the optional adapter and ownership probe
+        run: cargo build --locked -p citadel-api -p citadel-keystore -p citadel-cli --features postgres-backend --bins --example postgres_replay_probe
+      - name: Prepare disposable database image
+        run: docker pull postgres:16-alpine
+      - name: Verify shared claims and retained replay history
+        run: python3 scripts/security/postgres_replay_recovery.py target/debug/citadel-api target/debug/examples/postgres_replay_probe --output "$RUNNER_TEMP/postgres-replay.json"
+      - name: Verify transactional catalog and outbox recovery
+        run: python3 scripts/security/postgres_catalog_recovery.py target/debug/citadel-api --cli target/debug/citadel --output "$RUNNER_TEMP/postgres-catalog.json"
+      - name: Verify actual metadata response schemas
+        run: |
+          python3 -m pip install 'jsonschema==4.25.1' 'PyYAML==6.0.3'
+          python3 scripts/security/check_metadata_contract.py "$RUNNER_TEMP/postgres-catalog.json"
+
   # ── Fast gate: format, lint, compile, unit tests ──────────────────────
   test:
     name: Test Suite
@@ -39,7 +59,7 @@ jobs:
       - name: Exercise nonextractable wrapping and credential keys on SoftHSM
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y softhsm2 python3-pykcs11
+          sudo apt-get install -y softhsm2 python3-pykcs11 python3-cryptography
           trial=$(sudo mktemp -d /var/lib/citadel-device-trial-XXXXXXXX)
           sudo chown "$(id -u):$(id -g)" "$trial"
           install -m 0500 scripts/device_root_provider.py "$trial/helper.py"
@@ -109,6 +129,71 @@ jobs:
       - name: Verify production startup, domain access and restart behavior
         run: python3 scripts/security/restart_durability.py target/debug/citadel-api
 
+      - name: Verify the documented stored-record read and credential revocation
+        run: python3 scripts/security/record_quickstart.py --binary target/debug/citadel-api
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+
+      - name: Exercise SQLite and Node record clients across restart and revocation
+        run: python3 scripts/security/managed_objects_recovery.py target/debug/citadel-api node
+
+      - name: Verify client-side encryption with upstream Tink and native Citadel
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tink-env"
+          "$RUNNER_TEMP/tink-env/bin/pip" install --only-binary=:all: tink==1.16.1
+          (cd examples/tink-go && go build -mod=readonly -trimpath -o "$RUNNER_TEMP/citadel-tink-go" .)
+          "$RUNNER_TEMP/tink-env/bin/python" scripts/security/tink_envelope_recovery.py target/debug/citadel-api "$RUNNER_TEMP/citadel-tink-go"
+
+      - name: Verify tenant-shared request admission across restarts
+        run: python3 scripts/security/tenant_admission.py target/debug/citadel-api
+
+      - name: Verify historical key version metadata and tenant isolation
+        run: python3 scripts/security/version_metadata.py target/debug/citadel-api
+
+      - name: Verify MAC purpose isolation, rotation, restart and custody failures
+        run: |
+          python3 scripts/security/hmac_vectors.py
+          python3 scripts/security/mac_recovery.py target/debug/citadel-api
+
+      - name: Verify managed AES vectors, SQLite recovery and retained invocation limits
+        run: |
+          /usr/bin/python3 scripts/security/managed_aes_vectors.py
+          python3 scripts/security/managed_aes_recovery.py target/debug/citadel-api target/debug/citadel
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: citadel-kem/go.mod
+          cache-dependency-path: citadel-kem/go.sum
+
+      - name: Verify historical public keys with Rust and independent Go signatures checks
+        run: |
+          cargo build --locked -p citadel-signer --example verify_public
+          (cd citadel-kem && go build -mod=readonly -o "$RUNNER_TEMP/verify-mldsa65" ./interop/verify-mldsa65)
+          python3 scripts/security/version_public_keys.py target/debug/citadel-api target/debug/examples/verify_public "$RUNNER_TEMP/public-keys.json" "$RUNNER_TEMP/verify-mldsa65"
+
+      - name: Verify record credential windows across expiry and stale restore
+        run: python3 scripts/security/credential_validity.py target/debug/citadel-api target/debug/citadel --output "$RUNNER_TEMP/credential-validity.json"
+
+      - name: Verify delayed destruction, restoration and retained version denial
+        run: python3 scripts/security/version_destruction_recovery.py target/debug/citadel-api target/debug/citadel --output "$RUNNER_TEMP/version-destruction.json"
+
+      - name: Verify version authority across service processes
+        run: python3 scripts/security/version_authority.py target/debug/citadel-api
+
+      - name: Verify tenant resource collections, restart and concurrent patch
+        run: python3 scripts/security/resource_collections.py target/debug/citadel-api
+
+      - name: Verify immutable ring key metadata and historical record compatibility
+        run: python3 scripts/security/ring_key_metadata.py target/debug/citadel-api
+
+      - name: Verify scheduled rotation survives service restart
+        run: python3 scripts/security/scheduled_rotation_recovery.py target/debug/citadel-api
+
+      - name: Verify wrapping inventory requires explicit parent version references
+        run: python3 examples/test_export_wrapping_inventory.py
+
       - name: Verify unreadable replay storage fails initialization
         run: cargo test --locked -p citadel-keystore --lib replay_store::file_replay_tests::file_store_denied_directory_lookup_returns_err -- --ignored --exact
 
@@ -131,7 +216,34 @@ jobs:
       - name: Exercise stored-record reads, rotation and recovery
         run: python3 scripts/security/stored_records.py target/debug/citadel-api target/debug/citadel
 
+      - name: Verify credential denials survive internal and shared table restores
+        run: python3 scripts/security/retained_internal_credentials.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/retained-credential-restore.json"
+
+      - name: Verify retained backups preserve historical wrapping dependencies
+        run: python3 scripts/security/retained_wrapping_dependencies.py target/debug/citadel-api target/debug/citadel --output "$RUNNER_TEMP/retained-wrapping-dependencies.json"
+
+      - name: Verify documented default API routes
+        run: |
+          python3 -m pip install PyYAML==6.0.3 openapi-spec-validator==0.7.2
+          python3 -m openapi_spec_validator scripts/security/openapi.yaml
+          python3 scripts/security/openapi_routes.py target/debug/citadel-api "$RUNNER_TEMP/default-routes.json"
+
+      - name: Verify file writer fencing and managed-message recovery
+        run: python3 scripts/security/file_state_recovery.py target/debug/citadel-api --cli target/debug/citadel --output "$RUNNER_TEMP/file-state-recovery.json"
+
   # ── Volume and stress tests ──────────────────────────────────────────
+  workload-identity:
+    name: Pinned workload access tokens
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y python3-jwt python3-cryptography
+      - run: cargo build --locked -p citadel-api -p citadel-cli --features citadel-api/workload-tokens
+      - run: /usr/bin/python3 scripts/security/workload_tokens.py target/debug/citadel-api --tenant-admission
+      - run: /usr/bin/python3 scripts/security/credential_validity.py target/debug/citadel-api target/debug/citadel --workloads --output "$RUNNER_TEMP/workload-validity.json"
+
   stress-tests:
     name: Stress Tests
     runs-on: ubuntu-latest
@@ -286,7 +398,8 @@ jobs:
 
       - name: Schemathesis (500 examples/operation)
         run: |
-          ~/.local/bin/schemathesis run scripts/security/openapi.yaml \
+          python3 scripts/security/write_default_openapi.py scripts/security/openapi.default.yaml
+          ~/.local/bin/schemathesis run scripts/security/openapi.default.yaml \
             --url http://localhost:8443 \
             -H "Authorization:Bearer $CITADEL_API_KEY" \
             -n 500 \

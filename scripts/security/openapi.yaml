@@ -5,7 +5,19 @@ info:
   description: |
     Post-quantum cryptographic key management server.
     Hybrid X25519 + ML-KEM-768 KEM, AES-256-GCM AEAD, ML-DSA-65 signing.
-    4-level key hierarchy: Root → Domain → KEK → DEK.
+    4-level key hierarchy: Root Ã¢â€ â€™ Domain Ã¢â€ â€™ KEK Ã¢â€ â€™ DEK.
+    Non-health requests share a per-instance limit of 128 active handlers.
+    Admission exhaustion returns 503 with Retry-After: 1 and an ApiError body
+    (error: request capacity exhausted) before authentication or endpoint execution.
+    Admission does not queue requests; it bounds handlers, not connections or
+    streaming response bodies. Retry-After does not guarantee capacity or safe
+    retry of a mutation with an unknown prior outcome.
+    After authentication and scope checks, each credential ID is limited to 16
+    active requests through body collection and endpoint response. Exhaustion
+    returns 503 with Retry-After: 1 and an ApiError body (error: active request
+    capacity exhausted for this API key). Earlier rate charges are retained.
+    Operators can additionally share an admission limit across credentials in one tenant.
+    These concurrency limits apply within each process.
 
 servers:
   - url: http://localhost:8443
@@ -21,6 +33,196 @@ components:
       scheme: bearer
 
   schemas:
+    RawGcmBlob:
+      type: object
+      additionalProperties: false
+      required: [algorithm, key_id, key_version, iv_hex, ciphertext_hex, tag_hex]
+      properties:
+        algorithm: {type: string, enum: [aes128-gcm, aes256-gcm]}
+        key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        iv_hex: {type: string, pattern: '^[0-9a-fA-F]{24}$'}
+        ciphertext_hex: {type: string, maxLength: 131072, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+        tag_hex: {type: string, pattern: '^[0-9a-fA-F]{32}$'}
+    RawGcmEncryptRequest:
+      type: object
+      additionalProperties: false
+      required: [key_version, plaintext_hex, aad_hex]
+      properties:
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        plaintext_hex: {type: string, maxLength: 131072, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+        aad_hex: {type: string, maxLength: 131072, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+    RawGcmDecryptRequest:
+      type: object
+      additionalProperties: false
+      required: [blob, aad_hex]
+      properties:
+        blob: {$ref: '#/components/schemas/RawGcmBlob'}
+        aad_hex: {type: string, maxLength: 131072, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+    RawGcmPlaintext:
+      type: object
+      additionalProperties: false
+      required: [plaintext_hex]
+      properties:
+        plaintext_hex: {type: string, maxLength: 131072, pattern: '^(?:[0-9a-f]{2})*$'}
+    ManagedAesBlob:
+      type: object
+      additionalProperties: false
+      required: [format, key_id, key_version, nonce_hex, ciphertext_hex]
+      properties:
+        format: {const: citadel-managed-aes256gcm-v1}
+        key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        nonce_hex: {type: string, pattern: '^[0-9a-f]{24}$'}
+        ciphertext_hex: {type: string, minLength: 32, maxLength: 1048608, pattern: '^(?:[0-9a-f]{2})*$'}
+    ManagedAesEncryptRequest:
+      type: object
+      additionalProperties: false
+      required: [plaintext_hex, aad_hex]
+      properties:
+        plaintext_hex: {type: string, maxLength: 1048576, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+        aad_hex: {type: string, maxLength: 131072, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+    ManagedAesDecryptRequest:
+      type: object
+      additionalProperties: false
+      required: [blob, aad_hex]
+      properties:
+        blob: {$ref: '#/components/schemas/ManagedAesBlob'}
+        aad_hex: {type: string, maxLength: 131072, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+    ManagedAesPlaintext:
+      type: object
+      additionalProperties: false
+      required: [plaintext_hex]
+      properties:
+        plaintext_hex: {type: string, maxLength: 1048576, pattern: '^(?:[0-9a-f]{2})*$'}
+    MacSignRequest:
+      type: object
+      additionalProperties: false
+      required: [payload_hex]
+      properties:
+        payload_hex: {type: string, maxLength: 1048576, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+    MacVerifyRequest:
+      type: object
+      additionalProperties: false
+      required: [payload_hex, key_version, mac_hex]
+      properties:
+        payload_hex: {type: string, maxLength: 1048576, pattern: '^(?:[0-9a-fA-F]{2})*$'}
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        mac_hex: {type: string, pattern: '^(?:[0-9a-fA-F]{56}|[0-9a-fA-F]{64}|[0-9a-fA-F]{96}|[0-9a-fA-F]{128})$'}
+    MacTag:
+      type: object
+      additionalProperties: false
+      required: [key_id, key_version, algorithm, mac_hex]
+      properties:
+        key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        algorithm: {enum: [hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512]}
+        mac_hex: {type: string, pattern: '^[0-9a-f]+$'}
+      oneOf:
+        - properties:
+            algorithm: {const: hmac-sha224}
+            mac_hex: {minLength: 56, maxLength: 56}
+        - properties:
+            algorithm: {const: hmac-sha256}
+            mac_hex: {minLength: 64, maxLength: 64}
+        - properties:
+            algorithm: {const: hmac-sha384}
+            mac_hex: {minLength: 96, maxLength: 96}
+        - properties:
+            algorithm: {const: hmac-sha512}
+            mac_hex: {minLength: 128, maxLength: 128}
+    MacVerification:
+      type: object
+      additionalProperties: false
+      required: [key_id, key_version, algorithm, valid]
+      properties:
+        key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        key_version: {type: integer, minimum: 1, maximum: 4294967295}
+        algorithm: {enum: [hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512]}
+        valid: {type: boolean}
+    VersionDestruction:
+      type: object
+      additionalProperties: false
+      required: [operation_id, requester_key_id, approver_key_id, retention_clearance_id, requested_at, destroy_at, expected_revision, scheduled_revision, status, result_revision]
+      properties:
+        operation_id: { type: string, minLength: 1, maxLength: 128 }
+        requester_key_id: { type: string, minLength: 1, maxLength: 128 }
+        approver_key_id: { type: [string, 'null'], minLength: 1, maxLength: 128 }
+        retention_clearance_id: { type: string, minLength: 1, maxLength: 128 }
+        requested_at: { type: string, format: date-time }
+        destroy_at: { type: string, format: date-time }
+        expected_revision: { type: integer, minimum: 0 }
+        scheduled_revision: { type: integer, minimum: 1 }
+        status: { type: string, enum: [awaiting_approval, approved, restored, destroyed] }
+        result_revision: { type: [integer, 'null'], minimum: 0 }
+
+    VersionDestructionResponse:
+      type: object
+      additionalProperties: false
+      required: [key_id, version, destruction]
+      properties:
+        key_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        version: { type: integer, minimum: 1, maximum: 4294967295 }
+        destruction:
+          oneOf:
+            - { $ref: '#/components/schemas/VersionDestruction' }
+            - { type: 'null' }
+
+    RotationRecurrence:
+      type: object
+      additionalProperties: false
+      required: [period_seconds, next_rotate_at, expected_revision, completed_rotations]
+      properties:
+        period_seconds: {type: integer, minimum: 1, maximum: 18446744073709551615}
+        next_rotate_at: {type: string, format: date-time}
+        expected_revision: {type: integer, minimum: 1, maximum: 18446744073709551615}
+        completed_rotations: {type: integer, minimum: 0, maximum: 18446744073709551615}
+
+    ScheduledRotation:
+      type: object
+      additionalProperties: false
+      required: [operation_id, issuer_key_id, expected_revision, scheduled_revision, rotate_at, expected_activation, status, result_version, result_revision, failure]
+      properties:
+        operation_id: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
+        issuer_key_id: { type: string, minLength: 1, maxLength: 128 }
+        expected_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        scheduled_revision:
+          type: integer
+          minimum: 1
+          maximum: 18446744073709551615
+          description: Primary revision reserved when the schedule was durably accepted.
+        rotate_at: { type: string, format: date-time }
+        expected_activation: { type: [string, 'null'], format: date-time }
+        status: { type: string, enum: [pending, completed, blocked, cancelled] }
+        result_version: { type: [integer, 'null'], minimum: 1, maximum: 4294967295 }
+        result_revision: { type: [integer, 'null'], minimum: 0, maximum: 18446744073709551615 }
+        failure: { type: [string, 'null'], maxLength: 256 }
+        recurrence: {$ref: '#/components/schemas/RotationRecurrence'}
+
+    RotationScheduleResponse:
+      type: object
+      additionalProperties: false
+      required: [key_id, schedule]
+      properties:
+        key_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        schedule:
+          oneOf:
+            - { $ref: '#/components/schemas/ScheduledRotation' }
+            - { type: 'null' }
+
+    NativeVersionInventory:
+      type: object
+      additionalProperties: false
+      description: Native dispatch metadata, not provider availability or custody. Dual-provider outer keys use the X25519/ML-KEM-768 envelope.
+      required: [purpose, algorithm]
+      properties:
+        purpose:
+          type: string
+          enum: [hierarchy-protection, envelope-encryption, dual-provider-record-outer, asymmetric-sign, mac, managed-symmetric-encryption, raw-symmetric-encryption, asymmetric-decrypt]
+        algorithm:
+          type: string
+          enum: [citadel-x25519-mlkem768, citadel-p384-mlkem1024, ml-dsa-65, ml-dsa-87, hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, aes256-gcm, aes128-gcm, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, rsa-sign-pss-3072-sha256, rsa-sign-pkcs1-3072-sha256, ec-sign-ed25519, slh-dsa-sha2-128s, rsa-decrypt-oaep-3072-sha256]
+
     ApiError:
       type: object
       required: [error]
@@ -32,7 +234,7 @@ components:
 
     KeyType:
       type: string
-      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing]
+      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, MlDsa87, Mac, Symmetric, RawAes128Gcm, RawAes256Gcm, EcdsaP256, EcdsaP384, EcdsaSecp256k1, RsaPss3072Sha256, RsaPkcs13072Sha256, Ed25519, SlhDsaSha2128s, RsaOaep3072Sha256]
 
     KeyState:
       type: string
@@ -40,13 +242,26 @@ components:
 
     Scope:
       type: string
-      enum: [read, encrypt, record-read, record-write, manage, admin]
+      enum: [read, encrypt, data-encrypt, data-decrypt, asymmetric-decrypt, sign, mac-sign, mac-verify, record-read, record-write, outbox-deliver, key-handle, manage, admin]
+      description: Native operations accept their separate scopes. Legacy encrypt grants data-encrypt, data-decrypt and sign. MAC and record scopes remain separate; manage does not grant cryptographic use.
 
     GenerateKeyReq:
       type: object
       required: [name, key_type]
       additionalProperties: false
+      allOf:
+        - if:
+            required: [algorithm]
+            properties:
+              algorithm: {type: string}
+          then:
+            properties:
+              key_type: {const: Mac}
       properties:
+        algorithm:
+          type: [string, 'null']
+          enum: [hmac-sha224, hmac-sha256, hmac-sha384, hmac-sha512, null]
+          description: Immutable MAC algorithm. Allowed only for the Mac key type. Defaults to hmac-sha256.
         name:
           type: string
           minLength: 1
@@ -96,7 +311,7 @@ components:
 
     EncryptedBlob:
       type: object
-      required: [key_id, key_version, ciphertext_hex]
+      required: [key_id, key_version, ciphertext_hex, encrypted_at]
       properties:
         key_id:
           type: string
@@ -106,9 +321,81 @@ components:
         ciphertext_hex:
           type: string
           pattern: '^[0-9a-fA-F]+$'
-        nonce_hex:
+        encrypted_at:
           type: string
-          pattern: '^[0-9a-fA-F]+$'
+          format: date-time
+          description: Timestamp serialized by the keystore when the blob was created.
+
+    ProviderRecord:
+      type: object
+      additionalProperties: false
+      required: [format, provider_version, protected_key, payload_hex]
+      description: |
+        Provider-backed stored record. The format and enrolled provider versions
+        must match the configured binding. Internal release hashes are returned
+        as response headers and are absent from this object.
+      allOf:
+        - if:
+            properties:
+              format: {const: citadel-record-xwing-hqc1-v51-exp01}
+          then:
+            required: [hqc_version]
+            properties:
+              hqc_version: {type: string}
+          else:
+            properties:
+              hqc_version: {type: 'null'}
+      properties:
+        format:
+          type: string
+          enum: [citadel-record-xwing-v2, citadel-record-xwing-hqc1-v51-exp01]
+        provider_version:
+          type: string
+          pattern: '^xwing-[0-9a-f]{64}$'
+        hqc_version:
+          type: [string, 'null']
+          pattern: '^hqc-1-v5\.1-[0-9a-f]{64}$'
+          description: Required by a configured dual-provider binding and omitted for X-Wing alone.
+        protected_key:
+          $ref: '#/components/schemas/EncryptedBlob'
+        payload_hex:
+          type: string
+          maxLength: 1048632
+          pattern: '^[0-9a-fA-F]*$'
+
+    ProviderRecordRead:
+      type: object
+      additionalProperties: false
+      required: [blob, aad, context]
+      properties:
+        blob:
+          $ref: '#/components/schemas/ProviderRecord'
+        aad: {type: string}
+        context: {type: string}
+
+    ProviderRecordMigration:
+      type: object
+      additionalProperties: false
+      required: [blob, aad, context, destination_key_id]
+      properties:
+        blob:
+          oneOf:
+            - $ref: '#/components/schemas/ProviderRecord'
+            - allOf:
+                - $ref: '#/components/schemas/EncryptedBlob'
+              not:
+                required: [format]
+          description: A provider-backed record or a v1 stored-record envelope. Legacy single-use messages are rejected.
+        candidate:
+          anyOf:
+            - $ref: '#/components/schemas/ProviderRecord'
+            - {type: 'null'}
+          description: Optional prepared replacement for migrate. Prepare rejects a non-null candidate.
+        aad: {type: string}
+        context: {type: string}
+        destination_key_id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
 
     SignReq:
       type: object
@@ -165,11 +452,37 @@ components:
           type: string
           description: JSON-serialized CitadelAssertion
 
+    CredentialValidity:
+      type: object
+      additionalProperties: false
+      description: Immutable credential condition for qualified native v1 records and raw GCM operations. Optional provider routes are refused. Opening is inclusive, expiry exclusive. Requires independently retained policy authority.
+      properties:
+        not_before: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+
+    ApiKeyInfo:
+      type: object
+      required: [id, name, scopes, created_at, active, last_used]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        scopes:
+          type: array
+          items: { $ref: '#/components/schemas/Scope' }
+        created_at: { type: string, format: date-time }
+        active: { type: boolean }
+        last_used: { type: [string, 'null'], format: date-time }
+        allowed_domains:
+          type: array
+          items: { type: string }
+        validity: { $ref: '#/components/schemas/CredentialValidity' }
+
     CreateApiKeyReq:
       type: object
       required: [name, scopes]
       additionalProperties: false
       properties:
+        validity: { $ref: '#/components/schemas/CredentialValidity' }
         name:
           type: string
           minLength: 1
@@ -198,6 +511,28 @@ components:
           type: string
 
   responses:
+    RequestBody413:
+      description: Actual request body exceeds 2097152 bytes (2 MiB); endpoint not executed. Authentication and rate checks run first. Includes JSON/base64 overhead; smaller endpoint limits still apply.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    RequestDeadline504:
+      description: Cooperative 30-second request deadline exceeded. Operation outcome may be unknown; reconcile state before retrying mutations. No automatic retry or rollback. Excludes non-yielding work and response body streaming.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    AdmissionUnavailable503:
+      description: Global request capacity exhausted before authentication, or credential active-request capacity exhausted after authentication and scope checks. Neither case executes the endpoint or queues admission.
+      headers:
+        Retry-After:
+          description: Retry hint in seconds, not a capacity guarantee or authorization to retry a mutation with unknown outcome.
+          schema: {type: string, enum: ['1']}
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
     AuthError401:
       description: Missing or invalid bearer token
       content:
@@ -218,6 +553,618 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v2/kms/external-connection/verify:
+    post:
+      summary: Verify the deployment's pinned external software custody connection
+      description: Global admin only, with current authorization checked before and after the probe. This deployment-level operation accepts no endpoint/key/credential overrides. It verifies the configured HTTPS OpenBao Transit key references, versions, non-export policy and cryptographic continuity. No connection registry or hardware validation is implied. A provider outage can prevent credential verification before this handler is reached; it never falls back to software custody.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '400':
+          description: Malformed request or path parameter.
+        '200':
+          description: Authenticated provider identity and continuity verified
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [verified, provider, identity, protection, hardware_backed, non_exportable, physical_hardware_validated]
+                properties:
+                  verified: {const: true}
+                  provider: {const: openbao-transit-v1}
+                  identity: {type: string, pattern: '^[0-9a-f]{64}$'}
+                  protection: {const: external-software}
+                  hardware_backed: {const: false}
+                  non_exportable: {const: true}
+                  physical_hardware_validated: {const: false}
+        '401': {description: Credential unavailable or withdrawn}
+        '403': {description: Current global administrator authority required}
+        '404': {description: External connection not configured in this deployment}
+        '413': {$ref: '#/components/responses/RequestBody413'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia415'}
+        '422': {description: Malformed JSON or unknown request fields}
+        '503': {description: External custody or a required authority service unavailable}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1{tenant}~1projects~1{project}~1locations~1{location}~1key-rings~1{ring}~1key-handles~1{handle}'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/encrypt:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1{tenant}~1projects~1{project}~1locations~1{location}~1key-rings~1{ring}~1key-handles~1{handle}~1encrypt'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/decrypt:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1{tenant}~1projects~1{project}~1locations~1{location}~1key-rings~1{ring}~1key-handles~1{handle}~1decrypt'
+  /api/v2/kms/keys/{id}/retention:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    get:
+      summary: Read the native key's declared retention inventory
+      responses:
+        '401':
+          description: Authentication required.
+        '404':
+          description: Key unavailable.
+        '200': {description: Key identity and current inventory or null}
+        '403': {description: Read access denied}
+        '503': {description: Inventory authority unavailable}
+    post:
+      summary: Enroll an inventory or retain or release a declared reference
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: {enum: [enroll, retain, release]}
+                inventory_id: {type: string}
+                declared_complete: {type: boolean}
+                expected_revision: {type: integer, minimum: 0}
+                reference_id: {type: string}
+                kind: {enum: [record, backup, metadata]}
+                content_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                key_versions: {type: array, items: {type: integer, minimum: 1}}
+                evidence_sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+              oneOf:
+                - {properties: {action: {const: enroll}}, required: [inventory_id, declared_complete]}
+                - {properties: {action: {const: retain}}, required: [reference_id, kind, content_sha256, expected_revision]}
+                - {properties: {action: {const: release}}, required: [reference_id, evidence_sha256, expected_revision]}
+      responses:
+        '401':
+          description: Authentication required.
+        '415':
+          description: The request requires an application/json content type.
+        '422':
+          description: JSON could not be decoded as the requested type.
+        '200': {description: Updated inventory}
+        '400': {description: Invalid retention request}
+        '403': {description: Management access denied}
+        '404': {description: Key or feature unavailable}
+        '409': {description: Retention precondition failed}
+        '503': {description: Retention authority unavailable}
+  /api/v2/kms/keys/{id}/retirement:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    get:
+      summary: Read the key state and permanent retirement receipt
+      responses:
+        '401':
+          description: Authentication required.
+        '403':
+          description: Access denied.
+        '200': {description: Key identity with state and revision and nullable retirement receipt}
+        '404': {description: Key unavailable}
+    post:
+      summary: Retire metadata for an already destroyed and unreferenced native leaf
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, expected_revision, inventory_revision]
+              properties:
+                operation_id: {type: string}
+                expected_revision: {type: integer, minimum: 0}
+                inventory_revision: {type: integer, minimum: 0}
+      responses:
+        '401':
+          description: Authentication required.
+        '415':
+          description: The request requires an application/json content type.
+        '422':
+          description: JSON could not be decoded as the requested type.
+        '200': {description: Permanent retirement receipt}
+        '400': {description: Invalid retirement request}
+        '403': {description: Management access denied}
+        '404': {description: Key or feature unavailable}
+        '409': {description: Retirement precondition failed}
+        '503': {description: Retention authority unavailable}
+  /api/v2/kms/tenants:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants'
+  /api/v2/kms/tenants/{tenant}:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D'
+  /api/v2/kms/tenants/{tenant}/projects:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects'
+  /api/v2/kms/tenants/{tenant}/projects/{project}:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations~1%7Blocation%7D'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations~1%7Blocation%7D~1key-rings'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations~1%7Blocation%7D~1key-rings~1%7Bring%7D'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations~1%7Blocation%7D~1key-rings~1%7Bring%7D~1keys'
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/keys/{key}:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1projects~1%7Bproject%7D~1locations~1%7Blocation%7D~1key-rings~1%7Bring%7D~1keys~1%7Bkey%7D'
+  /api/v2/kms/tenants/{tenant}/operations/{operation}:
+    $ref: 'kms_metadata_postgres_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1operations~1%7Boperation%7D'
+  /api/v2/kms/tenants/{tenant}/outbox/claim:
+    $ref: 'kms_metadata_postgres_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1outbox~1claim'
+  /api/v2/kms/tenants/{tenant}/outbox/{event}/ack:
+    $ref: 'kms_metadata_postgres_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1%7Btenant%7D~1outbox~1%7Bevent%7D~1ack'
+  /api/v2/kms/keys/{id}/raw-encrypt:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Encrypt with a selected raw AES-GCM key version
+      description: Requires data-encrypt scope, domain access and retained invocation authority. The raw-purpose key fixes its AES size. A fresh 96-bit IV is generated by the service. Caller AAD is used verbatim. The response separates the ciphertext and full 128-bit tag.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RawGcmEncryptRequest'}
+      responses:
+        '200':
+          description: Standard raw AES-GCM ciphertext, IV and tag
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RawGcmBlob'}
+        '400': {description: "Invalid request or purpose, state, version or encryption budget denied"}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Required scope or domain denied}
+        '404': {description: Key unavailable}
+        '413': {description: Request body or input limit exceeded}
+        '503': {description: "Custody, audit, retained authority or storage unavailable"}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+  /api/v2/kms/keys/{id}/raw-decrypt:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Authenticate and decrypt raw AES-GCM bytes with a selected version
+      description: Requires data-decrypt scope and domain access. IV, full tag and original binary AAD are required. Functional rejections share the opaque error response and existing response floor.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RawGcmDecryptRequest'}
+      responses:
+        '200':
+          description: Exact recovered bytes
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RawGcmPlaintext'}
+        '400': {description: Opaque authentication or decryption rejection}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Required scope denied}
+        '413': {description: Transport request body limit exceeded}
+        '503': {description: Admission or authorization dependency unavailable}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+  /api/v2/kms/keys/{id}/symmetric-encrypt:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Encrypt with a managed AES-256-GCM key and fresh service nonce
+      description: Requires data-encrypt scope, domain access and retained invocation authority. The Symmetric purpose is distinct from hybrid envelopes and MAC keys. Every invocation is reserved before encryption.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ManagedAesEncryptRequest'}
+      responses:
+        '200':
+          description: Authenticated managed AES blob with exact key and version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ManagedAesBlob'}
+        '400': {description: "Invalid request or purpose, state, version or encryption budget denied"}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Required scope or domain denied}
+        '404': {description: Key unavailable}
+        '413': {description: "Request body, plaintext or AAD exceeds limit"}
+        '503': {description: "Custody, retained usage authority, storage or admission unavailable"}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+  /api/v2/kms/keys/{id}/symmetric-decrypt:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Recover bytes from a managed AES blob under its retained version
+      description: Requires data-decrypt scope and domain access. Format, key, domain, version and caller AAD are bound. Functional errors use the same opaque response and the existing response floor. Encryption budget exhaustion preserves authorized historical reads.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ManagedAesDecryptRequest'}
+      responses:
+        '200':
+          description: Exact recovered bytes
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ManagedAesPlaintext'}
+        '400':
+          description: Opaque decryption rejection
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: {const: operation failed}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Required data-decrypt scope denied}
+        '413': {$ref: '#/components/responses/RequestBody413'}
+        '503': {description: "Authentication authority, audit, rate capacity or admission unavailable"}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+  /api/v2/kms/keys/{id}/mac-sign:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Compute a full HMAC tag using the current primary
+      description: Requires mac-sign scope and domain access. Keys have the immutable Mac purpose and one fixed SHA-224, SHA-256, SHA-384 or SHA-512 algorithm. Exact decoded message bytes are authenticated.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MacSignRequest'}
+      responses:
+        '200':
+          description: Computed tag and exact version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MacTag'}
+        '400': {description: Invalid request}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Required mac-sign scope denied}
+        '404': {description: "MAC key unavailable including wrong purpose, domain or state"}
+        '413': {description: Request body or decoded MAC payload exceeds limit}
+        '503': {description: "Custody, storage, authority or admission unavailable"}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+  /api/v2/kms/keys/{id}/mac-verify:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Verify a full HMAC tag with its exact retained version
+      description: Requires mac-verify scope and domain access. Verification uses secret key material. Invalid tags return valid false for an available version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MacVerifyRequest'}
+      responses:
+        '200':
+          description: Verification decision for the named version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MacVerification'}
+        '400': {description: Invalid request including truncated tags or version zero}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: Required mac-verify scope denied}
+        '404': {description: "MAC key unavailable including wrong purpose, domain, version or state"}
+        '413': {description: Request body or decoded MAC payload exceeds limit}
+        '503': {description: "Custody, storage, authority or admission unavailable"}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+  /api/v2/kms/keys/{id}/sign-message:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Sign original message bytes with the active pure message-signing version
+      description: Requires signing scope and key-domain access. Hex-decoded messages are limited to 65536 bytes. Empty messages are accepted. The optional slh-signing build additionally permits pure SLH-DSA-SHA2-128s with fixed empty context, no prehash, 7856-byte signatures and two admitted software jobs per process (no queue). Other builds reject that profile. The input is the original message. Ed25519ph and Ed25519ctx are unsupported.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message_hex]
+              properties:
+                message_hex: {type: string, pattern: '^(?:[a-fA-F0-9]{2})*$', maxLength: 131072}
+      responses:
+        '200':
+          description: Pure Ed25519 64-byte signature encoded as hex
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, key_version, signature_hex, signed_at]
+                properties:
+                  key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+                  key_version: {type: integer, minimum: 1}
+                  signature_hex: {type: string, pattern: '^[0-9a-f]{128}$'}
+                  signed_at: {type: string, format: date-time}
+        '400': {description: "Invalid hex, wrong purpose or unavailable signing operation"}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: "Scope, domain or state authorization denied"}
+        '413': {description: Request body or decoded message exceeds bound}
+        '415': {$ref: '#/components/responses/UnsupportedMedia415'}
+        '422': {description: Malformed JSON or unknown fields}
+        '503': {$ref: '#/components/responses/AdmissionUnavailable503'}
+        '504': {$ref: '#/components/responses/RequestDeadline504'}
+
+  /api/v2/kms/keys/{id}/asymmetric-decrypt:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Decrypt an external RSA-3072 OAEP ciphertext using the specified version
+      description: Requires asymmetric-decrypt scope and access to the key domain. The software profile uses SHA-256 for OAEP and MGF1 with an empty label. Conditional credentials are unsupported.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [key_version, ciphertext_hex]
+              properties:
+                key_version: {type: integer, minimum: 1, maximum: 4294967295}
+                ciphertext_hex: {type: string, minLength: 768, maxLength: 768, pattern: '^[a-fA-F0-9]{768}$'}
+      responses:
+        '200':
+          description: Up to 318 recovered bytes encoded as lowercase hex
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [plaintext_hex]
+                properties:
+                  plaintext_hex: {type: string, maxLength: 636, pattern: '^(?:[0-9a-f]{2})*$'}
+        '400': {description: Operation failed}
+        '401': {description: Credential unavailable}
+        '403': {description: Permission denied}
+        '429': {description: Request limit reached}
+        '503': {description: Required service unavailable}
+
+  /api/v2/kms/key-creation-operations/{operation}:
+    parameters:
+      - name: operation
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$'}
+    get:
+      summary: Inspect a general native key creation reservation
+      description: Requires current manage scope and access to the original parent and domain. The operation value is the original Idempotency-Key, scoped to the current credential identity. Reserved includes saved material awaiting confirmation or publication. Completed records successful creation publication; activation and current key availability follow the normal lifecycle. This read preserves the operation ledger. Cancellation is unsupported for this workflow.
+      responses:
+        '200':
+          description: Durable creation status observed for the requesting principal
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [operation_id, operation_type, status, cancellation_supported, result]
+                properties:
+                  operation_id: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$'}
+                  operation_type: {const: native-key-creation}
+                  status: {enum: [reserved, completed]}
+                  cancellation_supported: {const: false}
+                  result:
+                    oneOf:
+                      - {type: 'null'}
+                      - type: object
+                        additionalProperties: false
+                        required: [key_id]
+                        properties:
+                          key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+                allOf:
+                  - if: {properties: {status: {const: reserved}}}
+                    then: {properties: {result: {type: 'null'}}}
+                    else: {properties: {result: {type: object}}}
+        '400': {description: Invalid operation ID}
+        '401': {description: Credential inactive}
+        '403': {description: 'Current scope, domain, parent or inherited policy denied'}
+        '404': {description: No retained operation for this credential identity}
+        '503': {description: 'Catalog or current authority unavailable, or unsupported backend'}
+
+  /api/v2/kms/keys/{id}/sign-digest:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    post:
+      summary: Sign a single precomputed digest using the active signing version
+      description: Requires signing scope and key-domain access. P-256 and secp256k1 accept SHA-256 and P-384 accepts SHA-384. RSA-PSS-3072/SHA256 and RSA-PKCS1-3072/SHA256 accept exactly one SHA-256 digest. RSA-PSS uses MGF1-SHA256 and a 32-byte salt. RSA signatures are 384 raw bytes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [digest_hex]
+              properties:
+                digest_hex: {type: string, pattern: '^(?:[a-fA-F0-9]{64}|[a-fA-F0-9]{96})$'}
+      responses:
+        '415':
+          description: The request requires an application/json content type.
+        '422':
+          description: JSON could not be decoded as the requested type.
+        '200':
+          description: ECDSA DER or fixed-width RSA signature in hex
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, key_version, signature_hex, signed_at]
+                properties:
+                  key_id: {type: string}
+                  key_version: {type: integer, minimum: 1}
+                  signature_hex: {type: string, pattern: '^[0-9a-f]+$'}
+                  signed_at: {type: string, format: date-time}
+        '400': {description: Invalid digest or signing key unavailable}
+        '401': {description: Credential unavailable}
+        '403': {description: Scope or key domain denied}
+        '503': {description: Service unavailable}
+
+  /api/v2/kms/algorithms:
+    get:
+      summary: List native keystore algorithm contracts
+      description: Requires read scope. Optional external provider capabilities use their own boundaries.
+      responses:
+        '200':
+          description: Existing native algorithms and their operation semantics
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [scope, algorithms]
+                additionalProperties: false
+                properties:
+                  scope: {const: native-keystore}
+                  algorithms:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, purposes, format, operations, generation]
+                      properties:
+                        id: {type: string}
+                        purposes: {type: array, items: {type: string}}
+                        format: {type: string}
+                        operations: {type: array, items: {type: string}}
+                        public_key_formats: {type: array, uniqueItems: true, items: {type: string}}
+                        generation: {type: boolean}
+        '401':
+          $ref: '#/components/responses/AuthError401'
+        '403':
+          description: Required read scope denied
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
+  /api/v2/kms/keys/{id}/versions/{version}/public-key:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+      - {name: version, in: path, required: true, schema: {type: integer, minimum: 1, maximum: 4294967295}}
+      - {name: checksum, in: query, required: false, schema: {type: string, enum: [crc32c]}}
+    get:
+      summary: Export the public key of a retained signing or asymmetric-decryption version
+      parameters:
+        - {name: format, in: query, schema: {type: string, enum: [raw, spki-der, spki-pem]}}
+      description: Requires read scope and domain access. Enabled versions of active or rotated keys. RSA-3072 signing and OAEP public keys support SPKI DER (default) and PEM. ML-DSA and pure Ed25519 default to raw. ECDSA supports DER (default) and PEM. Ed25519 also supports DER and PEM. SHA-256 covers the decoded raw or DER bytes, or the exact ASCII PEM text including its final newline.
+      responses:
+        '200':
+          description: Historical or current public key
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, version, purpose, algorithm, format, encoding, public_key_bytes, sha256]
+                properties:
+                  crc32c: {type: integer, minimum: 0, maximum: 4294967295, description: CRC-32C of the exact exported bytes when requested.}
+                  key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+                  version: {type: integer, minimum: 1}
+                  purpose: {enum: [asymmetric-sign, asymmetric-decrypt]}
+                  algorithm: {enum: [ml-dsa-65, ml-dsa-87, ec-sign-p256-sha256, ec-sign-p384-sha384, ec-sign-secp256k1-sha256, rsa-sign-pss-3072-sha256, rsa-sign-pkcs1-3072-sha256, ec-sign-ed25519, slh-dsa-sha2-128s, rsa-decrypt-oaep-3072-sha256]}
+                  format: {enum: [RFC-8032-raw, FIPS-204-raw, FIPS-205-raw, SubjectPublicKeyInfo-DER, SubjectPublicKeyInfo-PEM]}
+                  encoding: {enum: [hex, pem]}
+                  public_key_hex: {type: string, pattern: '^[0-9a-f]+$'}
+                  public_key_bytes: {enum: [32, 44, 113, 1952, 1974, 2726, 2592, 2614, 3595, 91, 120, 178, 215, 422, 625, 88, 174]}
+                  public_key_pem: {type: string, minLength: 113, maxLength: 3595}
+                  sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+                allOf:
+                  - if: {properties: {algorithm: {const: rsa-decrypt-oaep-3072-sha256}}}
+                    then: {properties: {purpose: {const: asymmetric-decrypt}}}
+                    else: {properties: {purpose: {const: asymmetric-sign}}}
+                oneOf:
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: rsa-decrypt-oaep-3072-sha256}, format: {const: SubjectPublicKeyInfo-DER}, encoding: {const: hex}, public_key_bytes: {const: 422}, public_key_hex: {minLength: 844, maxLength: 844}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: rsa-decrypt-oaep-3072-sha256}, format: {const: SubjectPublicKeyInfo-PEM}, encoding: {const: pem}, public_key_bytes: {const: 625}, public_key_pem: {minLength: 625, maxLength: 625}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ec-sign-ed25519}, encoding: {const: hex}, format: {const: RFC-8032-raw}, public_key_bytes: {const: 32}, public_key_hex: {minLength: 64, maxLength: 64}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ec-sign-ed25519}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 44}, public_key_hex: {minLength: 88, maxLength: 88}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: ec-sign-ed25519}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 113}, public_key_pem: {minLength: 113, maxLength: 113}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: slh-dsa-sha2-128s}, encoding: {const: hex}, format: {const: FIPS-205-raw}, public_key_bytes: {const: 32}, public_key_hex: {minLength: 64, maxLength: 64}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: slh-dsa-sha2-128s}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 50}, public_key_hex: {minLength: 100, maxLength: 100}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: slh-dsa-sha2-128s}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 122}, public_key_pem: {minLength: 122, maxLength: 122}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ml-dsa-65}, encoding: {const: hex}, format: {const: FIPS-204-raw}, public_key_bytes: {const: 1952}, public_key_hex: {minLength: 3904, maxLength: 3904}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ml-dsa-65}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 1974}, public_key_hex: {minLength: 3948, maxLength: 3948}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: ml-dsa-65}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 2726}, public_key_pem: {minLength: 2726, maxLength: 2726}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ml-dsa-87}, encoding: {const: hex}, format: {const: FIPS-204-raw}, public_key_bytes: {const: 2592}, public_key_hex: {minLength: 5184, maxLength: 5184}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ml-dsa-87}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 2614}, public_key_hex: {minLength: 5228, maxLength: 5228}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: ml-dsa-87}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 3595}, public_key_pem: {minLength: 3595, maxLength: 3595}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: rsa-sign-pss-3072-sha256}, purpose: {const: asymmetric-sign}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 422}, public_key_hex: {minLength: 844, maxLength: 844}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: rsa-sign-pss-3072-sha256}, purpose: {const: asymmetric-sign}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 625}, public_key_pem: {minLength: 625, maxLength: 625}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: rsa-sign-pkcs1-3072-sha256}, purpose: {const: asymmetric-sign}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 422}, public_key_hex: {minLength: 844, maxLength: 844}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: rsa-sign-pkcs1-3072-sha256}, purpose: {const: asymmetric-sign}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 625}, public_key_pem: {minLength: 625, maxLength: 625}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ec-sign-p256-sha256}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 91}, public_key_hex: {minLength: 182, maxLength: 182}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ec-sign-secp256k1-sha256}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 88}, public_key_hex: {minLength: 176, maxLength: 176}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: ec-sign-p256-sha256}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 178}, public_key_pem: {minLength: 178, maxLength: 178}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: ec-sign-secp256k1-sha256}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 174}, public_key_pem: {minLength: 174, maxLength: 174}}
+                  - required: [public_key_hex]
+                    not: {required: [public_key_pem]}
+                    properties: {algorithm: {const: ec-sign-p384-sha384}, encoding: {const: hex}, format: {const: SubjectPublicKeyInfo-DER}, public_key_bytes: {const: 120}, public_key_hex: {minLength: 240, maxLength: 240}}
+                  - required: [public_key_pem]
+                    not: {required: [public_key_hex]}
+                    properties: {algorithm: {const: ec-sign-p384-sha384}, encoding: {const: pem}, format: {const: SubjectPublicKeyInfo-PEM}, public_key_bytes: {const: 215}, public_key_pem: {minLength: 215, maxLength: 215}}
+        '400':
+          description: Unsupported public key format
+        '401':
+          $ref: '#/components/responses/AuthError401'
+        '403':
+          description: Required read scope denied
+        '404':
+          description: Public key unavailable, including wrong purpose, domain, state or version
+        '503':
+          description: Storage, malformed public bytes, authorization authority or admission unavailable
   /api/v1/revocations/keys/{id}:
     parameters:
       - name: id
@@ -227,21 +1174,47 @@ paths:
     get:
       summary: Inspect retained revocation for keys
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200': {description: Operation status}
         '400': {description: Invalid request}
         '401': {description: Unauthorized}
         '403': {description: Forbidden}
         '404': {description: Unknown operation or target}
-        '503': {description: Authority unavailable}
+        '503':
+          description: Authority unavailable or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
     put:
       summary: Submit retained revocation for keys
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200': {description: Operation status}
         '400': {description: Invalid request}
         '401': {description: Unauthorized}
         '403': {description: Forbidden}
         '404': {description: Unknown operation or target}
-        '503': {description: Authority unavailable}
+        '503':
+          description: Authority unavailable or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
         '202': {description: Durably accepted}
 
   /api/v1/revocations/credentials/{id}:
@@ -253,27 +1226,59 @@ paths:
     get:
       summary: Inspect retained revocation for credentials
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200': {description: Operation status}
         '400': {description: Invalid request}
         '401': {description: Unauthorized}
         '403': {description: Forbidden}
         '404': {description: Unknown operation or target}
-        '503': {description: Authority unavailable}
+        '503':
+          description: Authority unavailable or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
     put:
       summary: Submit retained revocation for credentials
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200': {description: Operation status}
         '400': {description: Invalid request}
         '401': {description: Unauthorized}
         '403': {description: Forbidden}
         '404': {description: Unknown operation or target}
-        '503': {description: Authority unavailable}
+        '503':
+          description: Authority unavailable or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
 
   /:
     get:
       summary: Dashboard HTML
       security: []
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Dashboard page
           content:
@@ -296,11 +1301,47 @@ paths:
                   status:
                     type: string
                     enum: [ok]
+                  root_custody:
+                    type: object
+                    additionalProperties: false
+                    required: [provider, non_exportable, physical_hardware_validated, hardware_backed, protection]
+                    properties:
+                      provider: {type: string, enum: [pkcs11-v1, openbao-transit-v1]}
+                      non_exportable: {const: true}
+                      physical_hardware_validated: {const: false}
+                      hardware_backed: {type: boolean}
+                      protection: {type: string, enum: [device, external-software]}
+                    allOf:
+                      - if:
+                          properties: {provider: {const: openbao-transit-v1}}
+                          required: [provider]
+                        then:
+                          properties:
+                            hardware_backed: {const: false}
+                            protection: {const: external-software}
+                        else:
+                          properties:
+                            protection: {const: device}
+        '503':
+          description: Required custody or revocation history is unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string}
 
   /api/status:
     get:
       summary: System status (global admin only)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: System status
           content:
@@ -320,6 +1361,12 @@ paths:
     get:
       summary: System metrics (global admin only)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Metrics
           content:
@@ -335,6 +1382,15 @@ paths:
     get:
       summary: List keys (filtered by domain scope)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          description: Admission, credential/catalog/custody/audit unavailability, a completed reservation missing its material, or unsupported distributed provisioning. An unknown mutation outcome must be retried only with the same operation identity after recovery.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
         '200':
           description: Key list
           content:
@@ -347,6 +1403,13 @@ paths:
           $ref: '#/components/responses/AuthError401'
     post:
       summary: Generate a new key
+      description: Headerless requests retain legacy behavior. An optional Idempotency-Key qualifies only the native default-suite DataEncrypting profile under an active native KEK with single-writer file metadata. Matching retries by the same current credential return one pending/retained identity. Name, parent or policy conflicts return 409; missing completed material is not regenerated. Other key types, explicit suites and distributed provisioning are not covered by this opt-in profile. Current manage/domain/parent authorization and required audit still apply. Native catalog-attached backup is required to retain the operation ledger.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Exactly one value for one logical creation operation. Retain and reuse it with the same credential identity and request after an unknown outcome.
+          schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]+$'}
       requestBody:
         required: true
         content:
@@ -354,16 +1417,24 @@ paths:
             schema:
               $ref: '#/components/schemas/GenerateKeyReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '201':
           description: Key generated
           content:
             application/json:
               schema:
                 type: object
+                additionalProperties: false
                 required: [key_id]
                 properties:
                   key_id:
                     type: string
+                    pattern: '^[0-9a-f]{32}$'
         '400':
           description: Invalid request
           content:
@@ -378,10 +1449,508 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+        '409':
+          description: Idempotency-Key conflicts with the original request, or the reserved identity has been withdrawn.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+        '507':
+          description: Bounded native creation reservation/catalog capacity exhausted.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
         '415':
           $ref: '#/components/responses/UnsupportedMedia415'
         '422':
           $ref: '#/components/responses/UnprocessableEntity422'
+
+  /api/v2/kms/keys/{id}/versions/{version}/state:
+    post:
+      summary: Reversibly disable or enable a native version (manage scope)
+      description: Requires an active key and retained non-destroyed version. Shares the primary revision with selection and rotation. A matching current-revision no-op succeeds; stale requests conflict. Disabling the primary leaves its pointer intact and denies new use. Re-enable cannot undo revocation or destruction. Single-instance single-writer atomicity only; parent unwrap checks use loaded snapshots. Older writers must not modify adopted records. Ordinary rollback is not protected.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+        - { name: version, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 4294967295 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [disabled, expected_revision]
+              properties:
+                disabled: { type: boolean }
+                expected_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+      responses:
+        '200':
+          description: Committed version enablement and shared primary revision
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, version, disabled, primary_revision]
+                properties:
+                  key_id: { type: string }
+                  version: { type: integer, minimum: 1, maximum: 4294967295 }
+                  disabled: { type: boolean }
+                  primary_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Management scope or key-state authorization denied }
+        '404': { description: Key unavailable in caller domain }
+        '409': { description: Stale revision or ineligible version }
+        '413': { $ref: '#/components/responses/RequestBody413' }
+        '429': { description: Rate budget exceeded }
+        '503':
+          description: Storage, history integrity or revision exhaustion failure or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '504': { $ref: '#/components/responses/RequestDeadline504' }
+
+  /api/v2/kms/keys/{id}/rotate:
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[0-9a-f]{32}$
+    post:
+      summary: Rotate a native key at an expected revision (manage scope)
+      description: Creates one enabled version and selects it atomically in the single-writer
+        backend. The expected revision is checked before secret generation under the
+        key mutation lock. Duplicate or stale attempts return 409, including after restart;
+        read primary metadata to reconcile an unknown outcome. This is not a durable
+        scheduler or an operation-result ledger. Existing unconditional rotation is
+        unchanged. Older writers and restored snapshots do not preserve this guarantee.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - expected_revision
+              properties:
+                expected_revision:
+                  type: integer
+                  minimum: 0
+                  maximum: 18446744073709551615
+      responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '200':
+          description: New version and committed revision from the atomic mutation
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - key_id
+                - version
+                - primary_revision
+                properties:
+                  key_id:
+                    type: string
+                  version:
+                    type: integer
+                    minimum: 1
+                    maximum: 4294967295
+                  primary_revision:
+                    type: integer
+                    minimum: 0
+                    maximum: 18446744073709551615
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Management scope or key-state authorization denied
+        '404':
+          description: Key unavailable in caller domain
+        '409':
+          description: Stale revision or inactive key
+        '429':
+          description: Rate budget exceeded
+        '503':
+          description: Storage, history integrity or revision exhaustion failure or
+            global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint
+                only.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+
+  /api/v2/kms/keys/{id}/versions/{version}/destruction:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+      - { name: version, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 4294967295 } }
+    get:
+      summary: Read the latest native version destruction request (read scope, opt-in Linux)
+      description: Requires CITADEL_ENABLE_VERSION_DESTRUCTION=1. Returns destruction null before registration. Current credential and domain authorization apply.
+      responses:
+        '400':
+          description: Malformed request or path parameter.
+        '200':
+          description: Latest destruction request or null.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VersionDestructionResponse' }
+        '401': { description: Authentication required }
+        '403': { description: Read or domain permission denied }
+        '404': { description: Key or feature unavailable }
+        '409': { description: Version unavailable }
+        '429': { description: Rate budget exceeded }
+        '503': { description: Storage or authority unavailable }
+        '504': { $ref: '#/components/responses/RequestDeadline504' }
+    post:
+      summary: Schedule, separately approve, restore or explicitly execute native version destruction
+      description: >
+        Opt-in single-writer Linux operation requiring manage scope, independent
+        revocation/checkpoint authority and supported native leaf material. Schedule
+        disables the target and reserves a revision with at least 24 hours for review.
+        Approval requires a different current credential and exact retention clearance.
+        Restore before deadline leaves material disabled. Explicit execution after
+        deadline reauthorizes both original identities and confirms retention clearance
+        again, checks live native dependencies, retains permanent version denial and
+        publishes the destroyed marker. Operator clearance covers known retained copies.
+        The service cannot discover unreported external ciphertext or archives.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [action, operation_id, expected_revision, destroy_at, retention_clearance_id]
+                  properties:
+                    action: { const: schedule }
+                    operation_id: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
+                    expected_revision: { type: integer, minimum: 0 }
+                    destroy_at: { type: string, format: date-time }
+                    retention_clearance_id: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
+                - type: object
+                  additionalProperties: false
+                  required: [action, operation_id, scheduled_revision, retention_clearance_id, retained_dependencies_cleared]
+                  properties:
+                    action: { type: string, enum: [approve, execute] }
+                    operation_id: { type: string, minLength: 1, maxLength: 128 }
+                    scheduled_revision: { type: integer, minimum: 1 }
+                    retention_clearance_id: { type: string, minLength: 1, maxLength: 128 }
+                    retained_dependencies_cleared: { const: true }
+                - type: object
+                  additionalProperties: false
+                  required: [action, operation_id, scheduled_revision]
+                  properties:
+                    action: { const: restore }
+                    operation_id: { type: string, minLength: 1, maxLength: 128 }
+                    scheduled_revision: { type: integer, minimum: 1 }
+      responses:
+        '415':
+          description: The request requires an application/json content type.
+        '422':
+          description: JSON could not be decoded as the requested type.
+        '200':
+          description: Durable lifecycle result or exact retained retry result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VersionDestructionResponse' }
+        '400': { description: Invalid request JSON }
+        '401': { description: Authentication required }
+        '403': { description: "Current manager, original requester, approver, domain or policy denied" }
+        '404': { description: Key or feature unavailable }
+        '409': { description: "Revision, identity, retention, deadline, approval, lifecycle, provider or live dependency gate failed" }
+        '413': { $ref: '#/components/responses/RequestBody413' }
+        '429': { description: Rate budget exceeded }
+        '503': { description: "Storage, audit or authority unavailable" }
+        '504': { $ref: '#/components/responses/RequestDeadline504' }
+
+  /api/v2/kms/keys/{id}/rotation-schedule/cancel:
+    post:
+      summary: Cancel the exact pending rotation for a domain-managed key
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, scheduled_revision]
+              properties:
+                operation_id: { type: string }
+                scheduled_revision: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Cancelled schedule, including exact retries.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RotationScheduleResponse' }
+        '400': { description: Invalid cancellation request }
+        '401': { description: Authentication required }
+        '403': { description: Domain management permission required }
+        '404': { description: Key unavailable or scheduler disabled }
+        '409': { description: "Operation or revision mismatch, or already completed or blocked" }
+        '503': { description: Authority or storage unavailable }
+
+  /api/v2/kms/keys/{id}/rotation-schedule:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+    get:
+      summary: Read the latest explicit rotation schedule (read scope, opt-in)
+      description: Requires CITADEL_ENABLE_SCHEDULED_ROTATION=1. Returns schedule null before the first submission. Only the latest per-key record is retained.
+      responses:
+        '200':
+          description: Latest pending, completed or blocked schedule, or null.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RotationScheduleResponse' }
+        '401': { description: Authentication required or credential inactive }
+        '403': { description: Read permission required }
+        '404': { description: Key unavailable in caller domain or scheduled rotation disabled }
+        '429': { description: Rate budget exceeded }
+        '503': { description: "Storage, audit, credential or revocation authority unavailable, or admission capacity exhausted" }
+        '504': { $ref: '#/components/responses/RequestDeadline504' }
+    post:
+      summary: Submit an explicit version rotation or software recurrence (manage scope, opt-in)
+      description: >
+        Requires CITADEL_ENABLE_SCHEDULED_ROTATION=1. The same issuer, operation ID,
+        expected revision, timestamp and optional period replay the retained result. Acceptance consumes
+        a primary revision; due execution creates one version and commits its result
+        atomically. Current issuer permission, Domain and StateEnforcer checks are
+        repeated before every execution. Temporary authority outages leave work pending.
+        An optional positive period keeps the policy pending and stores the next anchored
+        deadline with each new version. Missed slots produce one rotation per observed
+        due execution. Software single-writer custody is required for recurrence.
+        A blocked result is HTTP 200 with schedule.status blocked and generates no
+        version. Only the latest operation per key is retained. Single-writer scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operation_id, expected_revision, rotate_at]
+              properties:
+                operation_id: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.-]+$' }
+                expected_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+                rotate_at: { type: string, format: date-time }
+                period_seconds:
+                  type: [integer, 'null']
+                  minimum: 1
+                  maximum: 18446744073709551615
+                  description: Optional software single-writer recurrence in whole seconds. Omission preserves one-shot execution. Next deadlines follow the initial anchor and skip missed slots.
+      responses:
+        '200':
+          description: Durable latest schedule or exact replay, including a terminal outcome.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RotationScheduleResponse' }
+        '400': { description: Invalid JSON request }
+        '401': { description: Authentication required or credential inactive }
+        '403': { description: Manage permission or StateEnforcer authorization denied }
+        '404': { description: Key unavailable in caller domain or scheduled rotation disabled }
+        '409': { description: "Conflicting operation, invalid identity, stale revision or inactive key" }
+        '413': { $ref: '#/components/responses/RequestBody413' }
+        '429': { description: Rate budget exceeded }
+        '503': { description: "Storage, audit, credential or revocation authority unavailable, revision exhaustion or admission capacity exhausted" }
+        '504': { $ref: '#/components/responses/RequestDeadline504' }
+
+  /api/v2/kms/keys/{id}/primary:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+    get:
+      summary: Get selected primary and primary revision (read scope)
+      responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '200':
+          description: Public primary metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, version, primary_revision]
+                properties:
+                  key_id: { type: string }
+                  version: { type: integer, minimum: 1, maximum: 4294967295 }
+                  primary_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        '401': { description: Authentication required }
+        '403': { description: Read scope required }
+        '404': { description: Key unavailable in caller domain }
+        '429': { description: Rate budget exceeded }
+        '503':
+          description: Storage unavailable or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+    post:
+      summary: Select an existing native primary (manage scope)
+      description: Active key and retained enabled non-destroyed version with matching native purpose and algorithm required. Compare-and-set revision covers primary changes, version enablement and rotation. Matching current-revision retries are no-ops; stale revisions conflict. Atomicity is limited to one Keystore instance and a single-writer backend. This is not a general metadata revision. Older writers must not modify adopted records.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version, expected_revision]
+              properties:
+                version: { type: integer, minimum: 1, maximum: 4294967295 }
+                expected_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+      responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '200':
+          description: Selected primary and committed revision
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, version, primary_revision]
+                properties:
+                  key_id: { type: string }
+                  version: { type: integer, minimum: 1, maximum: 4294967295 }
+                  primary_revision: { type: integer, minimum: 0, maximum: 18446744073709551615 }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Management scope or key-state authorization denied }
+        '404': { description: Key unavailable in caller domain }
+        '409': { description: Stale revision or ineligible primary }
+        '429': { description: Rate budget exceeded }
+        '503':
+          description: Storage, history integrity or revision exhaustion failure or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+
+  /api/v2/kms/keys/{id}/versions:
+    get:
+      summary: List public native key version metadata (read scope)
+      description: Ascending version order. Opaque tokens are bound to the credential, domain scope and key, and expire on service restart. Concurrent rotations do not extend an existing listing; current reflects each read. Storage still loads the full native key history.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { name: page_token, in: query, schema: { type: string, minLength: 80, maxLength: 80 } }
+      responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '200':
+          description: Bounded page; null next_page_token indicates the last page
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [versions, next_page_token]
+                properties:
+                  next_page_token: { type: string, nullable: true }
+                  versions:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [key_id, version, created_at, current, inventory, disabled]
+                      properties:
+                        disabled: { type: boolean, description: Reversible version use denial; key-wide lifecycle still applies }
+                        key_id: { type: string }
+                        version: { type: integer }
+                        created_at: { type: string }
+                        current: { type: boolean }
+                        inventory: { $ref: '#/components/schemas/NativeVersionInventory' }
+        '400': { description: Invalid pagination or expired token }
+        '401': { $ref: '#/components/responses/AuthError401' }
+        '403': { description: Credential lacks read scope }
+        '404': { description: Key unavailable to this caller }
+        '503':
+          description: Key metadata unavailable or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+
+  /api/v2/kms/keys/{id}/versions/{version}:
+    get:
+      summary: Read public metadata for one native Citadel key version (read scope)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
+        - { name: version, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 4294967295 } }
+      responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '200':
+          description: Version metadata at the time of this read
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [key_id, version, created_at, current, inventory, disabled]
+                properties:
+                  disabled: { type: boolean, description: Reversible version use denial; key-wide lifecycle still applies }
+                  key_id: { type: string }
+                  version: { type: integer }
+                  created_at: { type: string }
+                  current: { type: boolean }
+                  inventory: { $ref: '#/components/schemas/NativeVersionInventory' }
+        '400': { description: Invalid path parameter }
+        '401': { $ref: '#/components/responses/AuthError401' }
+        '403': { description: Credential lacks read scope }
+        '404': { description: Key or version unavailable to this caller }
+        '503':
+          description: Key metadata unavailable or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
 
   /api/keys/{id}:
     parameters:
@@ -393,6 +1962,12 @@ paths:
     get:
       summary: Get key metadata
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Key metadata
           content:
@@ -424,6 +1999,12 @@ paths:
     post:
       summary: Activate a pending key
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Key activated
         '400':
@@ -453,6 +2034,12 @@ paths:
     post:
       summary: Rotate an active key
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Key rotated
         '400':
@@ -482,6 +2069,12 @@ paths:
                 reason:
                   type: string
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Key revoked
         '400':
@@ -505,6 +2098,12 @@ paths:
     post:
       summary: Destroy a revoked key (irreversible)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Key destroyed
         '400':
@@ -532,6 +2131,12 @@ paths:
             schema:
               $ref: '#/components/schemas/EncryptReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Encrypted blob
           content:
@@ -557,7 +2162,7 @@ paths:
     post:
       summary: Decrypt data
       description: |
-        All error paths return 400 "operation failed" — no distinction between
+        All error paths return 400 "operation failed" â€” no distinction between
         auth failure, wrong key, corrupted blob, or crypto failure. This prevents
         decrypt error oracles.
       requestBody:
@@ -567,6 +2172,12 @@ paths:
             schema:
               $ref: '#/components/schemas/DecryptReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Decrypted data
           content:
@@ -611,6 +2222,12 @@ paths:
             schema:
               $ref: '#/components/schemas/EncryptReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Encrypted blob
           content:
@@ -654,6 +2271,10 @@ paths:
                 aad: {type: string}
                 context: {type: string}
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
         '200':
           description: Replacement envelope for application-side conditional write
           content:
@@ -663,7 +2284,16 @@ paths:
         '401': {description: Unauthorized}
         '403': {description: Forbidden}
         '429': {description: Rate limited}
-        '503': {description: Authority unavailable}
+        '503':
+          description: Authority unavailable or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
 
   /api/v1/records/{record_id}/decrypt:
     parameters:
@@ -682,6 +2312,12 @@ paths:
             schema:
               $ref: '#/components/schemas/DecryptReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Decrypted data
           content:
@@ -706,6 +2342,210 @@ paths:
         '422':
           $ref: '#/components/responses/UnprocessableEntity422'
 
+  /api/v2/keys/{id}/records/{record_id}/encrypt:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+      - {name: record_id, in: path, required: true, schema: {type: string, minLength: 1}}
+    post:
+      summary: Encrypt a record using its enrolled X-Wing or experimental dual-provider binding
+      description: |
+        Available only on Linux with the kem-records feature and nonempty
+        CITADEL_KEM_BINDINGS. HQC additionally requires hqc-records. The
+        caller needs record-write scope and access to the bound key's domain.
+        Plaintext is limited to 524288 UTF-8 bytes; combined AAD and context
+        are limited to 65536 UTF-8 bytes. Store the returned record for reads.
+      x-citadel-feature: kem-records
+      x-citadel-runtime-gate: nonempty CITADEL_KEM_BINDINGS
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EncryptReq'}
+      responses:
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '200':
+          description: Encrypted provider-backed record
+          headers:
+            citadel-xwing-ciphertext-sha256:
+              description: SHA-256 of the X-Wing ciphertext for release authorization.
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+            citadel-hqc-ciphertext-sha256:
+              description: SHA-256 of the HQC ciphertext, present for a dual-provider binding.
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProviderRecord'}
+        '400': {description: Operation failed}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: "Scope, domain, key state or provider binding denied"}
+        '404': {description: Route unavailable when the build or runtime gate is disabled}
+        '413': {description: "Plaintext, associated strings or request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
+        '415': {$ref: '#/components/responses/UnsupportedMedia415'}
+        '422': {$ref: '#/components/responses/UnprocessableEntity422'}
+        '429': {description: Rate limited}
+        '503':
+          description: Credential authority, audit health or enrolled provider unavailable or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+
+  /api/v2/records/{record_id}/decrypt:
+    parameters:
+      - {name: record_id, in: path, required: true, schema: {type: string, minLength: 1}}
+    post:
+      summary: Read a provider-backed record
+      description: |
+        Available only on Linux with kem-records and nonempty CITADEL_KEM_BINDINGS.
+        Requires record-read scope and the bound domain. The record ID, AAD,
+        context, record format and provider versions must match the original
+        write. Dual-provider records require both providers to participate.
+      x-citadel-feature: kem-records
+      x-citadel-runtime-gate: nonempty CITADEL_KEM_BINDINGS
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProviderRecordRead'}
+      responses:
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '200':
+          description: Authenticated UTF-8 plaintext
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plaintext]
+                properties:
+                  plaintext: {type: string}
+        '400': {description: "Operation failed, including malformed JSON, mismatched record metadata or ciphertext"}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: "Scope, domain, key state or provider binding denied"}
+        '404': {description: Route unavailable when the build or runtime gate is disabled}
+        '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
+        '429': {description: Rate limited}
+        '503':
+          description: Credential authority, audit health or enrolled provider unavailable or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+
+  /api/v2/records/{record_id}/migrate/prepare:
+    parameters:
+      - {name: record_id, in: path, required: true, schema: {type: string, minLength: 1}}
+    post:
+      summary: Prepare a replacement provider-backed record for migration
+      description: |
+        Linux, kem-records and nonempty CITADEL_KEM_BINDINGS are required.
+        The caller needs both record-read and record-write scope. Source and
+        destination must be authorized in the same domain. A non-null candidate
+        is rejected. The server authenticates the source and seals a replacement
+        under the destination binding. It returns the replacement and release
+        ciphertext hashes for a later migrate call. The application retains the
+        source until migration verifies the candidate. A dual-provider source
+        cannot move to an X-Wing-only binding.
+      x-citadel-feature: kem-records
+      x-citadel-runtime-gate: nonempty CITADEL_KEM_BINDINGS
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProviderRecordMigration'}
+      responses:
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '202':
+          description: Prepared replacement; destination read verification is pending
+          headers:
+            citadel-xwing-ciphertext-sha256:
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+            citadel-hqc-ciphertext-sha256:
+              description: Present for a dual-provider destination binding.
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProviderRecord'}
+        '400': {description: "Operation failed, including malformed JSON or a supplied non-null candidate"}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: "Scope, domain, key state, binding or downgrade denied"}
+        '404': {description: Route unavailable when the build or runtime gate is disabled}
+        '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
+        '429': {description: Rate limited}
+        '503':
+          description: Credential authority, audit health or enrolled provider unavailable or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+
+  /api/v2/records/{record_id}/migrate:
+    parameters:
+      - {name: record_id, in: path, required: true, schema: {type: string, minLength: 1}}
+    post:
+      summary: Authenticate and verify a replacement provider-backed record
+      description: |
+        Linux, kem-records and nonempty CITADEL_KEM_BINDINGS are required.
+        Both record-read and record-write scope are required for the source and
+        destination in the same domain. Supply candidate to verify a prepared
+        replacement, or omit it to seal and verify a new replacement. The server
+        decrypts both source and replacement and compares their plaintext.
+        The caller must conditionally replace its stored source with the returned
+        record to preserve concurrent application edits. A dual-provider source
+        cannot move to an X-Wing-only binding.
+      x-citadel-feature: kem-records
+      x-citadel-runtime-gate: nonempty CITADEL_KEM_BINDINGS
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProviderRecordMigration'}
+      responses:
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '200':
+          description: Replacement record verified against the source plaintext
+          headers:
+            citadel-xwing-ciphertext-sha256:
+              description: Present when a new replacement is sealed in this call.
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+            citadel-hqc-ciphertext-sha256:
+              description: Present when a new dual-provider replacement is sealed in this call.
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProviderRecord'}
+        '400': {description: "Operation failed, including malformed JSON, invalid candidate or unequal plaintext"}
+        '401': {$ref: '#/components/responses/AuthError401'}
+        '403': {description: "Scope, domain, key state, binding or downgrade denied"}
+        '404': {description: Route unavailable when the build or runtime gate is disabled}
+        '413': {description: "Request body exceeds its limit. Actual body ceiling is 2097152 bytes; authentication and rate checks run first"}
+        '429': {description: Rate limited}
+        '503':
+          description: Credential authority, audit health or enrolled provider unavailable or global/credential request capacity exhausted.
+          headers:
+            Retry-After:
+              description: Present with value 1 for admission exhaustion; retry hint only.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+
   /api/keys/{id}/sign:
     parameters:
       - name: id
@@ -722,6 +2562,12 @@ paths:
             schema:
               $ref: '#/components/schemas/SignReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Signature
           content:
@@ -754,6 +2600,12 @@ paths:
             schema:
               $ref: '#/components/schemas/VerifyReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Verification result
           content:
@@ -788,6 +2640,12 @@ paths:
     get:
       summary: Get the public verifying key for a signing key
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Verifying key
           content:
@@ -818,6 +2676,12 @@ paths:
             schema:
               $ref: '#/components/schemas/AssertionIssueReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Issued assertion
           content:
@@ -851,6 +2715,12 @@ paths:
             schema:
               $ref: '#/components/schemas/AssertionVerifyReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Verification result
           content:
@@ -862,6 +2732,8 @@ paths:
                     type: boolean
         '400':
           description: Verification failed
+        '403':
+          description: Domain authorization denied or selected version disabled or destroyed
         '401':
           $ref: '#/components/responses/AuthError401'
         '415':
@@ -873,6 +2745,12 @@ paths:
     get:
       summary: Get threat posture (global admin only)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Threat assessment
           content:
@@ -894,6 +2772,12 @@ paths:
             schema:
               $ref: '#/components/schemas/ThreatEventReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Event recorded
         '400':
@@ -915,6 +2799,12 @@ paths:
     post:
       summary: Reset threat posture (global admin only)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Threat reset
         '401':
@@ -928,6 +2818,12 @@ paths:
     get:
       summary: Get active policies (global admin only)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Policy list
         '401':
@@ -939,6 +2835,12 @@ paths:
     post:
       summary: Trigger key expiry sweep (global admin only)
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Expiry results
         '401':
@@ -952,6 +2854,12 @@ paths:
     get:
       summary: List API keys
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: API key list
           content:
@@ -959,11 +2867,12 @@ paths:
               schema:
                 type: array
                 items:
-                  type: object
+                  $ref: '#/components/schemas/ApiKeyInfo'
         '401':
           $ref: '#/components/responses/AuthError401'
     post:
       summary: Create a new API key
+      description: Optional immutable validity windows apply to domain-scoped native v1 record and raw GCM credentials and require independent retained policy authority. Future credentials and expired credentials are denied. External expiry is checked at qualified record and raw GCM execution.
       requestBody:
         required: true
         content:
@@ -971,6 +2880,12 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateApiKeyReq'
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '201':
           description: API key created (plaintext returned ONCE)
           content:
@@ -978,17 +2893,21 @@ paths:
               schema:
                 type: object
                 properties:
-                  id:
+                  key_id:
                     type: string
-                  key:
+                  api_key:
                     type: string
-                    description: Plaintext key — shown once, never stored
+                    description: Plaintext key â€” shown once, never stored
                   name:
                     type: string
                   scopes:
                     type: array
                     items:
                       $ref: '#/components/schemas/Scope'
+                  warning:
+                    type: string
+        '422':
+          description: Malformed typed request or unsupported JSON fields
         '400':
           description: Invalid request (e.g. empty scopes)
           content:
@@ -1014,6 +2933,12 @@ paths:
     delete:
       summary: Revoke an API key
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: API key revoked
         '400':
@@ -1033,6 +2958,12 @@ paths:
     get:
       summary: Show current API key info
       responses:
+        '413':
+          $ref: '#/components/responses/RequestBody413'
+        '504':
+          $ref: '#/components/responses/RequestDeadline504'
+        '503':
+          $ref: '#/components/responses/AdmissionUnavailable503'
         '200':
           description: Current key info
           content:

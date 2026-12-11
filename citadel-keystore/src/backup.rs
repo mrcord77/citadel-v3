@@ -5,14 +5,16 @@
 //! Backup format:
 //! ```text
 //! magic[7]     = b"CTDLBAK"
-//! version[1]   = 0x01
+//! version[1]   = 0x01, 0x02 or 0x03
 //! timestamp[8] = u64 BE unix seconds
 //! nonce[12]    = random AES-GCM nonce
 //! ciphertext   = AES-256-GCM(CITADEL_MASTER_KEY, JSON(backup_payload))
 //! tag[16]      = GCM authentication tag (appended by aes-gcm crate)
 //! ```
 //!
-//! The payload is a JSON array of `KeyMetadata` objects. Wrapped key material
+//! Versions 1 and 2 contain key metadata. Version 2 binds the independent
+//! deployment authority. Version 3 also authenticates its native resource catalog
+//! and is restored through the fenced native recovery workflow. Wrapped key material
 //! (AES-encrypted or Citadel-envelope-encrypted) is safe to include — it cannot
 //! be decrypted without CITADEL_MASTER_KEY or the parent KEK's secret key.
 //!
@@ -40,9 +42,17 @@ use zeroize::Zeroizing;
 pub const BACKUP_MAGIC: &[u8; 7] = b"CTDLBAK";
 pub const BACKUP_VERSION: u8 = 0x01;
 const BOUND_VERSION: u8 = 2;
+const NATIVE_VERSION: u8 = 3;
+#[path = "native_backup.rs"]
+mod native;
+pub use native::{
+    create_native_backup, ensure_native_ready, publish_native_backup, restore_native_package,
+};
 
 fn key_domain(version: u8) -> &'static [u8] {
-    if version == BOUND_VERSION {
+    if version == NATIVE_VERSION {
+        b"citadel-native-backup-v3:"
+    } else if version == BOUND_VERSION {
         b"citadel-backup-v2:"
     } else {
         b"citadel-backup-v1:"
@@ -65,6 +75,8 @@ struct BackupPayload {
     schema_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     deployment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_catalog: Option<String>,
     created_at: Timestamp,
     keys: Vec<KeyMetadata>,
     key_count: usize,
@@ -93,6 +105,7 @@ pub fn create_backup(keys: &[KeyMetadata], master_key: &[u8; 32]) -> Result<Vec<
     let payload = BackupPayload {
         schema_version: u32::from(version),
         deployment: history.map(|h| h.deployment().to_owned()),
+        native_catalog: None,
         created_at: Timestamp::now(),
         keys: keys.to_vec(),
         key_count: keys.len(),
@@ -210,6 +223,9 @@ pub fn restore_inventory(
     master_key: &[u8; 32],
 ) -> Result<(Vec<KeyMetadata>, usize), String> {
     let payload = decrypt_backup(data, master_key)?;
+    if payload.native_catalog.is_some() {
+        return Err("use backup restore-native for a native recovery package".into());
+    }
     let history = current_history()?;
     if payload
         .deployment
@@ -219,13 +235,28 @@ pub fn restore_inventory(
         return Err("backup requires its independently retained revocation authority".into());
     }
     let total = payload.keys.len();
-    let keys: Vec<_> = payload
-        .keys
-        .into_iter()
-        .filter(|key| !history.as_ref().is_some_and(|h| h.blocks(key)))
-        .collect();
+    let keys = recover_standalone_keys(payload.keys, history.as_ref());
     let excluded = total - keys.len();
     Ok((keys, excluded))
+}
+
+// Whole-key revocation and retirement still exclude stale keys. A retained denial
+// for one version strips that version before filtering, preserving healthy siblings.
+pub(crate) fn recover_standalone_keys(
+    keys: Vec<KeyMetadata>,
+    history: Option<&crate::revocations::History>,
+) -> Vec<KeyMetadata> {
+    keys.into_iter()
+        .filter_map(|mut key| {
+            if let Some(history) = history {
+                history.apply_destroyed_versions(&mut key);
+                if history.blocks(&key) {
+                    return None;
+                }
+            }
+            Some(key)
+        })
+        .collect()
 }
 
 /// Create a backup using an explicit custody provider without exposing key
@@ -268,10 +299,25 @@ fn decrypt_backup(data: &[u8], master_key: &[u8; 32]) -> Result<BackupPayload, S
     let payload: BackupPayload = serde_json::from_value(decrypt_backup_value(data, master_key)?)
         .map_err(|e| format!("backup payload parse failed: {e}"))?;
     if payload.schema_version != u32::from(data[7])
-        || payload.deployment.is_some() != (data[7] == BOUND_VERSION)
+        || payload.deployment.is_some() != matches!(data[7], BOUND_VERSION | NATIVE_VERSION)
+        || payload.native_catalog.is_some() != (data[7] == NATIVE_VERSION)
         || payload.key_count != payload.keys.len()
     {
         return Err("inconsistent backup schema or key count".into());
+    }
+    if let Some(catalog) = &payload.native_catalog {
+        if catalog.len() > 16 * 1024 * 1024 {
+            return Err("native catalog exceeds its byte bound".into());
+        }
+        let catalog: serde_json::Value =
+            serde_json::from_str(catalog).map_err(|_| "invalid native catalog attachment")?;
+        native::validate_catalog(&catalog, &payload.keys)?;
+        native::validate_material(&payload.keys, master_key)?;
+        let history = current_history()?
+            .ok_or("native package requires its independently retained authority")?;
+        if payload.deployment.as_deref() != Some(history.deployment()) {
+            return Err("native package belongs to another revocation authority".into());
+        }
     }
     Ok(payload)
 }
@@ -291,7 +337,7 @@ fn decrypt_backup_value(data: &[u8], master_key: &[u8; 32]) -> Result<serde_json
 
     // Version.
     let version = data[7];
-    if !matches!(version, BACKUP_VERSION | BOUND_VERSION) {
+    if !matches!(version, BACKUP_VERSION | BOUND_VERSION | NATIVE_VERSION) {
         return Err(format!("unsupported backup version {version}"));
     }
 
@@ -335,6 +381,32 @@ fn decrypt_backup_value(data: &[u8], master_key: &[u8; 32]) -> Result<serde_json
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_schema_refuses_missing_catalog_before_any_restore() {
+        let master = [0x42; 32];
+        let payload = serde_json::json!({"schema_version":3,"deployment":"example", "created_at":Timestamp::now(),"keys":[],"key_count":0});
+        let package = encrypt_payload(&payload, &master, NATIVE_VERSION, 12345).unwrap();
+        let error = verify_backup(&package, &master).unwrap_err();
+        assert!(error.contains("inconsistent backup schema"));
+    }
+
+    #[test]
+    fn native_catalog_preflight_rejects_missing_or_unknown_structure() {
+        for invalid in [
+            serde_json::json!({"schema_version":3}),
+            serde_json::json!({"schema_version":3,"resources":{},"authority":"copied"}),
+            serde_json::json!({"schema_version":3,"resources":{},"handles":null}),
+            serde_json::json!({"schema_version":5,"resources":{}}),
+        ] {
+            assert!(native::validate_catalog(&invalid, &[]).is_err());
+        }
+        assert!(native::validate_catalog(
+            &serde_json::json!({"schema_version":2,"resources":{}}),
+            &[]
+        )
+        .is_ok());
+    }
 
     #[tokio::test]
     async fn rekey_retained_backup_preserves_binding_and_inner_secrets() {

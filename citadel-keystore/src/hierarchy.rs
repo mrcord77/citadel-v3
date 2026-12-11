@@ -42,6 +42,12 @@ pub enum KeyRole {
     /// Signing key — P361. Holds ML-DSA-65 (NIST FIPS 204) keypair seed.
     /// Wrapped by Kek. Cannot be a parent of any other key.
     SigningKey = 6,
+    /// Symmetric MAC key. A KEK wraps it and it cannot wrap other keys.
+    MacKey = 7,
+    /// Managed AES key. A KEK wraps it and it cannot wrap another key.
+    SymmetricKey = 8,
+    /// Asymmetric decryption leaf, wrapped by a KEK.
+    AsymmetricDecryptKey = 9,
 }
 
 impl KeyRole {
@@ -59,6 +65,9 @@ impl KeyRole {
             KeyRole::Dek => "Dek",
             KeyRole::HybridIdentityKey => "HybridIdentityKey",
             KeyRole::SigningKey => "SigningKey",
+            KeyRole::MacKey => "MacKey",
+            KeyRole::SymmetricKey => "SymmetricKey",
+            KeyRole::AsymmetricDecryptKey => "AsymmetricDecryptKey",
         }
     }
 
@@ -76,6 +85,9 @@ impl KeyRole {
                 | (KeyRole::Kek, KeyRole::Dek)
                 | (KeyRole::Kek, KeyRole::HybridIdentityKey)
                 | (KeyRole::Kek, KeyRole::SigningKey)
+                | (KeyRole::Kek, KeyRole::MacKey)
+                | (KeyRole::Kek, KeyRole::SymmetricKey)
+                | (KeyRole::Kek, KeyRole::AsymmetricDecryptKey)
         )
     }
 
@@ -94,7 +106,20 @@ impl From<KeyType> for KeyRole {
             KeyType::KeyEncrypting => KeyRole::Kek,
             KeyType::DataEncrypting => KeyRole::Dek,
             KeyType::HybridIdentity => KeyRole::HybridIdentityKey,
-            KeyType::Signing => KeyRole::SigningKey,
+            KeyType::Signing
+            | KeyType::MlDsa87
+            | KeyType::EcdsaP256
+            | KeyType::EcdsaP384
+            | KeyType::EcdsaSecp256k1
+            | KeyType::RsaPss3072Sha256
+            | KeyType::RsaPkcs13072Sha256
+            | KeyType::SlhDsaSha2128s
+            | KeyType::Ed25519 => KeyRole::SigningKey,
+            KeyType::Mac => KeyRole::MacKey,
+            KeyType::Symmetric | KeyType::RawAes128Gcm | KeyType::RawAes256Gcm => {
+                KeyRole::SymmetricKey
+            }
+            KeyType::RsaOaep3072Sha256 => KeyRole::AsymmetricDecryptKey,
         }
     }
 }
@@ -201,7 +226,11 @@ impl WrappingMode {
                 algorithm
             ),
             WrappingMode::HsmBacked { provider, key_ref } => {
-                format!("hsm:{}/{}", provider, key_ref)
+                if provider == "openbao-transit-v1" {
+                    format!("external-software:{}/{}", provider, key_ref)
+                } else {
+                    format!("hsm:{}/{}", provider, key_ref)
+                }
             }
         }
     }
@@ -256,6 +285,14 @@ pub fn validate_wrapping_graph(keys: &[KeyMetadata]) -> Vec<GraphViolation> {
     let by_id: HashMap<&str, &KeyMetadata> = keys.iter().map(|k| (k.id.as_str(), k)).collect();
 
     for key in keys {
+        // Compacted public tombstones retain identity and the original Domain,
+        // with no remaining wrapping material to classify as a live hierarchy.
+        if key.retirement.is_some()
+            && key.state == KeyState::Destroyed
+            && key.versions.iter().all(|version| version.is_destroyed())
+        {
+            continue;
+        }
         let role = KeyRole::from(key.key_type);
 
         // Get the current version's parent reference.

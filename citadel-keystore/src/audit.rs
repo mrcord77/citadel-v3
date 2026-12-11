@@ -19,9 +19,49 @@ mod audit_file;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum AuditAction {
     KeyGenerated,
+    KeyCreationConfirmed {
+        reservation: String,
+        recovered_existing: bool,
+    },
+    RetentionInventoryChanged {
+        inventory_revision: u64,
+        actor_key_id: String,
+    },
+    KeyMetadataRetired {
+        operation_id: String,
+        actor_key_id: String,
+        inventory_revision: u64,
+    },
     KeyActivated,
+    VersionEnablementChanged {
+        version: u32,
+        disabled: bool,
+        primary_revision: u64,
+    },
+    PrimarySelected {
+        previous_version: u32,
+        selected_version: u32,
+        primary_revision: u64,
+    },
     KeyRotated {
         new_version: u32,
+    },
+    RotationScheduled {
+        operation_id: String,
+        issuer_key_id: String,
+        scheduled_revision: u64,
+        rotate_at: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        period_seconds: Option<u64>,
+    },
+    RotationScheduleCancelled {
+        operation_id: String,
+        actor_key_id: String,
+        scheduled_revision: u64,
+    },
+    RotationScheduleBlocked {
+        operation_id: String,
+        reason: String,
     },
     KeyExpired {
         reason: String,
@@ -30,6 +70,13 @@ pub enum AuditAction {
         reason: String,
     },
     KeyDestroyed,
+    VersionDestructionChanged {
+        version: u32,
+        operation_id: String,
+        status: crate::types::VersionDestructionStatus,
+        actor_key_id: String,
+        primary_revision: u64,
+    },
     EncryptionPerformed {
         key_version: u32,
     },
@@ -38,6 +85,13 @@ pub enum AuditAction {
     },
     DecryptionFailed {
         key_version: u32,
+    },
+    ResourcePolicyEvaluated {
+        revision: u64,
+        sha256: String,
+        principal: String,
+        allowed: bool,
+        resources: Vec<String>,
     },
     PolicyRegistered {
         policy_id: String,
@@ -124,6 +178,27 @@ pub enum AuditAction {
     VerificationPerformed {
         key_version: u32,
         valid: bool,
+    },
+    /// Secret-dependent MAC use. Candidate tags and messages are omitted.
+    MacPerformed {
+        key_version: u32,
+        payload_bytes: usize,
+        verification: bool,
+        valid: Option<bool>,
+    },
+    RawGcmPerformed {
+        key_version: u32,
+        decryption: bool,
+        plaintext_bytes: usize,
+    },
+    RsaOaepPerformed {
+        key_version: u32,
+        plaintext_bytes: usize,
+    },
+    ManagedAesPerformed {
+        key_version: u32,
+        decryption: bool,
+        plaintext_bytes: usize,
     },
 }
 
@@ -223,6 +298,12 @@ pub trait AuditSinkSync: Send + Sync {
     /// Expose a latched sink failure to request/operation boundaries.
     fn check_health(&self) -> std::io::Result<()> {
         Ok(())
+    }
+
+    /// Inspect health for a status poll. Sinks with a blocking append lock can
+    /// return WouldBlock while a writer owns the chain.
+    fn poll_health(&self) -> std::io::Result<()> {
+        self.check_health()
     }
 
     /// Fallible append for sinks that can report storage failures. The default
@@ -408,18 +489,38 @@ impl IntegrityChainSink {
     }
 }
 
+impl ChainState {
+    fn check_health(&self) -> std::io::Result<()> {
+        if self.failed {
+            return Err(std::io::Error::other(
+                "audit append failed; operator recovery required",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl AuditSinkSync for IntegrityChainSink {
     fn check_health(&self) -> std::io::Result<()> {
         let state = self
             .state
             .lock()
             .map_err(|_| std::io::Error::other("audit chain lock poisoned"))?;
-        if state.failed {
-            return Err(std::io::Error::other(
-                "audit append failed; operator recovery required",
-            ));
-        }
+        state.check_health()?;
         self.inner.check_health()
+    }
+
+    fn poll_health(&self) -> std::io::Result<()> {
+        let state = self.state.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => {
+                std::io::Error::from(std::io::ErrorKind::WouldBlock)
+            }
+            std::sync::TryLockError::Poisoned(_) => {
+                std::io::Error::other("audit chain lock poisoned")
+            }
+        })?;
+        state.check_health()?;
+        self.inner.poll_health()
     }
 
     fn record(&self, event: AuditEvent) {
