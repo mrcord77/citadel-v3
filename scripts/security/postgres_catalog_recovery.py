@@ -48,7 +48,7 @@ def request(port, method, path, token, payload=None, operation=None):
         return response.status, body
 
 
-def run(api, output, cli=None, retained_checkpoint=False, retained_replay_checkpoint=False):
+def run(api, output, cli=None, retained_checkpoint=False, retained_replay_checkpoint=False, previous_api=None):
     results = dict(
         result="FAIL",
         started_utc=datetime.now(timezone.utc).isoformat(),
@@ -1076,7 +1076,7 @@ def run(api, output, cli=None, retained_checkpoint=False, retained_replay_checkp
                     expected=503,
                 )
                 sql(
-                    "UPDATE citadel_state.catalog_schema SET version=2 WHERE singleton=true"
+                    "UPDATE citadel_state.catalog_schema SET version=3 WHERE singleton=true"
                 )
                 check(
                     "supported schema restoration recovers exact committed metadata",
@@ -1219,6 +1219,28 @@ def run(api, output, cli=None, retained_checkpoint=False, retained_replay_checkp
                     check("same-generation payload replacement is detected and exact retained data recovers", call(protected, "GET", project, token_a) == current)
                     call(protected, "PATCH", project, token_a, uncertain, "checkpoint-publication")
                     check("recovery retry preserves one original receipt", sql("SELECT count(*) FROM citadel_state.catalog_operations WHERE operation_id='checkpoint-publication'") == "1")
+                if previous_api:
+                    # Versions 2 and 3 share a row layout; exercise the prior writer on these rows.
+                    sql("UPDATE citadel_state.catalog_schema SET version=2 WHERE singleton=true")
+                    with server_process(str(previous_api), second, env) as (previous, _):
+                        check("schema-v2 writer reads retained pre-upgrade state", call(previous, "GET", project, token_a) == current)
+                        call(previous, "POST", ta + "/projects", token_a, {"id":"rolling-upgrade"}, "rolling-upgrade", expected=201)
+                        before_upgrade = checkpoint.read_bytes()
+                        claimed = claim(previous, token_a, ta, "rolling-worker")
+                        check("previous writer obtains a real lease", claimed["event"] is not None)
+                        check("previous writer lease leaves the retained generation unchanged", checkpoint.read_bytes() == before_upgrade)
+                        migration = initialize_component("--init-postgres-catalog", privileged)
+                        check("explicit migration upgrades populated schema-v2 with its lease", migration.returncode == 0 and sql("SELECT version FROM citadel_state.catalog_schema WHERE singleton=true") == "3")
+                        ack(previous, token_a, ta, "rolling-worker", claimed, expected=503)
+                        call(previous, "POST", ta + "/outbox/claim", token_a, {"worker_id":"rolling-worker","lease_seconds":30}, expected=503)
+                    with server_process(str(api), second, env) as (upgraded, _):
+                        check("upgraded writer reads identical retained metadata", call(upgraded, "GET", project, token_a) == current)
+                        ack(upgraded, token_a, ta, "rolling-worker", claimed)
+                        check("new writer acknowledges prior lease and advances floor", checkpoint.read_bytes() != before_upgrade)
+                    results["previous_api_sha256"] = hashlib.sha256(previous_api.read_bytes()).hexdigest()
+                from catalog_delivery_recovery import verify_delivery_floor
+                with server_process(str(api), second, env) as (protected, _):
+                    verify_delivery_floor(protected, ta, token_a, checkpoint, call, claim, ack, snapshot, restore, check)
                 results["retained_checkpoint"] = json.loads(checkpoint.read_text())
             if retained_checkpoint:
                 check("validated enrollment upgrades the original replica marker", json.loads((first / "resource-collections.json").read_text())["checkpoint_path"] == str(checkpoint))
@@ -1256,5 +1278,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--retained-checkpoint", action="store_true")
     parser.add_argument("--retained-replay-checkpoint", action="store_true")
+    parser.add_argument("--previous-api", type=Path, help="Exercise a live schema-v2 writer during a retained catalog upgrade")
     args = parser.parse_args()
-    run(args.api.resolve(), args.output, args.cli.resolve() if args.cli else None, args.retained_checkpoint, args.retained_replay_checkpoint)
+    if args.previous_api and not args.retained_checkpoint:
+        parser.error("--previous-api requires --retained-checkpoint")
+    run(args.api.resolve(), args.output, args.cli.resolve() if args.cli else None, args.retained_checkpoint, args.retained_replay_checkpoint, args.previous_api.resolve() if args.previous_api else None)

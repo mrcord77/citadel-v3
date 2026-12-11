@@ -134,6 +134,13 @@ impl Database {
                 transaction.batch_execute("ALTER TABLE citadel_state.catalog_enrollments ADD COLUMN checkpoint_id text; UPDATE citadel_state.catalog_schema SET version=2 WHERE singleton=true")
                     .map_err(|_| database_error())?;
             }
+            // Version 3 fences older writers that do not advance the retained
+            // catalog generation when changing delivery leases or acknowledgements.
+            // Preserve all existing rows and checkpoint identities.
+            if version == 1 || version == 2 {
+                transaction.execute("UPDATE citadel_state.catalog_schema SET version=3 WHERE singleton=true", &[])
+                    .map_err(|_| database_error())?;
+            }
             Self::validate(transaction)?;
             let enrolled = transaction.query_opt("SELECT namespace FROM citadel_state.catalog_enrollments WHERE namespace=$1", &[&&namespace[..]])
                 .map_err(|_| database_error())?.is_some();
@@ -172,7 +179,7 @@ impl Database {
             )
             .map_err(|_| database_error())?
             .get(0);
-        if version != 2 {
+        if version != 3 {
             return Err(database_error());
         }
         transaction
@@ -398,6 +405,9 @@ impl Database {
         getrandom::getrandom(&mut token).map_err(|_| unavailable())?;
         self.transaction(move |transaction| {
             Self::validate(transaction)?;
+            // Use the same lock order as publication, including without a
+            // configured checkpoint. The revision and lease commit together.
+            let catalog = read_catalog(transaction, &namespace, true)?;
             let row = transaction.query_opt("WITH candidate AS (
                 SELECT event_id FROM citadel_state.catalog_outbox
                 WHERE namespace=$1 AND tenant=$2 AND acknowledged_at IS NULL
@@ -414,6 +424,7 @@ impl Database {
                 None => Ok(serde_json::json!({"event":null})),
                 Some(row) => {
                     let payload: serde_json::Value = serde_json::from_slice(&row.get::<_,Vec<u8>>(3)).map_err(|_| database_error())?;
+                    advance_delivery_revision(transaction, &namespace, catalog.generation)?;
                     Ok(serde_json::json!({"event": {"event_id":row.get::<_,String>(0),"operation_id":row.get::<_,String>(1),
                         "event_type":row.get::<_,String>(2),"payload":payload},"lease_token":hex::encode(token),
                         "lease_expires_at_unix":row.get::<_,f64>(4)}))
@@ -432,6 +443,7 @@ impl Database {
         let namespace = self.namespace.clone();
         let result = self.transaction(move |transaction| {
             Self::validate(transaction)?;
+            let catalog = read_catalog(transaction, &namespace, true)?;
             let row = transaction.query_opt("SELECT lease_owner,lease_token,lease_until>clock_timestamp(),acknowledged_at IS NOT NULL
                 FROM citadel_state.catalog_outbox WHERE namespace=$1 AND tenant=$2 AND event_id=$3 FOR UPDATE",
                 &[&&namespace[..], &tenant, &event_id]).map_err(|_| database_error())?;
@@ -444,6 +456,7 @@ impl Database {
             transaction.execute("UPDATE citadel_state.catalog_outbox SET acknowledged_at=clock_timestamp()
                 WHERE namespace=$1 AND tenant=$2 AND event_id=$3", &[&&namespace[..], &tenant, &event_id])
                 .map_err(|_| database_error())?;
+            advance_delivery_revision(transaction, &namespace, catalog.generation)?;
             Ok(true)
         }).map_err(|_| unavailable())?;
         if result {
@@ -455,4 +468,25 @@ impl Database {
             ))
         }
     }
+}
+
+// Delivery does not change resource revisions or create operation receipts.
+// Its durable state does change the namespace rollback floor. Overflow fails
+// the transaction, so neither a lease nor an acknowledgement can commit alone.
+fn advance_delivery_revision(
+    transaction: &mut StateTransaction<'_>,
+    namespace: &[u8],
+    generation: i64,
+) -> Result<(), ReplayError> {
+    let next = generation.checked_add(1).ok_or_else(database_error)?;
+    let changed = transaction
+        .execute(
+            "UPDATE citadel_state.catalogs SET revision=$2 WHERE namespace=$1 AND revision=$3",
+            &[&namespace, &next, &generation],
+        )
+        .map_err(|_| database_error())?;
+    if changed != 1 {
+        return Err(database_error());
+    }
+    Ok(())
 }

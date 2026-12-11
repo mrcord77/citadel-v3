@@ -158,3 +158,50 @@ impl Locked {
         persist(&self.path, &bytes).map_err(|_| database_error())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_generations_survive_reopen_without_changing_resources() {
+        let directory = tempfile::tempdir().unwrap();
+        let checkpoint = Checkpoint {
+            path: directory.path().join("catalog.json"),
+        };
+        let identity = ("fixture-namespace".into(), "fixture-authority".into());
+        let mut catalog = Catalog {
+            schema_version: 1,
+            handles: BTreeMap::new(),
+            creations: BTreeMap::new(),
+            resources: BTreeMap::new(),
+            generation: 7,
+        };
+        let original_digest = digest(&catalog).unwrap();
+        let mut locked = checkpoint.lock(true).unwrap();
+        let id = locked.enroll(&identity, None, &catalog).unwrap();
+        // A claim changes only the database generation, not the resource JSON.
+        catalog.generation = 8;
+        locked.advance(&catalog).unwrap();
+        drop(locked);
+        let mut locked = checkpoint.lock(false).unwrap();
+        locked.check(&identity, Some(&id), &catalog).unwrap();
+        assert_eq!(locked.record.as_ref().unwrap().revision, 8);
+        assert_eq!(digest(&catalog).unwrap(), original_digest);
+        // Acknowledgement advances again; retrying it leaves the floor intact.
+        catalog.generation = 9;
+        locked.advance(&catalog).unwrap();
+        let acknowledged = std::fs::read(checkpoint.path()).unwrap();
+        locked.advance(&catalog).unwrap();
+        assert_eq!(std::fs::read(checkpoint.path()).unwrap(), acknowledged);
+        drop(locked);
+        let locked = checkpoint.lock(false).unwrap();
+        locked.check(&identity, Some(&id), &catalog).unwrap();
+        // Admission must refuse stale delivery state at either earlier floor.
+        for generation in [7, 8] {
+            catalog.generation = generation;
+            assert!(locked.check(&identity, Some(&id), &catalog).is_err());
+        }
+        assert_eq!(std::fs::read(checkpoint.path()).unwrap(), acknowledged);
+    }
+}
