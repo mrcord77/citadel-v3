@@ -141,11 +141,7 @@ pub(super) async fn public_key(
     let rsa_decrypt = meta.key_type == citadel_keystore::KeyType::RsaOaep3072Sha256;
     let rsa_sign = meta.key_type.rsa_sign_algorithm();
     let rsa = rsa_decrypt || rsa_sign.is_some();
-    if (mldsa.is_none()
-        && classical.is_none()
-        && !slh
-        && !ed25519
-        && !rsa)
+    if (mldsa.is_none() && classical.is_none() && !slh && !ed25519 && !rsa)
         || !matches!(meta.state, KeyState::Active | KeyState::Rotated)
     {
         return unavailable();
