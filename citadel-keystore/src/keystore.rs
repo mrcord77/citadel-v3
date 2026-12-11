@@ -181,6 +181,11 @@ fn metadata_fingerprint(meta: &KeyMetadata) -> Result<String, String> {
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
+struct GenerationIdentity {
+    id: KeyId,
+    name: String,
+}
+
 pub struct Keystore {
     live_custody: Option<Arc<dyn LiveKekCustody>>,
     // Bound memory while serializing read-modify-write operations for the same key.
@@ -585,7 +590,8 @@ impl Keystore {
         provider: Arc<crate::device_root::DeviceRootProvider>,
     ) -> Result<Self, String> {
         provider.probe()?;
-        let store = Self::with_custody(storage, audit, None, Some(provider), Some("pkcs11-v1"));
+        let name = provider.provider_name();
+        let store = Self::with_custody(storage, audit, None, Some(provider), Some(name));
         store.check_custody_inventory().map_err(|e| e.to_string())?;
         Ok(store)
     }
@@ -598,7 +604,7 @@ impl Keystore {
                         (
                             Some(device),
                             Some(crate::hierarchy::WrappingMode::HsmBacked { provider, key_ref }),
-                        ) => provider != "pkcs11-v1" || key_ref != device.identity(),
+                        ) => provider != device.provider_name() || key_ref != device.identity(),
                         _ => true,
                     }
                 }
@@ -637,7 +643,7 @@ impl Keystore {
             self.device_root
                 .as_ref()
                 .map(|provider| crate::hierarchy::WrappingMode::HsmBacked {
-                    provider: "pkcs11-v1".into(),
+                    provider: provider.provider_name().into(),
                     key_ref: provider.identity().into(),
                 })
         } else {
@@ -818,6 +824,9 @@ impl Keystore {
         aad: &Aad,
         context: &Context,
     ) -> Result<Vec<u8>, String> {
+        if version.disabled || version.is_destroyed() {
+            return Err("key version unavailable".into());
+        }
         let pk =
             hex::decode(&version.public_key_hex).map_err(|e| format!("decode public key: {e}"))?;
         match version.record_suite.unwrap_or_default() {
@@ -846,6 +855,9 @@ impl Keystore {
         aad: &Aad,
         context: &Context,
     ) -> Option<Vec<u8>> {
+        if version.disabled || version.is_destroyed() {
+            return None;
+        }
         match version.record_suite.unwrap_or_default() {
             RecordSuite::X25519 | RecordSuite::DualProvider => SecretKey::from_bytes(sk_bytes)
                 .ok()
@@ -1033,6 +1045,9 @@ impl Keystore {
         'life2: 'life0,
     {
         Box::pin(async move {
+            if kv.disabled {
+                return Err("key version unavailable".into());
+            }
             if depth > MAX_UNWRAP_DEPTH {
                 return Err(format!(
                     "key {} hierarchy too deep (>{} levels); possible circular wrapping",
@@ -1332,6 +1347,109 @@ impl Keystore {
         parent_id: Option<KeyId>,
         record_suite: Option<RecordSuite>,
     ) -> Result<KeyId, GenerateError> {
+        self.generate_with_parameters(
+            GenerationIdentity {
+                id: KeyId::generate(),
+                name: name.into(),
+            },
+            key_type,
+            policy_id,
+            parent_id,
+            record_suite,
+            None,
+        )
+        .await
+    }
+
+    /// Generate a MAC key with an immutable digest choice and a native parent KEK.
+    pub async fn generate_mac(
+        &self,
+        name: impl Into<String>,
+        policy_id: Option<PolicyId>,
+        parent_id: KeyId,
+        algorithm: MacAlgorithm,
+    ) -> Result<KeyId, GenerateError> {
+        self.generate_with_parameters(
+            GenerationIdentity {
+                id: KeyId::generate(),
+                name: name.into(),
+            },
+            KeyType::Mac,
+            policy_id,
+            Some(parent_id),
+            None,
+            Some(algorithm),
+        )
+        .await
+    }
+
+    /// Create or recover the native AES identity reserved by a durable provisioning handle.
+    /// Existing material is never replaced. A caller must retain the reservation before
+    /// calling this method and must authorize its workload, parent and location separately.
+    pub async fn provision_symmetric(
+        &self,
+        id: KeyId,
+        name: &str,
+        parent: KeyId,
+    ) -> Result<KeyId, GenerateError> {
+        if id.as_str().len() != 32
+            || !id
+                .as_str()
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(GenerateError(KeystoreError::PolicyViolation(
+                "invalid reserved key identity".into(),
+            )));
+        }
+        let _guard = self.lock_mutation(&id).await;
+        let parent_metadata = self.get(&parent).await.map_err(GenerateError)?;
+        if parent_metadata.key_type != KeyType::KeyEncrypting
+            || parent_metadata.state != KeyState::Active
+        {
+            return Err(GenerateError(KeystoreError::PolicyViolation(
+                "provisioning requires an active native KEK".into(),
+            )));
+        }
+        if let Some(metadata) = self.storage.get(&id).map_err(GenerateError)? {
+            self.check_custody_metadata(&metadata)
+                .map_err(GenerateError)?;
+            if metadata.name != name
+                || metadata.key_type != KeyType::Symmetric
+                || metadata.parent_id.as_ref() != Some(&parent)
+                || metadata.policy_id != Some(PolicyId::new("default-managed-aes"))
+                || metadata.retirement.is_some()
+                || !matches!(metadata.state, KeyState::Pending | KeyState::Active)
+            {
+                return Err(GenerateError(KeystoreError::PolicyViolation(
+                    "reserved key identity is unavailable".into(),
+                )));
+            }
+            return Ok(id);
+        }
+        self.generate_with_parameters(
+            GenerationIdentity {
+                id,
+                name: name.into(),
+            },
+            KeyType::Symmetric,
+            Some(PolicyId::new("default-managed-aes")),
+            Some(parent),
+            None,
+            None,
+        )
+        .await
+    }
+
+    async fn generate_with_parameters(
+        &self,
+        identity: GenerationIdentity,
+        key_type: KeyType,
+        policy_id: Option<PolicyId>,
+        parent_id: Option<KeyId>,
+        record_suite: Option<RecordSuite>,
+        mac_algorithm: Option<MacAlgorithm>,
+    ) -> Result<KeyId, GenerateError> {
         self.check_custody_inventory().map_err(GenerateError)?;
         if matches!(record_suite, Some(RecordSuite::DualProvider))
             && key_type != KeyType::DataEncrypting
@@ -1462,10 +1580,42 @@ impl Keystore {
             }
         }
 
-        let id = KeyId::generate();
+        let id = identity.id;
         let now = Timestamp::now();
 
-        let (public_key_hex, sk_bytes) = self.encryption_keypair(record_suite);
+        let (public_key_hex, sk_bytes) = if key_type == KeyType::MlDsa87 {
+            let (public, seed) = citadel_signer::dsa::Algorithm::MlDsa87
+                .generate_keypair()
+                .map_err(|error| GenerateError(KeystoreError::StorageError(error.to_string())))?;
+            (hex::encode(public), Zeroizing::new(seed.to_vec()))
+        } else if let Some(algorithm) = key_type.ecdsa_algorithm() {
+            Self::ecdsa_material(algorithm).map_err(GenerateError)?
+        } else if key_type == KeyType::RsaOaep3072Sha256 || key_type.rsa_sign_algorithm().is_some()
+        {
+            Self::rsa_oaep_material().await.map_err(GenerateError)?
+        } else if key_type == KeyType::SlhDsaSha2128s {
+            slh_sign::material().await.map_err(GenerateError)?
+        } else if key_type == KeyType::Ed25519 {
+            Self::ed25519_material().map_err(GenerateError)?
+        } else if key_type == KeyType::Mac {
+            (
+                String::new(),
+                Self::random_secret_bytes(mac_algorithm.unwrap_or_default().bytes())
+                    .map_err(GenerateError)?,
+            )
+        } else if key_type == KeyType::Symmetric || key_type.raw_gcm_algorithm().is_some() {
+            (
+                String::new(),
+                Self::random_secret_bytes(
+                    key_type
+                        .raw_gcm_algorithm()
+                        .map_or(32, |algorithm| algorithm.key_bytes()),
+                )
+                .map_err(GenerateError)?,
+            )
+        } else {
+            self.encryption_keypair(record_suite)
+        };
 
         // V2: decide wrapping strategy based on parent key type.
         let (material, wrapping_key_id, wrapping_key_version) = self
@@ -1477,6 +1627,8 @@ impl Keystore {
         let wrapping_mode = self.device_wrapping_mode(&material);
 
         let version = KeyVersion {
+            mac_algorithm: (key_type == KeyType::Mac).then_some(mac_algorithm.unwrap_or_default()),
+            disabled: false,
             version: 1,
             created_at: now,
             public_key_hex,
@@ -1490,7 +1642,7 @@ impl Keystore {
 
         let meta = KeyMetadata {
             id: id.clone(),
-            name: name.into(),
+            name: identity.name,
             key_type,
             state: KeyState::Pending,
             policy_id,
@@ -1503,6 +1655,10 @@ impl Keystore {
             destroyed_at: None,
             versions: vec![version],
             current_version: 1,
+            primary_revision: 0,
+            rotation_schedule: None,
+            destruction_schedules: Default::default(),
+            retirement: None,
             usage_count: 0,
             tags: HashMap::new(),
         };
@@ -1583,15 +1739,230 @@ impl Keystore {
         Ok(())
     }
 
-    pub async fn rotate(&self, id: &KeyId) -> Result<KeyId, RotateError> {
+    /// Select an existing primary with optimistic concurrency. This is a trusted
+    /// control-plane primitive: callers must authorize key management first.
+    /// Atomicity is scoped to this Keystore instance and a single-writer backend.
+    /// The revision covers selection, version enablement and rotation, not all metadata.
+    pub async fn select_primary(
+        &self,
+        id: &KeyId,
+        version: u32,
+        expected_revision: u64,
+    ) -> Result<u64, KeystoreError> {
         let _guard = self.lock_mutation(id).await;
-        let mut meta = self.get(id).await.map_err(RotateError)?;
+        let mut meta = self.get(id).await?;
+        if meta.state != KeyState::Active {
+            return Err(KeystoreError::NotActive(id.clone()));
+        }
+        if meta.primary_revision != expected_revision {
+            return Err(KeystoreError::PolicyViolation(
+                "primary revision conflict".into(),
+            ));
+        }
+        let mut ids = std::collections::HashSet::new();
+        if meta
+            .versions
+            .iter()
+            .any(|v| v.version == 0 || !ids.insert(v.version))
+            || !ids.contains(&meta.current_version)
+        {
+            return Err(KeystoreError::StorageError(
+                "invalid version history".into(),
+            ));
+        }
+        let selected = meta
+            .get_version(version)
+            .ok_or_else(|| KeystoreError::PolicyViolation("primary version unavailable".into()))?;
+        if selected.disabled
+            || selected.secret_key_material.is_destroyed()
+            || selected.native_inventory(meta.key_type)
+                != meta
+                    .current_key_version()
+                    .unwrap()
+                    .native_inventory(meta.key_type)
+        {
+            return Err(KeystoreError::PolicyViolation(
+                "primary version unavailable".into(),
+            ));
+        }
+        // Matching retries are no-ops only at the current revision. Stale retries
+        // conflict even if an intervening change restored the same primary.
+        if meta.current_version == version {
+            return Ok(meta.primary_revision);
+        }
+        let revision = meta
+            .primary_revision
+            .checked_add(1)
+            .ok_or_else(|| KeystoreError::StorageError("primary revision exhausted".into()))?;
+        let previous_version = meta.current_version;
+        meta.current_version = version;
+        meta.primary_revision = revision;
+        meta.updated_at = Timestamp::now();
+        self.storage.put(&meta)?;
+        self.audit.record(AuditEvent::key_event(
+            id,
+            meta.key_type,
+            meta.state,
+            AuditAction::PrimarySelected {
+                previous_version,
+                selected_version: version,
+                primary_revision: revision,
+            },
+        ));
+        Ok(revision)
+    }
 
+    /// Trusted management primitive; caller must authorize management. Shares the
+    /// primary revision and single-instance mutation lock with selection/rotation.
+    /// Disabling the primary leaves its pointer intact and denies new use.
+    pub async fn set_version_disabled(
+        &self,
+        id: &KeyId,
+        version: u32,
+        disabled: bool,
+        expected_revision: u64,
+    ) -> Result<u64, KeystoreError> {
+        let _guard = self.lock_mutation(id).await;
+        let mut meta = self.get(id).await?;
+        if meta.state != KeyState::Active {
+            return Err(KeystoreError::NotActive(id.clone()));
+        }
+        if meta.primary_revision != expected_revision {
+            return Err(KeystoreError::PolicyViolation(
+                "primary revision conflict".into(),
+            ));
+        }
+        let mut ids = std::collections::HashSet::new();
+        if meta
+            .versions
+            .iter()
+            .any(|v| v.version == 0 || !ids.insert(v.version))
+            || !ids.contains(&meta.current_version)
+        {
+            return Err(KeystoreError::StorageError(
+                "invalid version history".into(),
+            ));
+        }
+        if !disabled
+            && meta.destruction_schedules.get(&version).is_some_and(|job| {
+                matches!(
+                    job.status,
+                    VersionDestructionStatus::AwaitingApproval | VersionDestructionStatus::Approved
+                )
+            })
+        {
+            return Err(KeystoreError::PolicyViolation(
+                "version has pending destruction".into(),
+            ));
+        }
+        let selected = meta
+            .versions
+            .iter_mut()
+            .find(|v| v.version == version)
+            .ok_or_else(|| KeystoreError::PolicyViolation("version unavailable".into()))?;
+        if selected.is_destroyed() {
+            return Err(KeystoreError::PolicyViolation("version unavailable".into()));
+        }
+        if selected.disabled == disabled {
+            return Ok(meta.primary_revision);
+        }
+        let revision = meta
+            .primary_revision
+            .checked_add(1)
+            .ok_or_else(|| KeystoreError::StorageError("primary revision exhausted".into()))?;
+        selected.disabled = disabled;
+        meta.primary_revision = revision;
+        meta.updated_at = Timestamp::now();
+        self.storage.put(&meta)?;
+        self.audit.record(AuditEvent::key_event(
+            id,
+            meta.key_type,
+            meta.state,
+            AuditAction::VersionEnablementChanged {
+                version,
+                disabled,
+                primary_revision: revision,
+            },
+        ));
+        Ok(revision)
+    }
+
+    pub async fn rotate(&self, id: &KeyId) -> Result<KeyId, RotateError> {
+        self.rotate_at_revision(id, None).await?;
+        Ok(id.clone())
+    }
+
+    /// Trusted control-plane primitive for revision-bound rotation attempts.
+    /// Callers must authorize management. A retry at a consumed revision conflicts,
+    /// including after reopen; it never generates a second version. This is not a
+    /// durable scheduler or a replayable operation-result ledger.
+    pub async fn rotate_if_revision(
+        &self,
+        id: &KeyId,
+        expected_revision: u64,
+    ) -> Result<(u32, u64), RotateError> {
+        self.rotate_at_revision(id, Some(expected_revision)).await
+    }
+
+    async fn rotate_at_revision(
+        &self,
+        id: &KeyId,
+        expected_revision: Option<u64>,
+    ) -> Result<(u32, u64), RotateError> {
+        let _guard = self.lock_mutation(id).await;
+        let meta = self.get(id).await.map_err(RotateError)?;
+        self.rotate_metadata(id, meta, expected_revision, None)
+            .await
+    }
+
+    async fn rotate_metadata(
+        &self,
+        id: &KeyId,
+        mut meta: KeyMetadata,
+        expected_revision: Option<u64>,
+        schedule: Option<&mut ScheduledRotation>,
+    ) -> Result<(u32, u64), RotateError> {
         if meta.state != KeyState::Active {
             return Err(RotateError(KeystoreError::NotActive(id.clone())));
         }
+        if expected_revision.is_some_and(|revision| revision != meta.primary_revision) {
+            return Err(RotateError(KeystoreError::PolicyViolation(
+                "primary revision conflict".into(),
+            )));
+        }
+
+        // Version identity is independent of the selected primary. Validate the
+        // retained history before generating or unwrapping any secret material.
+        let mut version_ids = std::collections::HashSet::new();
+        for version in &meta.versions {
+            if version.version == 0 || !version_ids.insert(version.version) {
+                return Err(RotateError(KeystoreError::StorageError(
+                    "invalid version history".into(),
+                )));
+            }
+        }
+        if !version_ids.contains(&meta.current_version) {
+            return Err(RotateError(KeystoreError::StorageError(
+                "missing current version".into(),
+            )));
+        }
+        let new_version_num = version_ids
+            .iter()
+            .max()
+            .copied()
+            .and_then(|version| version.checked_add(1))
+            .ok_or_else(|| {
+                RotateError(KeystoreError::StorageError(
+                    "version number exhausted".into(),
+                ))
+            })?;
 
         // Fail-closed master key check.
+        let primary_revision = meta.primary_revision.checked_add(1).ok_or_else(|| {
+            RotateError(KeystoreError::StorageError(
+                "primary revision exhausted".into(),
+            ))
+        })?;
         if !self.has_root_custody() {
             let dev_mode = std::env::var("CITADEL_ALLOW_PLAINTEXT_KEYS").as_deref() == Ok("1")
                 && std::env::var("CITADEL_ENV").as_deref() == Ok("development");
@@ -1627,14 +1998,43 @@ impl Keystore {
                 ))
             })?
             .record_suite;
-        let (public_key_hex, new_sk_bytes) = if meta.key_type == KeyType::Signing {
-            let (pk, seed) = citadel_signer::dsa::generate_keypair()
+        let (public_key_hex, new_sk_bytes) = if let Some(algorithm) =
+            meta.key_type.ecdsa_algorithm()
+        {
+            Self::ecdsa_material(algorithm).map_err(RotateError)?
+        } else if meta.key_type == KeyType::RsaOaep3072Sha256
+            || meta.key_type.rsa_sign_algorithm().is_some()
+        {
+            Self::rsa_oaep_material().await.map_err(RotateError)?
+        } else if meta.key_type == KeyType::SlhDsaSha2128s {
+            slh_sign::material().await.map_err(RotateError)?
+        } else if meta.key_type == KeyType::Ed25519 {
+            Self::ed25519_material().map_err(RotateError)?
+        } else if let Some(algorithm) = meta.key_type.mldsa_algorithm() {
+            let (pk, seed) = algorithm
+                .generate_keypair()
                 .map_err(|e| RotateError(KeystoreError::StorageError(e.to_string())))?;
             (hex::encode(pk), Zeroizing::new(seed.to_vec()))
+        } else if meta.key_type == KeyType::Mac {
+            let algorithm = Self::mac_algorithm_for(&meta).map_err(RotateError)?;
+            (
+                String::new(),
+                Self::random_secret_bytes(algorithm.bytes()).map_err(RotateError)?,
+            )
+        } else if meta.key_type == KeyType::Symmetric || meta.key_type.raw_gcm_algorithm().is_some()
+        {
+            (
+                String::new(),
+                Self::random_secret_bytes(
+                    meta.key_type
+                        .raw_gcm_algorithm()
+                        .map_or(32, |algorithm| algorithm.key_bytes()),
+                )
+                .map_err(RotateError)?,
+            )
         } else {
             self.encryption_keypair(record_suite)
         };
-        let new_version_num = meta.current_version + 1;
         let now = Timestamp::now();
 
         // V2: re-use the same parent for rotation (hierarchy is preserved).
@@ -1647,6 +2047,8 @@ impl Keystore {
         let wrapping_mode = self.device_wrapping_mode(&new_material);
 
         let new_version = KeyVersion {
+            mac_algorithm: meta.current_key_version().unwrap().mac_algorithm,
+            disabled: false,
             version: new_version_num,
             created_at: now,
             public_key_hex,
@@ -1663,10 +2065,23 @@ impl Keystore {
         // Rotated state (cannot encrypt). Single put eliminates that window.
         meta.versions.push(new_version);
         meta.current_version = new_version_num;
+        meta.primary_revision = primary_revision;
         meta.state = KeyState::Active; // stays Active — new version is live
         meta.activated_at = Some(now);
         meta.rotated_at = Some(now); // records when the rotation occurred
         meta.updated_at = now;
+        if let Some(completed) = schedule {
+            if let Some(recurrence) = &mut completed.recurrence {
+                completed.status = ScheduledRotationStatus::Pending;
+                completed.expected_activation = meta.activated_at;
+                recurrence.expected_revision = primary_revision;
+            } else {
+                completed.status = ScheduledRotationStatus::Completed;
+            }
+            completed.result_version = Some(new_version_num);
+            completed.result_revision = Some(primary_revision);
+            meta.rotation_schedule = Some(completed.clone());
+        }
         self.storage.put(&meta).map_err(RotateError)?; // ← single atomic write
 
         self.audit.record(AuditEvent::key_event(
@@ -1678,7 +2093,7 @@ impl Keystore {
             },
         ));
 
-        Ok(id.clone())
+        Ok((new_version_num, primary_revision))
     }
 
     // ── P062: Rewrap ──────────────────────────────────────────────────────────
@@ -1733,557 +2148,8 @@ impl Keystore {
         self.enforce_authorized_domain(authz.domain(), &KeyId::new(&blob.key_id))
             .await
             .map_err(DecryptError)?;
-        self.decrypt_for(blob, aad, context, purpose).await
-    }
-
-    /// Offline single-writer operation. Commit all affected versions and the future
-    /// rotation parent in one metadata replacement per child. Re-running skips committed children.
-    pub async fn migrate_wrapping_parent(
-        &self,
-        source: &KeyId,
-        destination: &KeyId,
-        limit: usize,
-    ) -> Result<(usize, usize), String> {
-        for id in [source, destination] {
-            if id.as_str().len() != 32
-                || !id
-                    .as_str()
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
-                return Err("expected a full canonical KEK ID".into());
-            }
-            let meta = self.get(id).await.map_err(|e| e.to_string())?;
-            if meta.key_type != KeyType::KeyEncrypting || meta.state != KeyState::Active {
-                return Err("both parents must be active KEKs".into());
-            }
-        }
-        let domain = self
-            .resolve_domain_for_key(source)
+        self.decrypt_with_authorization(blob, aad, context, purpose, Some(authz))
             .await
-            .map_err(|e| e.to_string())?;
-        if source == destination
-            || domain
-                != self
-                    .resolve_domain_for_key(destination)
-                    .await
-                    .map_err(|e| e.to_string())?
-        {
-            return Err("parents must be distinct KEKs in the same domain".into());
-        }
-        let mut keys = self.list_keys().await.map_err(|e| e.to_string())?;
-        keys.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
-        let mut moved = 0;
-        let mut remaining = 0;
-        for snapshot in keys {
-            let _guard = self.lock_mutation(&snapshot.id).await;
-            let mut key = self.get(&snapshot.id).await.map_err(|e| e.to_string())?;
-            if matches!(key.state, KeyState::Destroyed | KeyState::Revoked) {
-                continue;
-            }
-            let logical = key.parent_id.as_ref() == Some(source);
-            if !logical
-                && !key
-                    .versions
-                    .iter()
-                    .any(|v| v.wrapping_key_id.as_deref() == Some(source.as_str()))
-            {
-                continue;
-            }
-            if moved >= limit {
-                remaining += 1;
-                continue;
-            }
-            if !matches!(
-                key.key_type,
-                KeyType::DataEncrypting | KeyType::Signing | KeyType::HybridIdentity
-            ) || self
-                .resolve_domain_for_key(&key.id)
-                .await
-                .map_err(|e| e.to_string())?
-                != domain
-            {
-                return Err(format!(
-                    "unsupported child or domain mismatch for {}",
-                    key.id
-                ));
-            }
-            let mut target_version = None;
-            for version in &mut key.versions {
-                let parent = version.wrapping_key_id.as_deref();
-                if parent != Some(source.as_str()) {
-                    if logical && parent == Some(destination.as_str()) {
-                        self.unwrap_key_version(&key.id, version, 0).await?;
-                        target_version = version.wrapping_key_version;
-                    } else if logical {
-                        return Err(format!(
-                            "unexpected wrapping parent for {} v{}",
-                            key.id, version.version
-                        ));
-                    }
-                    continue;
-                }
-                let secret = self.unwrap_key_version(&key.id, version, 0).await?;
-                let (material, parent_id, parent_version) = self
-                    .wrap_secret_key_for(&key.id, version.version, Some(destination), &secret)
-                    .await?;
-                version.wrap_nonce_hex = Self::extract_wrap_nonce(&material);
-                version.wrapping_mode = self.device_wrapping_mode(&material);
-                version.secret_key_material = material;
-                version.wrapping_key_id = parent_id;
-                version.wrapping_key_version = parent_version;
-                let recovered = self.unwrap_key_version(&key.id, version, 0).await?;
-                if !bool::from(subtle::ConstantTimeEq::ct_eq(
-                    recovered.as_slice(),
-                    secret.as_slice(),
-                )) {
-                    return Err("destination unwrap verification failed".into());
-                }
-                target_version = parent_version;
-            }
-            if logical {
-                key.parent_id = Some(destination.clone());
-            }
-            key.updated_at = Timestamp::now();
-            self.storage.put(&key).map_err(|e| e.to_string())?;
-            self.audit.record(AuditEvent::key_event(
-                &key.id,
-                key.key_type,
-                key.state,
-                AuditAction::KeyRewrapped {
-                    old_parent_id: Some(source.to_string()),
-                    new_parent_id: Some(destination.to_string()),
-                    new_parent_version: target_version,
-                },
-            ));
-            moved += 1;
-        }
-        Ok((moved, remaining))
-    }
-
-    pub async fn rewrap(
-        &self,
-        id: &KeyId,
-        new_parent_id: Option<&KeyId>,
-    ) -> Result<(), RewrapError> {
-        let _guard = self.lock_mutation(id).await;
-        let mut meta = self
-            .get(id)
-            .await
-            .map_err(|_| RewrapError(KeystoreError::KeyNotFound(id.clone())))?;
-
-        // Get the current version's secret key bytes by walking the unwrap chain.
-        let kv = meta
-            .current_key_version()
-            .ok_or_else(|| RewrapError(KeystoreError::KeyNotFound(id.clone())))?
-            .clone();
-
-        let old_parent_id = kv.wrapping_key_id.clone();
-        // Use the rewrap-specific unwrap path that bypasses parent state checks.
-        // We need the raw SK bytes even if the current parent is revoked —
-        // the purpose of rewrap is to move the key under a healthy new parent.
-        let sk_bytes = self
-            .unwrap_key_version_for_rewrap(id, &kv)
-            .await
-            .map_err(|e| RewrapError(KeystoreError::StorageError(e)))?;
-
-        // Determine new wrapping (either a parent KEK or the master key).
-        // wrap_secret_key_for returns (SecretKeyMaterial, parent_key_id_str, parent_version).
-        let (new_material, new_wk_id_str, new_wk_ver) = self
-            .wrap_secret_key_for(id, kv.version, new_parent_id, &sk_bytes)
-            .await
-            .map_err(|e| RewrapError(KeystoreError::StorageError(e)))?;
-
-        let new_wrap_nonce_hex = Self::extract_wrap_nonce(&new_material);
-
-        // Update the current version's material in-place.
-        let current_ver = meta.current_version;
-        let ver_entry = meta
-            .versions
-            .iter_mut()
-            .find(|v| v.version == current_ver)
-            .ok_or_else(|| RewrapError(KeystoreError::KeyNotFound(id.clone())))?;
-
-        ver_entry.wrapping_mode = self.device_wrapping_mode(&new_material);
-        ver_entry.secret_key_material = new_material;
-        ver_entry.wrapping_key_id = new_wk_id_str;
-        ver_entry.wrapping_key_version = new_wk_ver;
-        ver_entry.wrap_nonce_hex = new_wrap_nonce_hex;
-
-        meta.updated_at = jiff::Timestamp::now();
-        self.storage.put(&meta).map_err(RewrapError)?;
-
-        // Audit the rewrap event.
-        self.audit.record(AuditEvent::key_event(
-            id,
-            meta.key_type,
-            meta.state,
-            AuditAction::KeyRewrapped {
-                old_parent_id: old_parent_id.clone(),
-                new_parent_id: new_parent_id.map(|k| k.as_str().to_string()),
-                new_parent_version: new_wk_ver,
-            },
-        ));
-
-        tracing::info!(
-            key_id = %id.as_str(),
-            old_parent = ?old_parent_id,
-            new_parent = ?new_parent_id.map(|k| k.as_str()),
-            "key rewrapped under new parent"
-        );
-
-        Ok(())
-    }
-
-    pub async fn revoke(
-        &self,
-        id: &KeyId,
-        reason: impl Into<String>,
-    ) -> Result<(), LifecycleError> {
-        let _guard = self.lock_mutation(id).await;
-        let mut meta = self.get(id).await.map_err(LifecycleError)?;
-        let reason = reason.into();
-
-        if meta.state != KeyState::Active {
-            return Err(LifecycleError(KeystoreError::InvalidTransition {
-                id: id.clone(),
-                from: meta.state,
-                to: KeyState::Revoked,
-            }));
-        }
-
-        meta.state = KeyState::Revoked;
-        meta.revoked_at = Some(Timestamp::now());
-        meta.updated_at = Timestamp::now();
-        self.storage.put(&meta).map_err(LifecycleError)?;
-        self.audit.record(AuditEvent::key_event(
-            id,
-            meta.key_type,
-            meta.state,
-            AuditAction::KeyRevoked { reason },
-        ));
-        Ok(())
-    }
-
-    /// Revoke a key and cascade `Suspended` state to all descendants.
-    ///
-    /// P064 — When a KEK is revoked, its children (and their children) are
-    /// immediately marked `Suspended`. Suspended keys cannot encrypt or decrypt;
-    /// they are operationally blocked until rewrapped under a healthy parent.
-    ///
-    /// **Why `Suspended` and not `Revoked`?** The children are not individually
-    /// compromised — their parent is. `Suspended` is reversible via `rewrap()`:
-    /// once the DEK is re-wrapped under a healthy KEK, it can be re-activated.
-    ///
-    /// Cascade is depth-first and covers all generations of descendants.
-    /// If any individual suspend fails, the error is collected but the cascade
-    /// continues so that as many children as possible are protected.
-    ///
-    /// Returns `(revoked_count, suspended_count, Vec<(KeyId, error)>)`.
-    pub async fn revoke_cascade(
-        &self,
-        id: &KeyId,
-        reason: impl Into<String>,
-    ) -> Result<(usize, usize, Vec<(KeyId, String)>), CascadeError> {
-        // Revoke the target key first.
-        let reason = reason.into();
-        self.revoke(id, reason.clone())
-            .await
-            .map_err(|e| CascadeError(e.0))?;
-
-        // Walk descendants breadth-first and suspend each.
-        let mut suspended = 0usize;
-        let mut errors: Vec<(KeyId, String)> = Vec::new();
-        let mut queue: Vec<KeyId> = vec![id.clone()];
-
-        while let Some(parent_id) = queue.pop() {
-            let children = self
-                .storage
-                .list_by_parent(&parent_id)
-                .map_err(CascadeError)?;
-
-            for entry in children {
-                let _guard = self.lock_mutation(&entry.id).await;
-                let mut child = match self.get(&entry.id).await {
-                    Ok(child) if child.parent_id.as_ref() == Some(&parent_id) => child,
-                    Ok(_) => continue,
-                    Err(error) => {
-                        errors.push((entry.id, error.to_string()));
-                        continue;
-                    }
-                };
-                // Skip already-terminal states.
-                if matches!(
-                    child.state,
-                    KeyState::Destroyed | KeyState::Revoked | KeyState::Suspended
-                ) {
-                    continue;
-                }
-                // Attempt Active/Rotated → Suspended transition.
-                if !child.state.can_transition_to(KeyState::Suspended) {
-                    errors.push((
-                        child.id.clone(),
-                        format!("cannot suspend {} key (state: {})", child.name, child.state),
-                    ));
-                    continue;
-                }
-                child.state = KeyState::Suspended;
-                child.updated_at = Timestamp::now();
-                match self.storage.put(&child) {
-                    Ok(_) => {
-                        self.audit.record(AuditEvent::key_event(
-                            &child.id,
-                            child.key_type,
-                            child.state,
-                            AuditAction::HierarchyViolation {
-                                parent_id: parent_id.as_str().to_string(),
-                                parent_state: "Revoked".into(),
-                                child_id: child.id.as_str().to_string(),
-                            },
-                        ));
-                        suspended += 1;
-                        queue.push(child.id.clone()); // cascade to grandchildren
-                    }
-                    Err(e) => {
-                        errors.push((child.id.clone(), e.to_string()));
-                    }
-                }
-            }
-        }
-
-        Ok((1, suspended, errors))
-    }
-
-    pub async fn expire(&self, id: &KeyId) -> Result<ExpirationSource, ExpireError> {
-        let _guard = self.lock_mutation(id).await;
-        let mut meta = self.get(id).await.map_err(ExpireError)?;
-        let decision = self.check_expiration(&meta);
-
-        match decision {
-            ExpirationDecision::Required { reason, source } => {
-                meta.state = KeyState::Expired;
-                meta.updated_at = Timestamp::now();
-                self.storage.put(&meta).map_err(ExpireError)?;
-                self.audit.record(AuditEvent::key_event(
-                    id,
-                    meta.key_type,
-                    meta.state,
-                    AuditAction::KeyExpired { reason },
-                ));
-                Ok(source)
-            }
-            _ => Err(ExpireError(KeystoreError::InvalidTransition {
-                id: id.clone(),
-                from: meta.state,
-                to: KeyState::Expired,
-            })),
-        }
-    }
-
-    pub async fn destroy(&self, id: &KeyId) -> Result<(), LifecycleError> {
-        let _guard = self.lock_mutation(id).await;
-        let mut meta = self.get(id).await.map_err(LifecycleError)?;
-
-        if !meta.state.can_transition_to(KeyState::Destroyed) {
-            return Err(LifecycleError(KeystoreError::InvalidTransition {
-                id: id.clone(),
-                from: meta.state,
-                to: KeyState::Destroyed,
-            }));
-        }
-
-        for version in &mut meta.versions {
-            version.secret_key_material.zeroize_and_destroy();
-            version.public_key_hex.zeroize();
-            version.public_key_hex = String::from("DESTROYED");
-        }
-
-        meta.state = KeyState::Destroyed;
-        meta.destroyed_at = Some(Timestamp::now());
-        meta.updated_at = Timestamp::now();
-        self.storage
-            .overwrite_key_file(id)
-            .map_err(LifecycleError)?;
-        self.storage.put(&meta).map_err(LifecycleError)?;
-        self.audit.record(AuditEvent::key_event(
-            id,
-            meta.key_type,
-            meta.state,
-            AuditAction::KeyDestroyed,
-        ));
-        Ok(())
-    }
-
-    // -----------------------------------------------------------------------
-    // Expiration checks
-    // -----------------------------------------------------------------------
-
-    pub async fn should_expire(&self, id: &KeyId) -> Result<ExpirationDecision, KeystoreError> {
-        let meta = self.get(id).await?;
-        Ok(self.check_expiration(&meta))
-    }
-
-    fn check_expiration(&self, meta: &KeyMetadata) -> ExpirationDecision {
-        match meta.state {
-            KeyState::Rotated => {
-                if let Some(rotated_at) = meta.rotated_at {
-                    let grace = self.grace_period_for(meta);
-                    let elapsed = Timestamp::now().duration_since(rotated_at);
-                    let grace_duration =
-                        jiff::SignedDuration::try_from(grace).unwrap_or(jiff::SignedDuration::MAX);
-
-                    if elapsed >= grace_duration {
-                        return ExpirationDecision::Required {
-                            reason: format!(
-                                "rotated {}s ago, grace period {}s",
-                                elapsed.as_secs(),
-                                grace.as_secs()
-                            ),
-                            source: ExpirationSource::GracePeriodExpired,
-                        };
-                    }
-
-                    let warn_secs = (grace.as_secs() as f64 * 0.9) as i64;
-                    if elapsed.as_secs() >= warn_secs {
-                        let remaining = grace_duration - elapsed;
-                        return ExpirationDecision::Warning {
-                            reason: "grace period expiring soon".to_string(),
-                            remaining: remaining.try_into().unwrap_or(Duration::ZERO),
-                            source: ExpirationSource::GracePeriodExpired,
-                        };
-                    }
-                }
-                ExpirationDecision::NotNeeded
-            }
-
-            KeyState::Active => {
-                if let Some(max_lifetime) = self.max_lifetime_for(meta) {
-                    if let Some(activated_at) = meta.activated_at {
-                        let elapsed = Timestamp::now().duration_since(activated_at);
-                        let lifetime = jiff::SignedDuration::try_from(max_lifetime)
-                            .unwrap_or(jiff::SignedDuration::MAX);
-
-                        if elapsed >= lifetime {
-                            return ExpirationDecision::Required {
-                                reason: format!(
-                                    "active for {}s, max lifetime {}s",
-                                    elapsed.as_secs(),
-                                    max_lifetime.as_secs()
-                                ),
-                                source: ExpirationSource::MaxLifetimeExceeded,
-                            };
-                        }
-
-                        let warn_secs = (max_lifetime.as_secs() as f64 * 0.9) as i64;
-                        if elapsed.as_secs() >= warn_secs {
-                            let remaining = lifetime - elapsed;
-                            return ExpirationDecision::Warning {
-                                reason: "max lifetime expiring soon".to_string(),
-                                remaining: remaining.try_into().unwrap_or(Duration::ZERO),
-                                source: ExpirationSource::MaxLifetimeExceeded,
-                            };
-                        }
-                    }
-                }
-                ExpirationDecision::NotNeeded
-            }
-
-            _ => ExpirationDecision::NotNeeded,
-        }
-    }
-
-    pub async fn expire_due_keys(&self) -> Result<ExpirationReport, KeystoreError> {
-        let mut report = ExpirationReport::default();
-
-        let rotated = self.storage.list_by_state(KeyState::Rotated)?;
-        for meta in &rotated {
-            match self.check_expiration(meta) {
-                ExpirationDecision::Required { .. } => match self.expire(&meta.id).await {
-                    Ok(src) => report.expired.push((meta.id.clone(), src)),
-                    Err(e) => report.failed.push((meta.id.clone(), e.to_string())),
-                },
-                ExpirationDecision::Warning {
-                    reason, remaining, ..
-                } => {
-                    report.warnings.push((meta.id.clone(), reason, remaining));
-                }
-                ExpirationDecision::NotNeeded => {
-                    report.skipped += 1;
-                }
-            }
-        }
-
-        let active = self.storage.list_by_state(KeyState::Active)?;
-        for meta in &active {
-            match self.check_expiration(meta) {
-                ExpirationDecision::Required { .. } => match self.expire(&meta.id).await {
-                    Ok(src) => report.expired.push((meta.id.clone(), src)),
-                    Err(e) => report.failed.push((meta.id.clone(), e.to_string())),
-                },
-                ExpirationDecision::Warning {
-                    reason, remaining, ..
-                } => {
-                    report.warnings.push((meta.id.clone(), reason, remaining));
-                }
-                ExpirationDecision::NotNeeded => {
-                    report.skipped += 1;
-                }
-            }
-        }
-
-        self.audit
-            .record(AuditEvent::system_event(AuditAction::ExpirationCheckRun {
-                expired_count: report.expired.len(),
-                warning_count: report.warnings.len(),
-            }));
-
-        Ok(report)
-    }
-
-    // -----------------------------------------------------------------------
-    // Policy evaluation
-    // -----------------------------------------------------------------------
-
-    pub async fn evaluate_policy(
-        &self,
-        id: &KeyId,
-    ) -> Result<policy::PolicyVerdict, KeystoreError> {
-        let meta = self.get(id).await?;
-        let policy = match &meta.policy_id {
-            Some(pid) => self
-                .policies
-                .get(pid.as_str())
-                .ok_or_else(|| KeystoreError::PolicyNotFound(pid.as_str().to_string()))?,
-            None => return Ok(policy::PolicyVerdict::Compliant),
-        };
-
-        let verdict = policy::evaluate(policy, &meta);
-        self.audit.record(AuditEvent::key_event(
-            id,
-            meta.key_type,
-            meta.state,
-            AuditAction::PolicyEvaluated {
-                verdict: format!("{:?}", verdict),
-            },
-        ));
-        Ok(verdict)
-    }
-
-    pub async fn check_rotation_due(&self) -> Result<Vec<(KeyId, String)>, KeystoreError> {
-        let active = self.storage.list_by_state(KeyState::Active)?;
-        let mut due = Vec::new();
-
-        for meta in active {
-            if let Some(pid) = &meta.policy_id {
-                if let Some(policy) = self.policies.get(pid.as_str()) {
-                    let verdict = policy::evaluate(policy, &meta);
-                    if let policy::PolicyVerdict::RotationNeeded { reason } = verdict {
-                        due.push((meta.id.clone(), reason));
-                    }
-                }
-            }
-        }
-        Ok(due)
     }
 
     // -----------------------------------------------------------------------
@@ -2308,6 +2174,7 @@ impl Keystore {
         .await
     }
 
+    #[cfg(test)]
     async fn encrypt_for(
         &self,
         key_id: &KeyId,
@@ -2316,7 +2183,25 @@ impl Keystore {
         context: &Context,
         purpose: CiphertextPurpose<'_>,
     ) -> Result<EncryptedBlob, EncryptError> {
+        self.encrypt_with_authorization(key_id, plaintext, aad, context, purpose, None)
+            .await
+    }
+
+    async fn encrypt_with_authorization(
+        &self,
+        key_id: &KeyId,
+        plaintext: &[u8],
+        aad: &Aad,
+        context: &Context,
+        purpose: CiphertextPurpose<'_>,
+        authorization: Option<&citadel_core::AuthorizedContext>,
+    ) -> Result<EncryptedBlob, EncryptError> {
         let _guard = self.lock_mutation(key_id).await;
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(EncryptError)?;
+        self.audit_health()
+            .map_err(|e| EncryptError(e.to_string()))?;
         let mut meta = self
             .get(key_id)
             .await
@@ -2421,6 +2306,10 @@ impl Keystore {
 
         let bound_aad = purpose.bound_aad(&domain_id, key_id, version.version, aad);
 
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(EncryptError)?;
+
         let ciphertext = self
             .seal_for_version(version, plaintext, &bound_aad, context)
             .map_err(EncryptError)?;
@@ -2431,14 +2320,15 @@ impl Keystore {
             .put(&meta)
             .map_err(|e| EncryptError(e.to_string()))?;
 
-        self.audit.record(AuditEvent::key_event(
+        self.record_required_operation(AuditEvent::key_event(
             key_id,
             meta.key_type,
             meta.state,
             AuditAction::EncryptionPerformed {
                 key_version: meta.current_version,
             },
-        ));
+        ))
+        .map_err(|e| EncryptError(e.to_string()))?;
 
         Ok(EncryptedBlob {
             key_id: key_id.as_str().to_string(),
@@ -2478,6 +2368,20 @@ impl Keystore {
                 )
             }
         }
+    }
+
+    async fn check_execution_freshness(
+        &self,
+        authz: Option<&citadel_core::AuthorizedContext>,
+    ) -> Result<(), String> {
+        if let Some(authz) = authz {
+            let enforcer = self
+                .enforcer
+                .as_ref()
+                .ok_or("keystore has no bound StateEnforcer")?;
+            authz.check_freshness(&*enforcer.read().await)?;
+        }
+        Ok(())
     }
 
     /// P217 — keystore-side cross-domain rejection (defense in depth).
@@ -2547,7 +2451,7 @@ impl Keystore {
         self.enforce_authorized_domain(authz.domain(), &key_id)
             .await
             .map_err(EncryptError)?;
-        self.encrypt_for(&key_id, plaintext, aad, context, purpose)
+        self.encrypt_with_authorization(&key_id, plaintext, aad, context, purpose, Some(authz))
             .await
     }
 
@@ -2562,6 +2466,7 @@ impl Keystore {
             .await
     }
 
+    #[cfg(test)]
     async fn decrypt_for(
         &self,
         blob: &EncryptedBlob,
@@ -2569,7 +2474,25 @@ impl Keystore {
         context: &Context,
         purpose: CiphertextPurpose<'_>,
     ) -> Result<Vec<u8>, DecryptError> {
+        self.decrypt_with_authorization(blob, aad, context, purpose, None)
+            .await
+    }
+
+    async fn decrypt_with_authorization(
+        &self,
+        blob: &EncryptedBlob,
+        aad: &Aad,
+        context: &Context,
+        purpose: CiphertextPurpose<'_>,
+        authorization: Option<&citadel_core::AuthorizedContext>,
+    ) -> Result<Vec<u8>, DecryptError> {
         let key_id = KeyId::new(&blob.key_id);
+        let _guard = self.lock_mutation(&key_id).await;
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(DecryptError)?;
+        self.audit_health()
+            .map_err(|_| DecryptError("operation failed".into()))?;
 
         // P004: All decrypt errors must be uniform to prevent information leakage
         // Log details internally, return opaque error to caller
@@ -2584,6 +2507,15 @@ impl Keystore {
                 state = ?meta.state,
                 "decrypt: key state does not permit decryption"
             );
+            return Err(DecryptError("operation failed".into()));
+        }
+
+        // Match the encryption purpose gate before decoding, replay claims or
+        // unwrapping any secret. Hierarchy and signing keys are not data keys.
+        if !matches!(
+            meta.key_type,
+            KeyType::DataEncrypting | KeyType::HybridIdentity
+        ) {
             return Err(DecryptError("operation failed".into()));
         }
 
@@ -2633,7 +2565,7 @@ impl Keystore {
             })?
             .clone(); // Clone to avoid holding a reference into `meta` across await.
 
-        if !purpose.permits(key_version.record_suite) {
+        if key_version.disabled || !purpose.permits(key_version.record_suite) {
             return Err(DecryptError("operation failed".into()));
         }
         let ciphertext = hex::decode(&blob.ciphertext_hex).map_err(|e| {
@@ -2690,18 +2622,14 @@ impl Keystore {
             nonce_bytes,
             aead_tag,
         );
-        // P319: Atomic claim — check-and-insert in one locked operation.
-        // claim() returns Ok(false) if slot already taken (replay), Ok(true) if claimed.
-        // We hold the replay key as a local to pass to release() on decrypt failure.
+        // Keep the backend's ownership receipt until decryption completes.
+        // A failed attempt releases only its own claim on fenced backends.
         let replay_protected = matches!(purpose, CiphertextPurpose::ReplayProtected);
-        if replay_protected {
+        let replay_claim = if replay_protected {
             let cache = self.replay_cache.lock().unwrap();
-            match cache.claim(&cache_key, Duration::from_secs(86400)) {
-                Ok(true) => {
-                    // Slot claimed — proceed with decrypt. release() will be called
-                    // if decryption fails (see below).
-                }
-                Ok(false) => {
+            match cache.claim_owned(&cache_key, Duration::from_secs(86400)) {
+                Ok(Some(claim)) => Some(claim),
+                Ok(None) => {
                     // Slot already exists — this is a replay.
                     tracing::warn!(
                         key_id = %key_id,
@@ -2736,12 +2664,14 @@ impl Keystore {
                     return Err(DecryptError("operation failed".into()));
                 }
             }
-        }
+        } else {
+            None
+        };
 
         let release_claim = || {
-            if replay_protected {
+            if let Some(claim) = &replay_claim {
                 if let Ok(cache) = self.replay_cache.lock() {
-                    if let Err(e) = cache.release(&cache_key) {
+                    if let Err(e) = cache.release_owned(&cache_key, claim) {
                         tracing::warn!(err = %e, key_id = %key_id, "failed to release replay claim");
                     }
                 }
@@ -2759,8 +2689,15 @@ impl Keystore {
                 DecryptError("operation failed".into())
             })?;
 
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(|_| {
+                release_claim();
+                DecryptError("operation failed".into())
+            })?;
+
         let bound_aad = purpose.bound_aad(&domain_id, &key_id, blob.key_version, aad);
-        let plaintext = self
+        let mut plaintext = self
             .open_for_version(&key_version, &sk_bytes, &ciphertext, &bound_aad, context)
             .ok_or_else(|| {
                 self.record_threat_event(
@@ -2786,14 +2723,18 @@ impl Keystore {
         // P319: Slot was claimed before decrypt. Successful decryption keeps
         // the claim — no release needed. TTL expiry handles slot cleanup.
 
-        self.audit.record(AuditEvent::key_event(
+        self.record_required_operation(AuditEvent::key_event(
             &key_id,
             meta.key_type,
             meta.state,
             AuditAction::DecryptionPerformed {
                 key_version: blob.key_version,
             },
-        ));
+        ))
+        .map_err(|_| {
+            plaintext.zeroize();
+            DecryptError("operation failed".into())
+        })?;
 
         Ok(plaintext)
     }
@@ -2825,6 +2766,29 @@ impl Keystore {
             .as_ref()
             .and_then(|pid| self.policies.get(pid.as_str()))
             .map(|base| PolicyAdapter::adapt(base, level))
+    }
+
+    fn enforce_signing_policy(&self, meta: &KeyMetadata) -> Result<(), SignError> {
+        let effective = self.effective_policy_for(meta);
+        if meta.policy_id.is_some() && effective.is_none() {
+            return Err(SignError("signing policy unavailable".into()));
+        }
+        if let Some(policy) = effective {
+            if !policy.applies_to.contains(&meta.key_type) {
+                return Err(SignError("signing policy denied".into()));
+            }
+            match policy::evaluate(&policy, meta) {
+                policy::PolicyVerdict::Expired { .. }
+                | policy::PolicyVerdict::UsageLimitExceeded { .. } => {
+                    return Err(SignError("signing policy denied".into()));
+                }
+                policy::PolicyVerdict::RotationNeeded { .. } => {
+                    return Err(SignError("rotation required".into()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn grace_period_for(&self, meta: &KeyMetadata) -> Duration {
@@ -2863,6 +2827,18 @@ impl Keystore {
     /// roll back key mutations; callers must not report success after a failed audit.
     pub fn audit_health(&self) -> std::io::Result<()> {
         self.audit.check_health()
+    }
+
+    /// Fail closed if the audit chain is busy during a creation-status poll.
+    pub fn poll_audit_health(&self) -> std::io::Result<()> {
+        self.audit.poll_health()
+    }
+
+    fn record_required_operation(&self, event: AuditEvent) -> Result<(), KeystoreError> {
+        self.audit
+            .try_record(event)
+            .and_then(|()| self.audit_health())
+            .map_err(|e| KeystoreError::StorageError(format!("audit append failed: {e}")))
     }
 
     pub fn record_audit_event(&self, action: crate::audit::AuditAction) {
@@ -2971,7 +2947,7 @@ impl Keystore {
                 if let Some(base_policy) = self.policies.get(pid.as_str()) {
                     let adapted = PolicyAdapter::adapt(base_policy, level);
                     let verdict = policy::evaluate(&adapted, &meta);
-                    if let policy::PolicyVerdict::RotationNeeded { reason } = verdict {
+                    if let Some(reason) = verdict.rotation_reason() {
                         due.push((
                             meta.id.clone(),
                             format!("{} [threat:{}]", reason, level.label()),
@@ -3090,6 +3066,8 @@ impl Keystore {
         // `seed_zeroizing` wipes the seed on every return path.
 
         let version = KeyVersion {
+            mac_algorithm: None,
+            disabled: false,
             version: 1,
             created_at: now,
             record_suite: None,
@@ -3116,6 +3094,10 @@ impl Keystore {
             destroyed_at: None,
             versions: vec![version],
             current_version: 1,
+            primary_revision: 0,
+            rotation_schedule: None,
+            destruction_schedules: Default::default(),
+            retirement: None,
             usage_count: 0,
             tags: HashMap::new(),
         };
@@ -3170,22 +3152,61 @@ impl Keystore {
         authz
             .require_sign_for_payload(authz.key_id(), message)
             .map_err(SignError)?;
-        self.sign(&key_id, message).await
+        self.sign_with_authorization(&key_id, message, Some(authz), None)
+            .await
     }
 
+    /// Sign a document only while the version embedded in that document is current.
+    /// A concurrent rotation withholds the result without consuming signing usage.
+    pub async fn sign_authorized_for_version(
+        &self,
+        authz: &citadel_core::AuthorizedContext,
+        message: &[u8],
+        expected_version: u32,
+    ) -> Result<SignedPayload, SignError> {
+        self.validate_authz(authz).await.map_err(SignError)?;
+        authz
+            .require_sign_for_payload(authz.key_id(), message)
+            .map_err(SignError)?;
+        self.sign_with_authorization(
+            &KeyId::new(authz.key_id()),
+            message,
+            Some(authz),
+            Some(expected_version),
+        )
+        .await
+    }
+
+    #[cfg(test)]
     pub(crate) async fn sign(
         &self,
         key_id: &KeyId,
         message: &[u8],
     ) -> Result<SignedPayload, SignError> {
-        let meta = self
+        self.sign_with_authorization(key_id, message, None, None)
+            .await
+    }
+
+    async fn sign_with_authorization(
+        &self,
+        key_id: &KeyId,
+        message: &[u8],
+        authorization: Option<&citadel_core::AuthorizedContext>,
+        expected_version: Option<u32>,
+    ) -> Result<SignedPayload, SignError> {
+        let _guard = self.lock_mutation(key_id).await;
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(SignError)?;
+        self.audit_health().map_err(|e| SignError(e.to_string()))?;
+        let mut meta = self
             .get(key_id)
             .await
             .map_err(|e| SignError(e.to_string()))?;
 
         // Keystore gate — key type and state (AuthorizedContext-based check was done
         // in sign_authorized; this guard makes the inner path self-defending)
-        if meta.key_type != KeyType::Signing {
+        if meta.key_type.mldsa_algorithm().is_none() {
             let reason = format!(
                 "keystore denied: key {} is type {} — sign() requires KeyType::Signing",
                 key_id, meta.key_type
@@ -3218,6 +3239,12 @@ impl Keystore {
             return Err(SignError(reason));
         }
 
+        if expected_version.is_some_and(|version| version != meta.current_version) {
+            return Err(SignError(
+                "signing version changed; reconstruct and retry the document".into(),
+            ));
+        }
+        self.enforce_signing_policy(&meta)?;
         let kv = meta
             .current_key_version()
             .ok_or_else(|| SignError("no current key version".into()))?
@@ -3239,11 +3266,34 @@ impl Keystore {
             SignError(reason)
         })?;
 
-        // P372: Delegate to citadel-signer — single ML-DSA algorithm surface.
-        let sig_bytes = citadel_signer::dsa::sign_message(&seed_bytes, message)
-            .map_err(|e| SignError(format!("ML-DSA sign failed: {}", e)))?;
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(SignError)?;
 
-        self.audit.record(AuditEvent::key_event(
+        // P372: Delegate to citadel-signer — single ML-DSA algorithm surface.
+        let public = hex::decode(&kv.public_key_hex).map_err(|_| {
+            SignError("keystore denied: signing public metadata inconsistent".into())
+        })?;
+        let sig_bytes = meta
+            .key_type
+            .mldsa_algorithm()
+            .expect("validated signing type")
+            .sign_message_checked(&seed_bytes, message, &public)
+            .map_err(|_| SignError("keystore denied: signing material and public metadata inconsistent or unavailable".into()))?;
+
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(SignError)?;
+        meta.usage_count = meta
+            .usage_count
+            .checked_add(1)
+            .ok_or_else(|| SignError("usage counter exhausted".into()))?;
+        meta.updated_at = Timestamp::now();
+        self.storage
+            .put(&meta)
+            .map_err(|error| SignError(error.to_string()))?;
+
+        self.record_required_operation(AuditEvent::key_event(
             key_id,
             meta.key_type,
             meta.state,
@@ -3251,7 +3301,8 @@ impl Keystore {
                 key_version: kv.version,
                 payload_bytes: message.len(),
             },
-        ));
+        ))
+        .map_err(|e| SignError(e.to_string()))?;
 
         Ok(SignedPayload {
             key_id: key_id.as_str().to_string(),
@@ -3285,12 +3336,15 @@ impl Keystore {
         message: &[u8],
         signed_payload: &SignedPayload,
     ) -> Result<bool, VerifyError> {
+        let _guard = self.lock_mutation(key_id).await;
+        self.audit_health()
+            .map_err(|e| VerifyError(e.to_string()))?;
         let meta = self
             .get(key_id)
             .await
             .map_err(|e| VerifyError(e.to_string()))?;
 
-        if meta.key_type != KeyType::Signing {
+        if meta.key_type.mldsa_algorithm().is_none() {
             return Err(VerifyError(format!(
                 "key {} is type {} — verify_signature() requires KeyType::Signing",
                 key_id, meta.key_type
@@ -3315,6 +3369,9 @@ impl Keystore {
                 ))
             })?;
 
+        if kv.disabled || kv.is_destroyed() {
+            return Err(VerifyError("key version unavailable".into()));
+        }
         // Decode verifying key and signature from hex
         let vk_bytes = hex::decode(&kv.public_key_hex)
             .map_err(|e| VerifyError(format!("decode verifying key hex: {}", e)))?;
@@ -3322,10 +3379,14 @@ impl Keystore {
             .map_err(|e| VerifyError(format!("decode signature hex: {}", e)))?;
 
         // P372: Delegate to citadel-signer — single ML-DSA algorithm surface.
-        let valid = citadel_signer::dsa::verify_message(&vk_bytes, message, &sig_bytes)
+        let valid = meta
+            .key_type
+            .mldsa_algorithm()
+            .expect("validated signing type")
+            .verify_message(&vk_bytes, message, &sig_bytes)
             .map_err(|e| VerifyError(format!("ML-DSA verify failed: {}", e)))?;
 
-        self.audit.record(AuditEvent::key_event(
+        self.record_required_operation(AuditEvent::key_event(
             key_id,
             meta.key_type,
             meta.state,
@@ -3333,7 +3394,8 @@ impl Keystore {
                 key_version: signed_payload.key_version,
                 valid,
             },
-        ));
+        ))
+        .map_err(|e| VerifyError(e.to_string()))?;
 
         Ok(valid)
     }
@@ -3404,3 +3466,48 @@ mod record_format_tests {
         assert_eq!(message.as_bytes(), b"d:ab");
     }
 }
+
+#[cfg(test)]
+#[path = "native_inventory_tests.rs"]
+mod native_inventory_tests;
+
+#[path = "scheduled_rotation.rs"]
+mod scheduled_rotation;
+
+#[path = "mac.rs"]
+mod mac;
+pub use mac::MacOutput;
+#[path = "version_destruction.rs"]
+mod version_destruction;
+
+#[cfg(test)]
+#[path = "operation_audit_tests.rs"]
+mod operation_audit_tests;
+
+#[cfg(test)]
+#[path = "execution_authorization_tests.rs"]
+mod execution_authorization_tests;
+
+#[path = "lifecycle.rs"]
+mod lifecycle;
+#[path = "managed_aes.rs"]
+mod managed_aes;
+#[path = "wrapping_migration.rs"]
+mod wrapping_migration;
+pub use managed_aes::{ManagedAesBlob, ManagedAesFormat};
+#[path = "raw_gcm.rs"]
+mod raw_gcm;
+pub use raw_gcm::{RawGcmAlgorithm, RawGcmBlob};
+#[path = "ecdsa_keys.rs"]
+mod ecdsa_keys;
+#[path = "keystore_retirement.rs"]
+mod retirement;
+#[path = "rsa_oaep.rs"]
+pub mod rsa_oaep;
+
+#[path = "reserved_generation.rs"]
+pub mod reserved_generation;
+#[path = "rsa_sign.rs"]
+pub mod rsa_sign;
+#[path = "slh_sign.rs"]
+mod slh_sign;

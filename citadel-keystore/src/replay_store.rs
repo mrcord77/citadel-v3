@@ -91,9 +91,15 @@ impl ReplayError {
 // ReplayStore trait
 // ---------------------------------------------------------------------------
 
+/// Receipt used to fence release of one claim from later claims of the same key.
+#[derive(Debug)]
+pub struct ReplayClaim {
+    #[cfg_attr(not(feature = "postgres-backend"), allow(dead_code))]
+    pub(crate) owner: Option<[u8; 16]>,
+}
+
 /// Backend for nonce replay protection.
-///
-/// All implementations must be `Send + Sync` to be held in a `Mutex<Box<dyn ReplayStore>>`.
+/// All implementations must be Send + Sync for use by the keystore.
 pub trait ReplayStore: Send + Sync {
     /// P319: Atomic claim — check-and-insert in one locked operation.
     ///
@@ -111,6 +117,17 @@ pub trait ReplayStore: Send + Sync {
     /// decryption does not permanently block the legitimate ciphertext.
     /// Successful decryption must NOT call release — the claim stays until TTL.
     fn release(&self, key: &[u8]) -> Result<(), ReplayError>;
+
+    /// Claim with an ownership receipt, for backends that fence late releases.
+    fn claim_owned(&self, key: &[u8], ttl: Duration) -> Result<Option<ReplayClaim>, ReplayError> {
+        self.claim(key, ttl)
+            .map(|claimed| claimed.then_some(ReplayClaim { owner: None }))
+    }
+
+    /// Release only the supplied claim. Existing backends retain their behavior.
+    fn release_owned(&self, key: &[u8], _claim: &ReplayClaim) -> Result<(), ReplayError> {
+        self.release(key)
+    }
 
     /// Optional: return number of entries currently tracked.
     fn entry_count(&self) -> usize {
@@ -303,7 +320,28 @@ impl FileReplayStore {
         let mut claims = HashMap::new();
         let data = match std::fs::read_to_string(&path) {
             Ok(data) => Some(data),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Windows can report NotFound for a child of a regular file.
+                // Only a genuinely absent path is an empty first-start store.
+                // Preserve support for not-yet-created directory trees, while
+                // rejecting non-directory ancestors and inaccessible lookups.
+                for ancestor in path.ancestors().skip(1) {
+                    if ancestor.as_os_str().is_empty() {
+                        break;
+                    }
+                    match std::fs::metadata(ancestor) {
+                        Ok(metadata) if metadata.is_dir() => break,
+                        Ok(_) => return Err(ReplayError::new("replay parent is not a directory")),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error) => {
+                            return Err(ReplayError::new(format!(
+                                "cannot inspect replay parent: {error}"
+                            )))
+                        }
+                    }
+                }
+                None
+            }
             Err(error) => {
                 return Err(ReplayError::new(format!(
                     "cannot read replay file '{}': {}",
@@ -1015,6 +1053,11 @@ mod file_replay_tests {
         );
         std::fs::write(&path, "[]").unwrap();
         assert!(FileReplayStore::new(path.join("child"), ttl, true).is_err());
+        assert!(FileReplayStore::new(path.join("missing").join("child"), ttl, true).is_err());
+        assert!(FileReplayStore::new(dir.path(), ttl, true).is_err());
+        assert!(
+            FileReplayStore::new(dir.path().join("missing").join("replay.json"), ttl, true).is_ok()
+        );
     }
 
     #[cfg(unix)]

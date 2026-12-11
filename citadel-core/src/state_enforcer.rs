@@ -71,6 +71,8 @@ pub struct AuthorizedContext {
     lifecycle_state: LifecycleState,
     /// Authorization timestamp
     timestamp_ms: u64,
+    not_before_ms: Option<u64>,
+    expires_at_ms: Option<u64>,
     /// Operation-specific validated parameters
     operation_params: OperationParams,
 }
@@ -89,6 +91,13 @@ pub enum OperationType {
     /// Stateless — uses only the public verifying key from KeyVersion.public_key_hex.
     /// Does not access secret key material.
     Verify,
+    /// Symmetric MAC operation. Verification also requires secret-key access.
+    Mac,
+    /// Managed AES uses request-bound secret operations distinct from envelopes.
+    ManagedAes,
+    RawGcm,
+    /// Version-bound native RSA-OAEP decryption.
+    RsaOaep,
 }
 
 /// P329: ReplayToken removed — replay authority belongs to ReplayStore::claim()
@@ -120,9 +129,70 @@ pub enum OperationParams {
     },
     /// P363 — Signature verification params.
     Verify,
+    Mac {
+        request_hash: [u8; 32],
+    },
+    ManagedAes {
+        request_hash: [u8; 32],
+    },
+    RawGcm {
+        request_hash: [u8; 32],
+    },
+    RsaOaep {
+        request_hash: [u8; 32],
+    },
+}
+
+#[path = "symmetric_authorization.rs"]
+mod symmetric_authorization;
+pub use symmetric_authorization::SymmetricRequest;
+#[path = "raw_gcm_authorization.rs"]
+mod raw_gcm_authorization;
+pub use raw_gcm_authorization::RawGcmRequest;
+#[path = "rsa_authorization.rs"]
+mod rsa_authorization;
+
+fn mac_request_hash(message: &[u8], verification: Option<(u32, &[u8])>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"citadel-mac-authorization-v1");
+    hash.update((message.len() as u64).to_be_bytes());
+    hash.update(message);
+    match verification {
+        None => hash.update([0]),
+        Some((version, tag)) => {
+            hash.update([1]);
+            hash.update(version.to_be_bytes());
+            hash.update((tag.len() as u64).to_be_bytes());
+            hash.update(tag);
+        }
+    }
+    hash.finalize().into()
 }
 
 impl AuthorizedContext {
+    /// Bind MAC authorization to its key, message, mode, version and candidate tag.
+    pub fn require_mac_for(
+        &self,
+        key_id: &str,
+        message: &[u8],
+        verification: Option<(u32, &[u8])>,
+    ) -> Result<(), String> {
+        if !matches!(self.operation, OperationType::Mac)
+            || self.key_id != key_id
+            || self.lifecycle_state != LifecycleState::Active
+        {
+            return Err("MAC authorization does not match key or operation".into());
+        }
+        match self.operation_params {
+            OperationParams::Mac { request_hash }
+                if request_hash == mac_request_hash(message, verification) =>
+            {
+                Ok(())
+            }
+            _ => Err("MAC authorization does not match request".into()),
+        }
+    }
     /// P254/P261: Private constructor - ONLY StateEnforcer can create
     ///
     /// Requires capability token which cannot be forged.
@@ -145,7 +215,26 @@ impl AuthorizedContext {
                 .unwrap()
                 .as_millis() as u64,
             operation_params,
+            not_before_ms: None,
+            expires_at_ms: None,
         }
+    }
+
+    /// Restrict a capability to an external credential or token time window.
+    /// Repeated calls only narrow its validity. Issuance, lifecycle, capability
+    /// identity and the enforcer's shorter TTL remain independently enforced.
+    pub fn restrict_time_window(
+        mut self,
+        not_before_ms: Option<u64>,
+        expires_at_ms: Option<u64>,
+    ) -> Self {
+        if let Some(start) = not_before_ms {
+            self.not_before_ms = Some(self.not_before_ms.map_or(start, |prior| prior.max(start)));
+        }
+        if let Some(end) = expires_at_ms {
+            self.expires_at_ms = Some(self.expires_at_ms.map_or(end, |prior| prior.min(end)));
+        }
+        self
     }
 
     /// Get validated key ID (read-only access)
@@ -197,11 +286,30 @@ impl AuthorizedContext {
             return Err("StateEnforcer denied: capability token is invalid or forged".into());
         }
 
-        // P008: Check context has not expired using configurable TTL + clock skew
+        self.check_freshness(enforcer)
+    }
+
+    /// Recheck time bounds after waiting for execution ownership or custody.
+    /// This does not consume or authenticate the token. Call only after validate().
+    pub fn check_freshness(&self, enforcer: &StateEnforcer) -> Result<(), String> {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .map_err(|_| "StateEnforcer denied: authorization clock unavailable")?
             .as_millis() as u64;
+        self.check_freshness_at(enforcer, now_ms)
+    }
+
+    fn check_freshness_at(&self, enforcer: &StateEnforcer, now_ms: u64) -> Result<(), String> {
+        if self.capability.enforcer_generation != enforcer.generation {
+            return Err("StateEnforcer denied: enforcer generation changed".into());
+        }
+
+        // P008: Check context has not expired using configurable TTL + clock skew
+        if self.not_before_ms.is_some_and(|start| now_ms < start)
+            || self.expires_at_ms.is_some_and(|end| now_ms >= end)
+        {
+            return Err("StateEnforcer denied: external validity window closed".into());
+        }
         let age_ms = now_ms.saturating_sub(self.timestamp_ms);
         let effective_ttl = enforcer.ttl_ms + enforcer.clock_skew_ms;
 
@@ -644,6 +752,29 @@ impl StateEnforcer {
             domain.map(|s| s.to_string()),
             LifecycleState::Active,
             OperationParams::Sign { payload_hash },
+        ))
+    }
+
+    /// Authorize one exact MAC request. Its operation is distinct from signing.
+    pub fn authorize_mac(
+        &self,
+        key_id: &str,
+        domain: Option<&str>,
+        message: &[u8],
+        verification: Option<(u32, &[u8])>,
+    ) -> Result<AuthorizedContext, DenialReason> {
+        if let Some(denial) = self.validate_key(key_id, domain) {
+            return Err(denial);
+        }
+        Ok(AuthorizedContext::new(
+            self.generate_capability_token(),
+            OperationType::Mac,
+            key_id.to_string(),
+            domain.map(str::to_string),
+            LifecycleState::Active,
+            OperationParams::Mac {
+                request_hash: mac_request_hash(message, verification),
+            },
         ))
     }
 
@@ -1588,5 +1719,79 @@ mod enforcer_authority_tests {
             sign_ctx.require_sign_for("other-key").is_err(),
             "context key binding must be exact"
         );
+    }
+}
+#[cfg(test)]
+mod external_time_window_tests {
+    use super::*;
+
+    fn context() -> (StateEnforcer, AuthorizedContext) {
+        let mut enforcer = StateEnforcer::new();
+        enforcer.register_key("window-key".into(), None);
+        let context = enforcer
+            .authorize_encrypt("window-key", None, None)
+            .unwrap();
+        (enforcer, context)
+    }
+
+    fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    }
+
+    #[test]
+    fn external_window_denies_future_and_expired_capabilities() {
+        let (enforcer, context) = context();
+        assert!(context
+            .restrict_time_window(Some(now() + 60_000), None)
+            .validate(&enforcer)
+            .is_err());
+        let (enforcer, context) = self::context();
+        assert!(context
+            .restrict_time_window(None, Some(now()))
+            .validate(&enforcer)
+            .is_err());
+    }
+
+    #[test]
+    fn external_window_cannot_be_widened_by_later_callers() {
+        let (enforcer, context) = context();
+        let moment = now();
+        let context = context
+            .restrict_time_window(Some(moment + 60_000), Some(moment + 120_000))
+            .restrict_time_window(Some(0), Some(u64::MAX));
+        assert!(context.validate(&enforcer).is_err());
+        let (enforcer, context) = self::context();
+        assert!(context
+            .restrict_time_window(Some(moment.saturating_sub(1_000)), Some(moment + 60_000))
+            .validate(&enforcer)
+            .is_ok());
+    }
+
+    #[test]
+    fn execution_freshness_checks_fake_time_without_consuming_again() {
+        let (enforcer, context) = context();
+        context.validate(&enforcer).unwrap();
+        let end = context.timestamp_ms + enforcer.ttl_ms + enforcer.clock_skew_ms;
+        context.check_freshness_at(&enforcer, end).unwrap();
+        assert!(context.check_freshness_at(&enforcer, end + 1).is_err());
+        assert!(context
+            .validate(&enforcer)
+            .unwrap_err()
+            .contains("invalid or forged"));
+
+        let (enforcer, context) = self::context();
+        let start = context.timestamp_ms + 100;
+        let end = start + 100;
+        let context = context.restrict_time_window(Some(start), Some(end));
+        assert!(context.check_freshness_at(&enforcer, start - 1).is_err());
+        context.check_freshness_at(&enforcer, start).unwrap();
+        context.check_freshness_at(&enforcer, end - 1).unwrap();
+        assert!(context.check_freshness_at(&enforcer, end).is_err());
+        assert!(context
+            .check_freshness_at(&StateEnforcer::new(), start)
+            .is_err());
     }
 }

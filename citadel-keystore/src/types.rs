@@ -105,6 +105,28 @@ pub enum KeyType {
     /// NOT subject to the replay store. Signatures are not one-time-use.
     /// Applications that need one-time assertion semantics track assertion IDs themselves.
     Signing,
+    /// Pure ML-DSA-87 message signing with a wrapped 32-byte seed.
+    MlDsa87,
+    EcdsaP256,
+    EcdsaP384,
+    EcdsaSecp256k1,
+    /// Software RSA-PSS with SHA256, MGF1-SHA256 and a 32-byte salt.
+    RsaPss3072Sha256,
+    /// Software RSA PKCS#1 v1.5 with SHA256.
+    RsaPkcs13072Sha256,
+    /// Pure Ed25519 message-signing key, wrapped under a KEK.
+    Ed25519,
+    /// Opt-in pure SLH-DSA-SHA2-128s software message signing.
+    SlhDsaSha2128s,
+    /// Software RSA3072 OAEP decryption with SHA256 and MGF1-SHA256.
+    RsaOaep3072Sha256,
+    /// HMAC SHA-2 key with an immutable digest, wrapped under a KEK.
+    Mac,
+    /// Managed AES-256-GCM key, wrapped under a KEK. The service owns nonces.
+    Symmetric,
+    /// Raw AES-GCM with exact caller AAD, wrapped under a KEK.
+    RawAes128Gcm,
+    RawAes256Gcm,
 }
 
 impl fmt::Display for KeyType {
@@ -116,6 +138,19 @@ impl fmt::Display for KeyType {
             KeyType::DataEncrypting => write!(f, "DEK"),
             KeyType::HybridIdentity => write!(f, "HYBRID-ID"),
             KeyType::Signing => write!(f, "SIGNING"),
+            KeyType::MlDsa87 => write!(f, "ML-DSA-87"),
+            KeyType::EcdsaP256 => write!(f, "ECDSA-P256"),
+            KeyType::EcdsaP384 => write!(f, "ECDSA-P384"),
+            KeyType::EcdsaSecp256k1 => write!(f, "ECDSA-SECP256K1"),
+            KeyType::RsaPss3072Sha256 => write!(f, "RSA-PSS-3072-SHA256"),
+            KeyType::RsaPkcs13072Sha256 => write!(f, "RSA-PKCS1-3072-SHA256"),
+            KeyType::Ed25519 => write!(f, "ED25519"),
+            KeyType::SlhDsaSha2128s => write!(f, "SLH-DSA-SHA2-128S"),
+            KeyType::RsaOaep3072Sha256 => write!(f, "RSA-OAEP-3072-SHA256"),
+            KeyType::Mac => write!(f, "MAC"),
+            KeyType::Symmetric => write!(f, "SYMMETRIC"),
+            KeyType::RawAes128Gcm => write!(f, "RAW-AES128-GCM"),
+            KeyType::RawAes256Gcm => write!(f, "RAW-AES256-GCM"),
         }
     }
 }
@@ -405,11 +440,53 @@ pub enum RecordSuite {
     DualProvider,
 }
 
+/// Fixed HMAC parameter set. The selected value is preserved across versions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MacAlgorithm {
+    #[serde(rename = "hmac-sha224")]
+    Sha224,
+    #[default]
+    #[serde(rename = "hmac-sha256")]
+    Sha256,
+    #[serde(rename = "hmac-sha384")]
+    Sha384,
+    #[serde(rename = "hmac-sha512")]
+    Sha512,
+}
+
+impl MacAlgorithm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sha224 => "hmac-sha224",
+            Self::Sha256 => "hmac-sha256",
+            Self::Sha384 => "hmac-sha384",
+            Self::Sha512 => "hmac-sha512",
+        }
+    }
+
+    /// This profile generates one digest-width key and emits full-length tags.
+    pub fn bytes(self) -> usize {
+        match self {
+            Self::Sha224 => 28,
+            Self::Sha256 => 32,
+            Self::Sha384 => 48,
+            Self::Sha512 => 64,
+        }
+    }
+}
+
 /// A specific version of a key (created on generation or rotation).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeyVersion {
+    /// Reversible use denial, independent of key revocation or destroyed material.
+    /// Legacy versions are enabled. Older writers must not modify adopted records.
+    #[serde(default)]
+    pub disabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_suite: Option<RecordSuite>,
+    /// Absent on legacy MAC keys means HMAC-SHA256. Other purposes omit this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_algorithm: Option<MacAlgorithm>,
     /// Version number (1, 2, 3, ...).
     pub version: u32,
     /// When this version was created.
@@ -554,9 +631,86 @@ impl KeyVersion {
 // Key metadata
 // ---------------------------------------------------------------------------
 
+/// Persisted cadence for a software single-writer rotation policy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RotationRecurrence {
+    pub period_seconds: u64,
+    pub next_rotate_at: Timestamp,
+    pub expected_revision: u64,
+    pub completed_rotations: u64,
+}
+
+/// Durable latest rotation request and any continuing cadence for a key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledRotation {
+    pub operation_id: String,
+    pub issuer_key_id: String,
+    pub expected_revision: u64,
+    pub scheduled_revision: u64,
+    pub rotate_at: Timestamp,
+    pub expected_activation: Option<Timestamp>,
+    pub status: ScheduledRotationStatus,
+    pub result_version: Option<u32>,
+    pub result_revision: Option<u64>,
+    pub failure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recurrence: Option<RotationRecurrence>,
+}
+
+impl ScheduledRotation {
+    pub fn due_at(&self) -> Timestamp {
+        self.recurrence
+            .as_ref()
+            .map_or(self.rotate_at, |r| r.next_rotate_at)
+    }
+
+    pub fn required_primary_revision(&self) -> u64 {
+        self.recurrence
+            .as_ref()
+            .map_or(self.scheduled_revision, |r| r.expected_revision)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledRotationStatus {
+    Pending,
+    Completed,
+    Blocked,
+    Cancelled,
+}
+
+/// Persisted destruction request for one native leaf version. Control-plane callers
+/// must authorize both identities again before execution.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionDestruction {
+    pub operation_id: String,
+    pub requester_key_id: String,
+    pub approver_key_id: Option<String>,
+    pub retention_clearance_id: String,
+    pub requested_at: Timestamp,
+    pub destroy_at: Timestamp,
+    pub expected_revision: u64,
+    pub scheduled_revision: u64,
+    pub status: VersionDestructionStatus,
+    pub result_revision: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionDestructionStatus {
+    AwaitingApproval,
+    Approved,
+    Restored,
+    Destroyed,
+}
+
 /// Complete metadata for a managed key.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeyMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retirement: Option<crate::retirement::KeyRetirement>,
     /// Unique identifier.
     pub id: KeyId,
     /// Human-readable name.
@@ -583,8 +737,18 @@ pub struct KeyMetadata {
     pub destroyed_at: Option<Timestamp>,
     /// All versions (current + historical).
     pub versions: Vec<KeyVersion>,
-    /// Current (latest) version number.
+    /// Selected primary version number (not necessarily the newest).
     pub current_version: u32,
+    /// Optimistic revision for primary, version enablement, rotation and schedule registration.
+    /// Legacy files start at zero.
+    #[serde(default)]
+    pub primary_revision: u64,
+    /// Only the latest schedule is retained. Registration consumes a primary revision.
+    #[serde(default)]
+    pub rotation_schedule: Option<ScheduledRotation>,
+    /// Latest destruction request per version; absent in legacy metadata.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub destruction_schedules: std::collections::BTreeMap<u32, VersionDestruction>,
     /// Number of times this key has been used for encryption.
     pub usage_count: u64,
     /// Arbitrary metadata tags.
@@ -592,7 +756,7 @@ pub struct KeyMetadata {
 }
 
 impl KeyMetadata {
-    /// Get the current (latest) version.
+    /// Get the selected primary version.
     pub fn current_key_version(&self) -> Option<&KeyVersion> {
         self.versions
             .iter()
@@ -613,5 +777,15 @@ impl KeyMetadata {
     /// The formal V3 role of this key in the hierarchy.
     pub fn role(&self) -> crate::hierarchy::KeyRole {
         crate::hierarchy::KeyRole::from(self.key_type)
+    }
+}
+
+impl KeyType {
+    pub fn mldsa_algorithm(self) -> Option<citadel_signer::dsa::Algorithm> {
+        match self {
+            Self::Signing => Some(citadel_signer::dsa::Algorithm::MlDsa65),
+            Self::MlDsa87 => Some(citadel_signer::dsa::Algorithm::MlDsa87),
+            _ => None,
+        }
     }
 }

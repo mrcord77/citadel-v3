@@ -396,6 +396,8 @@ pub fn check_no_expired_keys(
         policies.iter().map(|(id, p)| (id.as_str(), p)).collect();
 
     let mut overdue: Vec<String> = Vec::new();
+    let mut expired: Vec<String> = Vec::new();
+    let mut unresolved: Vec<String> = Vec::new();
     for key in keys {
         if key.state != KeyState::Active {
             continue;
@@ -403,18 +405,45 @@ pub fn check_no_expired_keys(
         if let Some(pid) = &key.policy_id {
             if let Some(policy) = policy_map.get(pid.as_str()) {
                 let verdict = evaluate(policy, key);
+                if verdict.is_expired() {
+                    expired.push(format!("{} ({})", key.name, key.id));
+                }
                 if verdict.needs_rotation() {
                     overdue.push(format!("{} ({})", key.name, key.id));
                 }
+            } else {
+                unresolved.push(format!("{} ({})", key.name, key.id));
             }
         }
     }
 
-    if overdue.is_empty() {
+    if !unresolved.is_empty() {
+        DoctorCheck::fail(
+            "rotation-current",
+            "Assigned lifecycle policies are available for active keys",
+            format!(
+                "{} active key(s) reference unavailable policies: {}; {} key(s) exceed enforced cryptoperiods; {} key(s) need rotation",
+                unresolved.len(), unresolved.join(", "), expired.len(), overdue.len()
+            ),
+            "Restore the referenced policy registrations and rerun diagnostics; lifecycle compliance is unknown for these keys",
+        )
+    } else if !expired.is_empty() {
+        DoctorCheck::fail(
+            "rotation-current",
+            "No active keys exceed enforced cryptoperiods",
+            format!(
+                "{} key(s) exceed enforced cryptoperiods: {}; {} other key(s) need rotation",
+                expired.len(),
+                expired.join(", "),
+                overdue.len()
+            ),
+            "Review expired keys and rotate them according to lifecycle policy",
+        )
+    } else if overdue.is_empty() {
         DoctorCheck::pass(
             "rotation-current",
             "No active keys are overdue for rotation",
-            "All active keys are within policy rotation windows",
+            "All active keys with assigned policies are within policy rotation windows; unassigned keys have no lifecycle policy to evaluate",
         )
     } else {
         DoctorCheck::warn(

@@ -137,6 +137,9 @@ def rehash(path, tokens, old, new):
                 "invalid credential or duplicate ID")
         seen.add(kid)
         if entry["active"]:
+            window = entry.get("validity", {})
+            require(isinstance(window, dict) and all(value is None for value in window.values()),
+                    f"revoke conditional credential {kid} before rotation and reissue it afterward")
             active.add(kid)
             require(kid in tokens and isinstance(tokens[kid], str) and tokens[kid],
                     f"missing active credential material for {kid}")

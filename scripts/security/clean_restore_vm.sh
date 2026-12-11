@@ -29,15 +29,150 @@ g="$results/overlay"
 cp "$api" "$g/bin/citadel-api"
 cp "$cli" "$g/bin/citadel"
 cp "$here/clean_restore_guest.py" "$here/replica_revocation.py" "$g/"
+if [[ -n ${CITADEL_VM_DOTNET_ROOT:-} ]]; then
+    bash "$here/stage_dotnet_guest.sh" "$g"
+fi
+if [[ -n ${CITADEL_VM_JAVA_RUNTIME:-} ]]; then
+    bash "$here/stage_java_guest.sh" "$g"
+fi
+if [[ ${CITADEL_VM_MLDSA_POLICY:-0} == 1 || ${CITADEL_VM_CNA_VERSION:-0} == 1 ]]; then
+    : "${CITADEL_MLDSA_BEFORE_TESTS:?supply the retained baseline contract executable}"
+    : "${CITADEL_MLDSA_AFTER_TESTS:?supply the corrected contract executable}"
+    cp "$CITADEL_MLDSA_BEFORE_TESTS" "$g/bin/mldsa-before-tests"
+    cp "$CITADEL_MLDSA_AFTER_TESTS" "$g/bin/mldsa-after-tests"
+    chmod 0755 "$g/bin/mldsa-before-tests" "$g/bin/mldsa-after-tests"
+    if [[ ${CITADEL_VM_CNA_VERSION:-0} == 1 ]]; then
+        cp "$here/cna_version_vm.py" "$g/mldsa_policy_vm.py"
+    else
+        cp "$here/mldsa_policy_vm.py" "$g/"
+    fi
+    ldd "$g/bin/mldsa-before-tests" "$g/bin/mldsa-after-tests" | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
+        mkdir -p "$g$(dirname "$lib")"
+        cp -L "$lib" "$g$lib"
+    done
+fi
+if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
+    cp "$here/g40_live_authorization.py" "$g/"
+fi
+if [[ ${CITADEL_VM_LOCATION:-0} == 1 ]]; then
+    cp "$here/location_admission.py" "$g/"
+fi
+if [[ ${CITADEL_VM_RING_MONITOR:-0} == 1 ]]; then
+    mkdir -p "$g/monitor/scripts/security" "$g/monitor/examples"
+    cp "$here/ring_key_metadata.py" "$here/resource_collections.py" "$here/replica_revocation.py" "$g/monitor/scripts/security/"
+    cp "$source_root/examples/ring_usage_report.py" "$source_root/examples/migrate_records_sqlite.py" "$g/monitor/examples/"
+fi
+if [[ ${CITADEL_VM_TENANT_LIMITS:-0} == 1 ]]; then
+    cp "$here/tenant_admission.py" "$g/"
+fi
+if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
+    cp "$here/file_state_recovery.py" "$g/"
+fi
+if [[ ${CITADEL_VM_RECURRING_ROTATION:-0} == 1 ]]; then
+    cp "$here/recurring_rotation_recovery.py" "$g/"
+    touch "$g/recurring-rotation-test"
+fi
+if [[ ${CITADEL_VM_NATIVE_RETIREMENT:-0} == 1 || ${CITADEL_VM_ECDSA_RETIREMENT:-0} == 1 ]]; then
+    cp "$here/metadata_retirement_live.py" "$g/"
+fi
+if [[ ${CITADEL_VM_ECDSA_RETIREMENT:-0} == 1 ]]; then
+    touch "$g/ecdsa-retirement-enabled"
+fi
+if [[ ${CITADEL_VM_DESTRUCTION_CLOCK:-0} == 1 ]]; then
+    cp "$here/destruction_wall_clock.py" "$g/"
+    touch "$g/destruction-clock-guest-enabled"
+fi
+if [[ ${CITADEL_VM_CREATE_WITH_POLICY:-0} == 1 ]]; then
+    cp "$here/create_with_policy.py" "$here/general_key_creation.py" "$g/"
+    touch "$g/create-with-policy"
+    CITADEL_VM_GENERAL_CREATION=1
+fi
+if [[ ${CITADEL_VM_GENERAL_CREATION:-0} == 1 ]]; then
+    cp "$here/general_key_creation.py" "$here/general_key_creation_recovery.py" "$g/"
+fi
+if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
+    cp "$here/ecdsa_signing.py" "$g/"
+fi
+if [[ ${CITADEL_VM_RSA_SIGN:-0} == 1 ]]; then
+    cp "$here/rsa_signing.py" "$g/"
+fi
+if [[ ${CITADEL_VM_MLDSA_COHERENCE:-0} == 1 ]]; then
+    : "${CITADEL_MLDSA_COHERENCE_TESTS:?supply coherence contract executable}"
+    cp "$CITADEL_MLDSA_COHERENCE_TESTS" "$g/bin/mldsa-coherence-tests"
+    chmod 0755 "$g/bin/mldsa-coherence-tests"
+    cp "$here/mldsa_coherence_vm.py" "$g/"
+fi
+if [[ ${CITADEL_VM_MLDSA_PARAMETERS:-0} == 1 ]]; then
+    : "${CITADEL_MLDSA_RUST_VERIFIER:?supply the Rust public verifier}"
+    : "${CITADEL_MLDSA_CIRCL_VERIFIER:?supply the independent CIRCL verifier}"
+    cp "$here/mldsa_parameters.py" "$g/"
+    cp "$CITADEL_MLDSA_RUST_VERIFIER" "$g/bin/mldsa-rust-verify"
+    cp "$CITADEL_MLDSA_CIRCL_VERIFIER" "$g/bin/mldsa-circl-verify"
+    chmod 0755 "$g/bin/mldsa-rust-verify" "$g/bin/mldsa-circl-verify"
+fi
+if [[ ${CITADEL_VM_RSA_OAEP:-0} == 1 ]]; then
+    cp "$here/rsa_oaep.py" "$here/rsa_oaep_recovery.py" "$g/"
+fi
+if [[ ${CITADEL_VM_ED25519:-0} == 1 ]]; then
+    cp "$here/ed25519_signing.py" "$g/"
+fi
+if [[ ${CITADEL_VM_SLH:-0} == 1 ]]; then
+    test -x "$CITADEL_SLH_GO_REFERENCE"
+    cp "$here/slh_signing.py" "$g/"
+    cp "$CITADEL_SLH_GO_REFERENCE" "$g/bin/slh-go-reference"
+fi
+if [[ ${CITADEL_VM_AUDIT_PUBLICATION:-0} == 1 ]]; then
+    cp "$here/publish_audit_checkpoint.py" "$here/audit_publication_rehearsal.py" "$g/"
+fi
+if [[ ${CITADEL_VM_AUDIT_CHECKPOINT:-0} == 1 ]]; then
+    cp "$here/audit_checkpoint_recovery.py" "$here/replica_revocation.py" "$g/"
+fi
+if [[ -n ${CITADEL_PUBLIC_KEY_VERIFIER:-} ]]; then
+    cp "$CITADEL_PUBLIC_KEY_VERIFIER" "$g/bin/verify-public-key"
+    cp "$here/public_key_integrity.py" "$g/"
+fi
+if [[ ${CITADEL_VM_RESOURCE_POLICY:-0} == 1 ]]; then
+    cp "$here/resource_policy_recovery.py" "$g/"
+fi
+if [[ ${CITADEL_VM_RESOURCE_POLICY_CHECKPOINT:-0} == 1 ]]; then
+    cp "$here/resource_policy_checkpoint.py" "$here/publish_resource_policy.py" "$g/"
+fi
+if [[ ${CITADEL_VM_ROLE_MATRIX:-0} == 1 ]]; then
+    cp "$here/tenant_operation_roles.py" "$g/"
+fi
+if [[ ${CITADEL_VM_NATIVE_PACKAGE:-0} == 1 ]]; then
+    CITADEL_VM_KEY_HANDLES=1
+    touch "$g/native-package-test"
+fi
+if [[ ${CITADEL_VM_KEY_HANDLES:-0} == 1 ]]; then
+    cp "$here/key_handle_provisioning.py" "$g/"
+fi
+if [[ ${CITADEL_VM_RAW_GCM:-0} == 1 ]]; then
+    : "${CITADEL_RAW_GCM_FIXTURE_HELPER:?supply the known-key fixture executable}"
+    : "${CITADEL_RAW_GCM_REFERENCE:?supply the independent OpenSSL EVP client}"
+    cp "$here/raw_gcm_recovery.py" "$g/"
+    cp "$CITADEL_RAW_GCM_FIXTURE_HELPER" "$g/bin/raw-gcm-fixture"
+    cp "$CITADEL_RAW_GCM_REFERENCE" "$g/bin/raw-gcm-openssl"
+    ldd "$CITADEL_RAW_GCM_FIXTURE_HELPER" "$CITADEL_RAW_GCM_REFERENCE" | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
+        mkdir -p "$g$(dirname "$lib")"
+        cp -L "$lib" "$g$lib"
+    done
+fi
 cp "$inputs/inputs/virtio_blk.ko" "$g/"
 cp /usr/bin/openssl "$g/bin/"
 ldd "$api" "$cli" /usr/bin/openssl | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
     mkdir -p "$g$(dirname "$lib")"
     cp -L "$lib" "$g$lib"
 done
+witness=${CITADEL_VM_AUDIT_WITNESS:-0}
+if [[ $witness == 1 ]]; then
+    touch "$g/audit-witness-enabled"
+    cp "$here/publish_audit_checkpoint.py" "$g/"
+fi
 rekey=0
 if [[ -n ${REKEY_HELPER:-} ]]; then
     rekey=1
+    cp "$here/conditional_rekey.py" "$g/"
     cp "$REKEY_HELPER" "$g/bin/citadel-rekey-artifact"
     cp "$source_root/scripts/offline_master_rekey.py" "$g/"
     ldd "$REKEY_HELPER" | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
@@ -53,6 +188,11 @@ if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
         cp -a "$RELEASE_CANDIDATE" "$g/release-candidate"
     fi
     cp "$RELEASE_PUBLIC_KEY" "$g/release-public.pem"
+    : "${RELEASE_SIGNER_POLICY:?supply the independent current signer policy}"
+    case "$(realpath "$RELEASE_SIGNER_POLICY")" in
+        "$(realpath "$RELEASE_CANDIDATE")"/*) echo "Signer policy must be external to the candidate" >&2; exit 2;;
+    esac
+    cp "$RELEASE_SIGNER_POLICY" "$g/release-signer-policy.json"
     cp "$source_root/scripts/release/candidate.py" "$g/verify_candidate.py"
     printf '%s\n' "$RELEASE_COMMIT" >"$g/release-commit"
     touch "$g/release-enabled"
@@ -80,9 +220,18 @@ else
     mkdir -p /source
     mount -t ext4 /dev/vda /source && mount -t ext4 /dev/vdb /package || poweroff -f
 fi
+if [ -f /audit-witness-enabled ]; then
+    mkdir -p /witness
+    if [ "$phase" = restore ]; then
+        mount -t ext4 -o ro /dev/vdb /witness || poweroff -f
+    else
+        mount -t ext4 /dev/vdc /witness || poweroff -f
+    fi
+fi
 python3 /run_phase.py "$phase"
 result=$?
 sync
+if [ -f /audit-witness-enabled ]; then umount /witness || result=1; fi
 umount /package || result=1
 if [ "$phase" != restore ]; then umount /source || result=1; fi
 echo CLEAN_RESTORE_GUEST_EXIT=$result
@@ -108,15 +257,167 @@ rekey = Path('/rekey-enabled').read_text().strip() == '1'
 if Path('/release-enabled').exists():
     assert Path('/release-candidate').is_dir(), 'requested release candidate is missing'
     run('python3', '/verify_candidate.py', 'verify', '--candidate', '/release-candidate',
-        '--public-key', '/release-public.pem', '--source-commit', Path('/release-commit').read_text().strip())
+        '--public-key', '/release-public.pem', '--signer-policy', '/release-signer-policy.json', '--source-commit', Path('/release-commit').read_text().strip())
     for name in ('citadel-api', 'citadel', 'citadel-rekey-artifact'):
         assert Path('/bin', name).read_bytes() == Path('/release-candidate/bin', name).read_bytes(), name
     assert Path('/offline_master_rekey.py').read_bytes() == Path('/release-candidate/tools/offline_master_rekey.py').read_bytes()
     print('RELEASE_GUEST_VERIFIED phase=' + phase + ' source=' + Path('/release-commit').read_text().strip() +
           ' signature=true executed_bytes_match=true', flush=True)
 if phase == 'prepare':
+    if Path('/dotnet-test').exists():
+        run('env', 'DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1', 'python3',
+            '/dotnet-test/scripts/security/dotnet_record_client.py', '--api', '/bin/citadel-api',
+            '--cli', '/bin/citadel', '--dotnet', '/dotnet-test/runtime/dotnet',
+            '--assembly', '/dotnet-test/app/CitadelRecords.dll', '--results', '/tmp/dotnet-results')
+        body = Path('/tmp/dotnet-results/client-results.json').read_bytes()
+        Path('/source/dotnet-client.json').write_bytes(body)
+        print('DOTNET_CLIENT_SHA256 ' + hashlib.sha256(body).hexdigest(), flush=True)
+    if Path('/java-test').exists():
+        run('python3', '/java-test/scripts/security/java_record_client.py',
+            '--api', '/bin/citadel-api', '--cli', '/bin/citadel', '--java-home', '/java-test/runtime',
+            '--classes', '/java-test/classes', '--gson', '/java-test/gson.jar',
+            '--annotations', '/java-test/annotations.jar', '--results', '/tmp/java-results')
+        body = Path('/tmp/java-results/client-results.json').read_bytes()
+        Path('/source/java-client.json').write_bytes(body)
+        print('JAVA_CLIENT_SHA256 ' + hashlib.sha256(body).hexdigest(), flush=True)
+    if Path('/recurring_rotation_recovery.py').exists():
+        run('python3', '/recurring_rotation_recovery.py', '/bin/citadel-api', '/bin/citadel', '/tmp/recurring-rotation.json')
+        record = json.loads(Path('/tmp/recurring-rotation.json').read_text())
+        assert record['result'] == 'PASS'
+        print('RECURRING_ROTATION_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/file_state_recovery.py').exists():
+        run('python3', '/file_state_recovery.py', '/bin/citadel-api', '--cli', '/bin/citadel',
+            '--output', '/tmp/file-lifecycle.json')
+        receipt = json.loads(Path('/tmp/file-lifecycle.json').read_text())
+        assert receipt['result'] == 'PASS'
+        print('FILE_LIFECYCLE_RESULT ' + json.dumps(receipt, separators=(',', ':')), flush=True)
+    if Path('/metadata_retirement_live.py').exists():
+        run('python3', '/metadata_retirement_live.py', '/bin/citadel-api', '/bin/citadel', '/tmp/retirement.json')
+        receipt = json.loads(Path('/tmp/retirement.json').read_text())
+        assert receipt['result'] == 'PASS' and receipt['restore_checks'] == ['stale', 'missing']
+        print('NATIVE_RETIREMENT_RESULT ' + json.dumps(receipt, separators=(',', ':')), flush=True)
+        if Path('/ecdsa-retirement-enabled').exists():
+            for key_type in ('EcdsaP256', 'EcdsaP384', 'EcdsaSecp256k1'):
+                output = '/tmp/retirement-' + key_type + '.json'
+                run('python3', '/metadata_retirement_live.py', '/bin/citadel-api', '/bin/citadel', output, key_type)
+                record = json.loads(Path(output).read_text())
+                assert record['result'] == 'PASS' and record['openssl_signature_verified']
+                print('ECDSA_RETIREMENT_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/mldsa_policy_vm.py').exists():
+        run('python3', '/mldsa_policy_vm.py', '/tmp/mldsa-policy.json')
+        print('MLDSA_POLICY ' + json.dumps(json.loads(Path('/tmp/mldsa-policy.json').read_text()), separators=(',', ':')), flush=True)
+    if Path('/mldsa_coherence_vm.py').exists():
+        run('python3', '/mldsa_coherence_vm.py', '/tmp/mldsa-coherence.json')
+        print('MLDSA_COHERENCE_RESULT ' + json.dumps(json.loads(Path('/tmp/mldsa-coherence.json').read_text()), separators=(',', ':')), flush=True)
+    if Path('/mldsa_parameters.py').exists():
+        run('python3', '/mldsa_parameters.py', '/bin/citadel-api', '/bin/citadel', '/bin/mldsa-rust-verify', '/bin/mldsa-circl-verify', '/tmp/mldsa-parameters.json', '--recovery-package', '/package/mldsa-parameters')
+        record = json.loads(Path('/tmp/mldsa-parameters.json').read_text())
+        assert record['result'] == 'PASS'
+        print('MLDSA_PARAMETERS_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/rsa_signing.py').exists():
+        run('python3', '/rsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/rsa-sign.json', '--recovery-package', '/package/rsa-sign')
+        record = json.loads(Path('/tmp/rsa-sign.json').read_text())
+        assert record['result'] == 'PASS'
+        print('RSA_SIGN_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/ecdsa_signing.py').exists():
+        run('python3', '/ecdsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ecdsa.json', '--recovery-package', '/package/ecdsa')
+        record = json.loads(Path('/tmp/ecdsa.json').read_text())
+        assert record['result'] == 'PASS'
+        print('ECDSA_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/rsa_oaep.py').exists():
+        run('python3', '/rsa_oaep.py', '/bin/citadel-api', '/bin/citadel', '/tmp/rsa-oaep.json')
+        record = json.loads(Path('/tmp/rsa-oaep.json').read_text())
+        assert record['result'] == 'PASS'
+        print('RSA_OAEP_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/slh_signing.py').exists():
+        os.environ['CITADEL_SLH_GO_REFERENCE']='/bin/slh-go-reference'
+        run('python3', '/slh_signing.py', '/bin/citadel-api', '/bin/citadel', '/source/slh.json', '--recovery-package', '/package/slh')
+        evidence=Path('/source/slh.json').read_bytes()
+        record=json.loads(evidence)
+        assert record['result']=='PASS'
+        print('SLH_GUEST_SHA256 '+hashlib.sha256(evidence).hexdigest(),flush=True)
+        print('SLH_GUEST_SUMMARY '+json.dumps({key:record[key] for key in ('result','checks','independent_verification_checks','circl_verification_checks','openssl_verification_checks','api_sha256','cli_sha256')},separators=(',', ':')),flush=True)
+    if Path('/ed25519_signing.py').exists():
+        run('python3', '/ed25519_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ed25519.json')
+        record = json.loads(Path('/tmp/ed25519.json').read_text())
+        assert record['result'] == 'PASS'
+        print('ED25519_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/monitor/scripts/security/ring_key_metadata.py').exists():
+        run('python3', '/monitor/scripts/security/ring_key_metadata.py', '/bin/citadel-api')
+        print('RING_MONITOR_GUEST_PASS', flush=True)
+    if Path('/tenant_admission.py').exists():
+        run('python3', '/tenant_admission.py', '/bin/citadel-api')
+        print('TENANT_LIMITS_GUEST_PASS', flush=True)
+    if Path('/audit_publication_rehearsal.py').exists():
+        import tempfile
+        from audit_publication_rehearsal import exercise as publish_rehearsal
+        with tempfile.TemporaryDirectory() as temp:
+            record = publish_rehearsal(Path('/bin/citadel'), Path(temp))
+        print('AUDIT_PUBLICATION_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/audit_checkpoint_recovery.py').exists():
+        import tempfile
+        from audit_checkpoint_recovery import exercise
+        with tempfile.TemporaryDirectory() as temp:
+            record = exercise(Path('/bin/citadel-api'), Path('/bin/citadel'), Path(temp))
+        print('AUDIT_CHECKPOINT_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/native-package-test').exists() and Path('/audit_checkpoint_recovery.py').exists():
+        os.environ['CITADEL_TEST_RETAINED_AUDIT'] = '1'
+    if Path('/key_handle_provisioning.py').exists():
+        command = ['python3', '/key_handle_provisioning.py', '/bin/citadel-api', '/bin/citadel', '/tmp/key-handles.json']
+        if Path('/native-package-test').exists():
+            command.append('--native-package')
+        run(*command)
+        record = json.loads(Path('/tmp/key-handles.json').read_text())
+        assert record['result'] == 'PASS'
+        print('KEY_HANDLES_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/raw_gcm_recovery.py').exists():
+        run('python3', '/raw_gcm_recovery.py', '/bin/citadel-api', '/bin/citadel', '/bin/raw-gcm-fixture', '/bin/raw-gcm-openssl', '/tmp/raw-gcm.json', '--recovery-package', '/package/raw-gcm')
+        record = json.loads(Path('/tmp/raw-gcm.json').read_text())
+        assert record['result'] == 'PASS'
+        print('RAW_GCM_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/public_key_integrity.py').exists():
+        run('python3', '/public_key_integrity.py', '/bin/citadel-api', '/bin/verify-public-key', '/tmp/public-integrity.json')
+        print('PUBLIC_INTEGRITY ' + json.dumps(json.loads(Path('/tmp/public-integrity.json').read_text()), separators=(',', ':')), flush=True)
+    if Path('/resource_policy_checkpoint.py').exists():
+        run('python3', '/resource_policy_checkpoint.py', '/bin/citadel-api', '/bin/citadel', '/tmp/policy-checkpoint.json', '--package', '/package/policy-checkpoint')
+        print('RESOURCE_POLICY_CHECKPOINT ' + json.dumps(json.loads(Path('/tmp/policy-checkpoint.json').read_text()), separators=(',', ':')), flush=True)
+    if Path('/resource_policy_recovery.py').exists():
+        run('python3', '/resource_policy_recovery.py', '/bin/citadel-api', '/bin/citadel', '/tmp/resource-policy.json')
+        print('RESOURCE_POLICY ' + json.dumps(json.loads(Path('/tmp/resource-policy.json').read_text()), separators=(',', ':')), flush=True)
+    if Path('/tenant_operation_roles.py').exists():
+        run('python3', '/tenant_operation_roles.py', '/bin/citadel-api', '/bin/citadel', '/tmp/role-matrix.json')
+        print('TENANT_ROLE_MATRIX ' + json.dumps(json.loads(Path('/tmp/role-matrix.json').read_text()), separators=(',', ':')), flush=True)
+    if Path('/rsa_oaep_recovery.py').exists():
+        run('python3', '/rsa_oaep_recovery.py', 'prepare')
+    if rekey:
+        run('python3', '/conditional_rekey.py', '/bin/citadel-api', '/bin/citadel', '/bin/citadel-rekey-artifact',
+            '/tmp/conditional-rekey.json', '--coordinator', '/offline_master_rekey.py')
+        print('CONDITIONAL_REKEY_RESULT ' + Path('/tmp/conditional-rekey.json').read_text().replace('\n', ''), flush=True)
+    if Path('/destruction_wall_clock.py').exists():
+        run('python3','/destruction_wall_clock.py','/bin/citadel-api','/bin/citadel','guest-prepare','/source/destruction-clock')
+    if Path('/g40_live_authorization.py').exists():
+        run('python3', '/g40_live_authorization.py', '/bin/citadel-api', '/bin/citadel', '/source/g40.json')
+        evidence = Path('/source/g40.json').read_bytes()
+        record = json.loads(evidence)
+        assert record['result'] == 'PASS'
+        print('G40_GUEST_SHA256 ' + hashlib.sha256(evidence).hexdigest(), flush=True)
+    if Path('/create-with-policy').exists():
+        run('python3', '/create_with_policy.py', '/bin/citadel-api', '/bin/citadel', '/tmp/create-with-policy.json')
+        print('CREATE_WITH_POLICY ' + json.dumps(json.loads(Path('/tmp/create-with-policy.json').read_text()), separators=(',', ':')), flush=True)
+    if Path('/general_key_creation.py').exists():
+        run('python3','/general_key_creation.py','/bin/citadel-api','/bin/citadel','/source/general-create.json','--package','/package/general-create-recovery')
+        record=json.loads(Path('/source/general-create.json').read_text())
+        assert record['result']=='PASS'
+        print('GENERAL_CREATION_GUEST_RESULT '+json.dumps(record,separators=(',',':')),flush=True)
+    if Path('/location_admission.py').exists():
+        run('python3', '/location_admission.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-primary.json', '--prepare-package', '/package/location')
+        record = json.loads(Path('/tmp/location-primary.json').read_text())
+        assert record['result'] == 'PASS'
+        print('LOCATION_PRIMARY_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'prepare')
     if rekey:
+        os.environ.update(CITADEL_REVOCATION_DIR='/source/state/journal',
+                          CITADEL_CHECKPOINT_DIR='/source/state/checkpoint')
         import secrets
         path = Path('/source/state/next.key')
         path.write_bytes(secrets.token_bytes(32))
@@ -185,7 +486,49 @@ elif phase == 'resume':
     run('python3', '/clean_restore_guest.py', 'export')
     print('REKEY_RESUMED verified=true', flush=True)
 else:
+    if Path('/resource_policy_checkpoint.py').exists():
+        run('python3', '/resource_policy_checkpoint.py', '/bin/citadel-api', '/bin/citadel', '/tmp/policy-checkpoint-restore.json', '--restore-package', '/package/policy-checkpoint')
+        record = json.loads(Path('/tmp/policy-checkpoint-restore.json').read_text())
+        assert record['result'] == 'PASS' and record['source_disk_absent']
+        print('RESOURCE_POLICY_CHECKPOINT_RESTORE ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/mldsa_parameters.py').exists():
+        run('python3', '/mldsa_parameters.py', '/bin/citadel-api', '/bin/citadel', '/bin/mldsa-rust-verify', '/bin/mldsa-circl-verify', '/tmp/mldsa-parameters-restore.json', '--restore-package', '/package/mldsa-parameters')
+        record = json.loads(Path('/tmp/mldsa-parameters-restore.json').read_text())
+        assert record['result'] == 'PASS' and record['source_disk_absent']
+        print('MLDSA_PARAMETERS_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/rsa_signing.py').exists():
+        run('python3', '/rsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/rsa-sign-restore.json', '--restore-package', '/package/rsa-sign')
+        record = json.loads(Path('/tmp/rsa-sign-restore.json').read_text())
+        assert record['result'] == 'PASS' and record['source_disk_absent']
+        print('RSA_SIGN_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/location_admission.py').exists():
+        run('python3', '/location_admission.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-fallback.json', '--restore-package', '/package/location', '--require-distinct-boot')
+        record = json.loads(Path('/tmp/location-fallback.json').read_text())
+        assert record['result'] == 'PASS' and record['distinct_boots'] and record['source_disk_absent']
+        print('LOCATION_FALLBACK_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/slh_signing.py').exists():
+        os.environ['CITADEL_SLH_GO_REFERENCE']='/bin/slh-go-reference'
+        run('python3', '/slh_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/slh-restore.json', '--restore-package', '/package/slh')
+        record=json.loads(Path('/tmp/slh-restore.json').read_text())
+        assert record['result']=='PASS' and record['source_disk_absent']
+        print('SLH_RESTORE_RESULT '+json.dumps(record,separators=(',', ':')),flush=True)
+    if Path('/ecdsa_signing.py').exists():
+        run('python3', '/ecdsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/ecdsa-restore.json', '--restore-package', '/package/ecdsa')
+        record = json.loads(Path('/tmp/ecdsa-restore.json').read_text())
+        assert record['result'] == 'PASS' and record['source_disk_absent']
+        print('ECDSA_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/raw_gcm_recovery.py').exists():
+        run('python3', '/raw_gcm_recovery.py', '/bin/citadel-api', '/bin/citadel', '/bin/raw-gcm-fixture', '/bin/raw-gcm-openssl', '/tmp/raw-gcm-restore.json', '--restore-package', '/package/raw-gcm')
+        record = json.loads(Path('/tmp/raw-gcm-restore.json').read_text())
+        assert record['result'] == 'PASS' and record['source_disk_absent']
+        print('RAW_GCM_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'restore')
+    if Path('/general_key_creation_recovery.py').exists():
+        run('python3','/general_key_creation_recovery.py')
+    if Path('/destruction_wall_clock.py').exists():
+        run('python3','/destruction_wall_clock.py','/bin/citadel-api','/bin/citadel','guest-recover','/tmp/destruction-recovered')
+    if Path('/rsa_oaep_recovery.py').exists():
+        run('python3', '/rsa_oaep_recovery.py', 'restore')
     if Path('/release-enabled').exists():
         run('/release-candidate/bin/citadel', '--help')
         # The helper uses positional arguments and may print usage with a nonzero exit.
@@ -194,7 +537,9 @@ else:
         print('RELEASE_CLEAN_VM_PASS signature=true source=true cli_executed=true helper_executed=true', flush=True)
 PY
 chmod 755 "$g/init"
-for disk in source package; do
+disk_names=(source package)
+if [[ $witness == 1 ]]; then disk_names+=(witness); fi
+for disk in "${disk_names[@]}"; do
     truncate -s 128M "$results/$disk.raw"
     mkfs.ext4 -q -F "$results/$disk.raw"
 done
@@ -216,6 +561,11 @@ for phase in "${phases[@]}"; do
     if [[ "$phase" != restore ]]; then
         disks=(-drive "file=$results/source.raw,format=raw,if=virtio,cache=none" \
                -drive "file=$results/package.raw,format=raw,if=virtio,cache=none")
+    fi
+    if [[ $witness == 1 ]]; then
+        access=off
+        if [[ "$phase" == restore ]]; then access=on; fi
+        disks+=(-drive "file=$results/witness.raw,format=raw,if=virtio,cache=none,readonly=$access")
     fi
     "$inputs/tools/qemu-system-x86_64" -L "$inputs/tools/bios" \
         -machine "pc,accel=$accel" -cpu "$cpu" -smp 2 -m 1024M \
@@ -255,12 +605,148 @@ for phase in "${phases[@]}"; do
         grep -q "^RELEASE_GUEST_VERIFIED phase=$phase source=$RELEASE_COMMIT signature=true executed_bytes_match=true" "$results/$phase.serial.log"
     fi
 done
+if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
+    debugfs -R 'cat /g40.json' "$results/source.raw" > "$results/g40.json"
+    actual=$(sha256sum "$results/g40.json" | cut -d ' ' -f1)
+    grep -Eq "^G40_GUEST_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
+fi
+if [[ ${CITADEL_VM_MLDSA_POLICY:-0} == 1 || ${CITADEL_VM_CNA_VERSION:-0} == 1 ]]; then
+    grep '^MLDSA_POLICY ' "$results/prepare.serial.log" | sed 's/^MLDSA_POLICY //' > "$results/mldsa-policy.json"
+fi
+if [[ ${CITADEL_VM_MLDSA_COHERENCE:-0} == 1 ]]; then
+    grep '^MLDSA_COHERENCE_RESULT ' "$results/prepare.serial.log" | sed 's/^MLDSA_COHERENCE_RESULT //' > "$results/mldsa-coherence.json"
+fi
+if [[ ${CITADEL_VM_MLDSA_PARAMETERS:-0} == 1 ]]; then
+    grep '^MLDSA_PARAMETERS_RESULT ' "$results/prepare.serial.log" | sed 's/^MLDSA_PARAMETERS_RESULT //' > "$results/mldsa-parameters.json"
+    grep '^MLDSA_PARAMETERS_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^MLDSA_PARAMETERS_RESTORE_RESULT //' > "$results/mldsa-parameters-restore.json"
+fi
+if [[ ${CITADEL_VM_RSA_SIGN:-0} == 1 ]]; then
+    grep '^RSA_SIGN_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^RSA_SIGN_GUEST_RESULT //' > "$results/rsa-sign.json"
+    grep '^RSA_SIGN_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^RSA_SIGN_RESTORE_RESULT //' > "$results/rsa-sign-restore.json"
+fi
+if [[ ${CITADEL_VM_LOCATION:-0} == 1 ]]; then
+    grep '^LOCATION_PRIMARY_RESULT ' "$results/prepare.serial.log" | sed 's/^LOCATION_PRIMARY_RESULT //' > "$results/location-primary.json"
+    grep '^LOCATION_FALLBACK_RESULT ' "$results/restore.serial.log" | sed 's/^LOCATION_FALLBACK_RESULT //' > "$results/location-fallback.json"
+fi
+if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
+    grep '^ECDSA_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ECDSA_GUEST_RESULT //' > "$results/ecdsa.json"
+    grep '^ECDSA_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^ECDSA_RESTORE_RESULT //' > "$results/ecdsa-restore.json"
+fi
+if [[ ${CITADEL_VM_SLH:-0} == 1 ]]; then
+    debugfs -R 'cat /slh.json' "$results/source.raw" > "$results/slh.json"
+    actual=$(sha256sum "$results/slh.json" | cut -d ' ' -f1)
+    grep -Eq "^SLH_GUEST_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
+    grep '^SLH_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^SLH_RESTORE_RESULT //' > "$results/slh-restore.json"
+fi
+if [[ ${CITADEL_VM_ED25519:-0} == 1 ]]; then
+    grep '^ED25519_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ED25519_GUEST_RESULT //' > "$results/ed25519.json"
+fi
+if [[ ${CITADEL_VM_AUDIT_PUBLICATION:-0} == 1 ]]; then
+    grep '^AUDIT_PUBLICATION_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^AUDIT_PUBLICATION_GUEST_RESULT //' > "$results/audit-publication.json"
+fi
+if [[ ${CITADEL_VM_RSA_OAEP:-0} == 1 ]]; then
+    grep -q '^RSA_TWO_BOOT_PASS ' "$results/restore.serial.log"
+    grep '^RSA_TWO_BOOT_PASS ' "$results/restore.serial.log" | sed 's/^RSA_TWO_BOOT_PASS //' > "$results/rsa-two-boot.json"
+    grep '^RSA_OAEP_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^RSA_OAEP_GUEST_RESULT //' > "$results/rsa-oaep.json"
+fi
+if [[ ${CITADEL_VM_AUDIT_CHECKPOINT:-0} == 1 ]]; then
+    grep '^AUDIT_CHECKPOINT_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^AUDIT_CHECKPOINT_GUEST_RESULT //' > "$results/audit-checkpoint.json"
+fi
+if [[ ${CITADEL_VM_KEY_HANDLES:-0} == 1 ]]; then
+    grep '^KEY_HANDLES_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^KEY_HANDLES_GUEST_RESULT //' > "$results/key-handles.json"
+fi
+if [[ ${CITADEL_VM_NATIVE_RETIREMENT:-0} == 1 ]]; then
+    grep '^NATIVE_RETIREMENT_RESULT ' "$results/prepare.serial.log" | sed 's/^NATIVE_RETIREMENT_RESULT //' > "$results/native-retirement.json"
+fi
+if [[ ${CITADEL_VM_ECDSA_RETIREMENT:-0} == 1 ]]; then
+    grep '^ECDSA_RETIREMENT_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^ECDSA_RETIREMENT_GUEST_RESULT //' > "$results/ecdsa-retirement.jsonl"
+fi
+if [[ ${CITADEL_VM_FILE_LIFECYCLE:-0} == 1 ]]; then
+    grep '^FILE_LIFECYCLE_RESULT ' "$results/prepare.serial.log" | sed 's/^FILE_LIFECYCLE_RESULT //' > "$results/file-lifecycle.json"
+fi
+if [[ ${CITADEL_VM_RAW_GCM:-0} == 1 ]]; then
+    grep '^RAW_GCM_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^RAW_GCM_GUEST_RESULT //' > "$results/raw-gcm.json"
+    grep '^RAW_GCM_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^RAW_GCM_RESTORE_RESULT //' > "$results/raw-gcm-restore.json"
+fi
+if [[ ${CITADEL_VM_RECURRING_ROTATION:-0} == 1 ]]; then
+    grep '^RECURRING_ROTATION_RESULT ' "$results/prepare.serial.log" | sed 's/^RECURRING_ROTATION_RESULT //' > "$results/recurring-rotation.json"
+    grep -q '^RECURRING_CLEAN_RESTORE_PASS archive=0 same_policy=true source_disk_absent=true' "$results/restore.serial.log"
+    grep -q '^RECURRING_CLEAN_RESTORE_PASS archive=1 same_policy=true source_disk_absent=true' "$results/restore.serial.log"
+fi
+
+if [[ -n ${CITADEL_VM_JAVA_RUNTIME:-} ]]; then
+    debugfs -R 'cat /java-client.json' "$results/source.raw" > "$results/java-client.json"
+    expected=$(awk '/^JAVA_CLIENT_SHA256 /{print $2}' "$results/prepare.serial.log" | tr -d '\r')
+    [[ $(sha256sum "$results/java-client.json" | cut -d' ' -f1) == "$expected" ]]
+fi
+if [[ -n ${CITADEL_VM_DOTNET_ROOT:-} ]]; then
+    debugfs -R 'cat /dotnet-client.json' "$results/source.raw" > "$results/dotnet-client.json"
+    expected=$(awk '/^DOTNET_CLIENT_SHA256 /{print $2}' "$results/prepare.serial.log" | tr -d '\r')
+    [[ $(sha256sum "$results/dotnet-client.json" | cut -d' ' -f1) == "$expected" ]]
+fi
+if [[ ${CITADEL_VM_DESTRUCTION_CLOCK:-0} == 1 ]]; then
+    grep '^DESTRUCTION_CLOCK_RESULT ' "$results/restore.serial.log" | sed 's/^DESTRUCTION_CLOCK_RESULT //' > "$results/destruction-clock.json"
+    grep -q 'PASS_SECONDARY_CLOCK_ONLY' "$results/destruction-clock.json"
+fi
+
+if [[ ${CITADEL_VM_CREATE_WITH_POLICY:-0} == 1 ]]; then
+    grep '^CREATE_WITH_POLICY ' "$results/prepare.serial.log" | sed 's/^CREATE_WITH_POLICY //' > "$results/create-with-policy.json"
+fi
+if [[ ${CITADEL_VM_GENERAL_CREATION:-0} == 1 ]]; then
+    grep '^GENERAL_CREATION_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^GENERAL_CREATION_GUEST_RESULT //' > "$results/general-creation.json"
+    grep '^GENERAL_CREATION_RECOVERY_RESULT ' "$results/restore.serial.log" | sed 's/^GENERAL_CREATION_RECOVERY_RESULT //' > "$results/general-creation-recovery.json"
+    grep -q '"result":"PASS"' "$results/general-creation-recovery.json"
+fi
 grep -q '^CLEAN_RESTORE_PASS archive=0 ' "$results/restore.serial.log"
 grep -q '^CLEAN_RESTORE_PASS archive=1 ' "$results/restore.serial.log"
+if [[ ${CITADEL_VM_NATIVE_PACKAGE:-0} == 1 ]]; then
+    grep -q '^NATIVE_HANDLE_CLEAN_RESTORE_PASS archive=0 exact=true source_disk_absent=true' "$results/restore.serial.log"
+    grep -q '^NATIVE_HANDLE_CLEAN_RESTORE_PASS archive=1 exact=true source_disk_absent=true' "$results/restore.serial.log"
+fi
+if [[ $witness == 1 ]]; then
+    for index in 0 1; do
+        grep -q "^AUDIT_WITNESS_RESTORE archive=$index missing=denied stale=denied current=accepted" "$results/restore.serial.log"
+    done
+fi
+if (( rekey )); then
+    grep '^CONDITIONAL_REKEY_RESULT ' "$results/prepare.serial.log" | sed 's/^CONDITIONAL_REKEY_RESULT //' > "$results/conditional-rekey.json"
+fi
+if [[ ${CITADEL_VM_RESOURCE_POLICY_CHECKPOINT:-0} == 1 ]]; then
+    grep '^RESOURCE_POLICY_CHECKPOINT ' "$results/prepare.serial.log" | sed 's/^RESOURCE_POLICY_CHECKPOINT //' > "$results/policy-checkpoint.json"
+    grep '^RESOURCE_POLICY_CHECKPOINT_RESTORE ' "$results/restore.serial.log" | sed 's/^RESOURCE_POLICY_CHECKPOINT_RESTORE //' > "$results/policy-checkpoint-restore.json"
+fi
+if [[ ${CITADEL_VM_RESOURCE_POLICY:-0} == 1 ]]; then
+    grep '^RESOURCE_POLICY ' "$results/prepare.serial.log" | sed 's/^RESOURCE_POLICY //' > "$results/resource-policy.json"
+fi
+if [[ ${CITADEL_VM_ROLE_MATRIX:-0} == 1 ]]; then
+    grep '^TENANT_ROLE_MATRIX ' "$results/prepare.serial.log" | sed 's/^TENANT_ROLE_MATRIX //' > "$results/role-matrix.json"
+fi
+if [[ -n ${CITADEL_PUBLIC_KEY_VERIFIER:-} ]]; then
+    grep '^PUBLIC_INTEGRITY ' "$results/prepare.serial.log" | sed 's/^PUBLIC_INTEGRITY //' > "$results/public-integrity.json"
+fi
 boots=$(sed -n 's/^GUEST_BOOT=//p' "$results/"*.serial.log | tr -d '\r' | sort -u | wc -l)
 [[ "$boots" == "${#phases[@]}" ]]
 if [[ -n ${RELEASE_CANDIDATE:-} ]]; then
     grep -q '^RELEASE_CLEAN_VM_PASS ' "$results/restore.serial.log"
 fi
-(cd "$results"; find overlay -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum *.serial.log *.host-exit *.raw environment.txt) >"$results/SHA256SUMS"
+(
+    cd "$results"
+    find overlay -type f -print0 | sort -z | xargs -0 sha256sum
+    sha256sum *.serial.log *.host-exit *.raw environment.txt
+    for receipt in slh.json slh-restore.json dotnet-client.json java-client.json policy-checkpoint.json policy-checkpoint-restore.json location-primary.json location-fallback.json rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
+        if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
+    done
+) >"$results/SHA256SUMS"
+# A successful guest exit cannot establish that a serial-derived receipt survived transport.
+python3 - "$results" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+for receipt in Path(sys.argv[1]).glob('*.json'):
+    json.loads(receipt.read_bytes())
+for receipt in Path(sys.argv[1]).glob('*.jsonl'):
+    for line in receipt.read_bytes().splitlines():
+        json.loads(line)
+PYTHON
 echo "CLEAN_RESTORE_VM_PASS distinct_boots=$boots source_disk_detached=true"

@@ -37,6 +37,9 @@ async def workload_trial(guests, output, facts):
     concurrency = int(os.environ.get("CITADEL_A6_CONCURRENCY", "4"))
     seed = int(os.environ.get("CITADEL_A6_SEED", "90701"))
     lifecycle = os.environ.get("CITADEL_A6_LIFECYCLE", "1") == "1"
+    paced = os.environ.get("CITADEL_A6_PACED", "0")
+    if paced not in ("0", "1"):
+        raise ValueError("CITADEL_A6_PACED must be 0 or 1")
     label = "mixed"
     events = []
 
@@ -75,7 +78,7 @@ async def workload_trial(guests, output, facts):
         snapshot = await vm.command(["sh", "-c", "cat /proc/net/rpc/nfs /proc/self/mountstats"])
         (output / f"{role}.nfs-before.json").write_text(json.dumps(snapshot, indent=2))
     host_load_start = time.monotonic_ns()
-    await asyncio.gather(*(event("workload-launch", role, control(vm, "launch", seconds=duration,
+    await asyncio.gather(*(event("workload-launch", role, control(vm, "launch", seconds=duration, paced=paced == "1",
         concurrency=concurrency, seed=seed + index, label=label)) for index, (role, vm) in enumerate(guests.items())))
     if lifecycle:
         await asyncio.sleep(min(60, duration / 4))

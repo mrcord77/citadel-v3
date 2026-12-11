@@ -2,6 +2,10 @@
 
 Citadel is a self-hosted post-quantum encryption and key management service. Applications store encrypted records in their own databases. Citadel checks the caller, key hierarchy and record metadata before returning plaintext. **Status: beta.** The December 2026 documentation edition explains the tested deployment profiles and the remaining release gates. [Current upgrades and qualification results](docs/releases/2026-12-09.md)
 
+Development on the Stage 1 branch includes additional key management and recovery work. [Stage 1 functionality and test results](docs/releases/stage1-local.md)
+
+The optional PostgreSQL profile coordinates replay claims and resource metadata across local API processes. Resource mutations retain idempotent results and delivery events in the same transaction. Each replica uses its configured native key store. [Transactional metadata and outbox](docs/POSTGRES_CATALOG.md)
+
 ## Quick start
 
 Start the disposable development service from this repository:
@@ -9,15 +13,48 @@ Start the disposable development service from this repository:
 ```sh
 docker compose up -d
 curl --fail http://localhost:8443/health
+python3 scripts/security/record_quickstart.py
 ```
 
-The development dashboard uses the demo credential in the root Compose file. For persistent deployments, follow the instructions for service credentials, replay storage, TLS and backups. [Quick start](QUICKSTART.md), [Deployment](DEPLOYMENT.md)
+The Python 3 example creates a fresh key hierarchy and scoped credentials in the local demo volume. It encrypts an invoice, checks that a reader gets the exact text back, revokes that reader, and checks that a second authorized reader can still read the same invoice. Each run leaves its demo resources in that volume. For persistent deployments, follow the instructions for service credentials, replay storage, TLS and backups. [Default read path](docs/DEFAULT_RECORD_READ.md), [Quick start](QUICKSTART.md), [Deployment](DEPLOYMENT.md)
 
 ## What it does
 
-For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{record_id}/encrypt`. Send JSON strings for `plaintext`, `aad` and `context`. Store the returned blob with the record ID and those two associated strings. A reader posts the blob, AAD and context to `/api/v1/records/{record_id}/decrypt`. Citadel returns the original UTF-8 string after it verifies the caller's access and the record binding. The application enforces per-record permissions within an authorized domain. Legacy single-use messages use a separate decrypt operation and replay store. [Integration guide](INTEGRATION_GUIDE.md)
+For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{record_id}/encrypt`. Send JSON strings for `plaintext`, `aad` and `context`. Store the returned blob with the record ID and those two associated strings. A reader posts the blob, AAD and context to `/api/v1/records/{record_id}/decrypt`. Citadel returns the original UTF-8 string after it verifies the caller's access and the record binding. The application enforces per-record permissions within an authorized domain. Legacy single-use messages use a separate decrypt operation and replay store. [Integration guide](INTEGRATION_GUIDE.md) | [Java example](examples/java/README.md) | [.NET example](examples/dotnet/README.md)
 
 ## Architecture
+
+General native DEK creation can retain one identity across lost responses and process restarts with an opt-in Idempotency-Key. [Creation retries](docs/GENERAL_KEY_CREATION.md)
+
+Managed AES-256-GCM keys encrypt application bytes with a fresh service nonce and authenticated domain, key, version and caller AAD. Their invocation budget is retained outside recoverable key metadata. [Managed symmetric encryption](docs/MANAGED_SYMMETRIC.md)
+
+Separate HMAC keys authenticate application messages with independent permissions for creating and verifying tags. [MAC operations](docs/HMAC_KEYS.md)
+
+Native Ed25519 keys sign original message bytes through a bounded, domain-scoped
+operation. Applications can export historical raw or SPKI public keys for
+independent signature verification. [Ed25519 signing](docs/ED25519_SIGNING.md)
+
+Software RSA-3072 keys support PSS/SHA-256 and PKCS#1 v1.5/SHA-256 signatures of explicit digests. [RSA signing](docs/RSA_SIGNING.md)
+
+Native software RSA3072/OAEP-SHA256 accepts independently encrypted short messages through a separate domain-scoped asymmetric-decrypt purpose. [RSA-OAEP](docs/RSA_OAEP.md)
+
+An optional OpenBao Transit connection can hold the master wrapping key in a separate software service. Citadel checks the configured provider identity before use. A provider outage withholds the record. [External custody and recovery](docs/EXTERNAL_KMS_PROVIDER.md)
+
+Native ML-DSA signing enforces registered purpose, usage and cryptoperiod policies. [Signing policy accounting](docs/MLDSA_POLICY_ACCOUNTING.md). [CNA signing-version semantics](docs/CNA_VERSION_SEMANTICS.md). [Explicit ML-DSA parameters](docs/MLDSA_PARAMETERS.md)
+
+Software ECDSA keys support P-256/SHA-256, P-384/SHA-384, and secp256k1/SHA-256
+digest signing with standard public-key export. The secp256k1 profile returns low-S
+DER signatures and uses software custody. [ECDSA signing](docs/ECDSA_SIGNING.md)
+
+Clients exporting a versioned public key can request CRC-32C and verify the returned bytes and key identity with the standalone Go client. [Public-key integrity](docs/PUBLIC_KEY_INTEGRITY.md)
+
+An operator can deny a principal access to a named project or ring in the file-backed API. A denial also applies to its children. The operator retains the policy through backup recovery. [Inherited permissions](docs/RESOURCE_POLICY.md)
+
+Domain-scoped record credentials can have immutable validity windows backed by an independently retained policy digest. Pinned workload tokens also expire at the native operation boundary. [Conditional credentials](docs/CONDITIONAL_CREDENTIALS.md)
+
+The single-writer Linux profile supports delayed destruction of native leaf versions with separate credential approval, a 24-hour review window, explicit due execution and retained version denial during stale recovery. [Version destruction](docs/VERSION_DESTRUCTION.md)
+
+The single-writer Linux profile supports one-shot and recurring software key rotation. An authorized application can keep reading historical records after rotation. Operators can inspect a stopped store and a separately restored backup for child keys that depend on a particular wrapping-key version. Applications can retrieve a retained signing version's public key and verify historical signatures after rotation. [Scheduled rotation](docs/SCHEDULED_ROTATION.md) Â· [Dependency inspection](docs/NATIVE_DEPENDENCIES.md) Â· [Native algorithms and public keys](docs/NATIVE_ALGORITHMS.md)
 
 | Profile | Protection and dependencies |
 | --- | --- |
@@ -80,10 +117,10 @@ Keep both KEKs active throughout migration. Before retiring the source, finish w
 
 Citadel is dual-licensed:
 
-- **GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)** — for open-source use. Full text in [COPYING](COPYING) / [AGPL-3.0.txt](AGPL-3.0.txt).
-- **Commercial License** — for proprietary or commercial use. See [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md).
+- **GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)** â€” for open-source use. Full text in [COPYING](COPYING) / [AGPL-3.0.txt](AGPL-3.0.txt).
+- **Commercial License** â€” for proprietary or commercial use. See [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md).
 
-AGPL permits commercial use, provided you comply with its terms — including that if you run a modified version as a network service, you make the source available to users of that service. The commercial license is the alternative for organizations that cannot or do not want to comply with those AGPL obligations (for example, embedding Citadel in a closed-source product or service without releasing source).
+AGPL permits commercial use, provided you comply with its terms â€” including that if you run a modified version as a network service, you make the source available to users of that service. The commercial license is the alternative for organizations that cannot or do not want to comply with those AGPL obligations (for example, embedding Citadel in a closed-source product or service without releasing source).
 
 **OpenSSL/AWS-LC linking exception.** When built with the `fips` feature, Citadel links the AWS-LC library, which carries code under the OpenSSL License and the Original SSLeay License (both AGPL-incompatible). An additional permission under AGPL section 7 permits conveying that combined build; see [LICENSE-EXCEPTION](LICENSE-EXCEPTION). The default pure-Rust build links no OpenSSL-licensed code and does not rely on the exception. Third-party attributions are collected in [NOTICE](NOTICE).
 
@@ -91,4 +128,11 @@ Contact: commit@reposignal.io
 
 ## Author
 
-Andre Cordero — andre.cordero36@gmail.com
+Andre Cordero â€” andre.cordero36@gmail.com
+
+
+[Native workload key handles](docs/WORKLOAD_KEY_HANDLES.md) let a scoped workload
+request one stable AES key under an operator-approved KEK and declared deployment
+location. The file profile retains provisioning progress across process loss.
+
+Optional pure SLH-DSA-SHA2-128s software message signing provides a hash-based signature family, with bounded workers and independent interoperability checks. It does not change encryption defaults or claim audited provider assurance. [Profile and limits](docs/SLH_DSA_SOFTWARE.md)

@@ -209,3 +209,72 @@ fn restores_backup_written_by_d1c07d1() {
     assert_eq!(metadata["name"], "compat");
     assert!(metadata["activated_at"].is_string());
 }
+
+#[test]
+fn trusted_audit_prefix_survives_growth_and_rejects_stale_or_substituted_logs() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let log = root.join("citadel-audit.jsonl");
+    let generate = |name: &str| {
+        success(cli(
+            root,
+            &[
+                "key",
+                "generate",
+                "--key-type",
+                "root",
+                "--name",
+                name,
+                "--activate",
+            ],
+        ));
+    };
+    generate("first");
+    let earlier = fs::read(&log).unwrap();
+    generate("second");
+    let anchor: Value = serde_json::from_slice(&success(cli(
+        root,
+        &["--output", "json", "audit", "verify-chain"],
+    )))
+    .unwrap();
+    let count = anchor["record_count"].as_u64().unwrap().to_string();
+    let digest = anchor["sha256"].as_str().unwrap();
+    let verify = |count: &str, digest: &str| {
+        cli(
+            root,
+            &[
+                "audit",
+                "verify-chain",
+                "--checkpoint-count",
+                count,
+                "--checkpoint-sha256",
+                digest,
+            ],
+        )
+    };
+    success(verify(&count, digest));
+    generate("third");
+    success(verify(&count, digest));
+    assert!(!verify(&count, &"00".repeat(32)).status.success());
+    assert!(!verify(&count, "z").status.success());
+    assert!(!verify("0", digest).status.success());
+    assert!(!cli(
+        root,
+        &["audit", "verify-chain", "--checkpoint-count", &count]
+    )
+    .status
+    .success());
+
+    let current = fs::read(&log).unwrap();
+    let mut damaged = current.clone();
+    damaged.push(b'{');
+    fs::write(&log, damaged).unwrap();
+    assert!(!verify(&count, digest).status.success());
+    fs::write(&log, earlier).unwrap();
+    success(cli(root, &["audit", "verify-chain"]));
+    assert!(!verify(&count, digest).status.success());
+    fs::write(&log, []).unwrap();
+    assert!(!verify(&count, digest).status.success());
+    fs::write(&log, current).unwrap();
+    success(verify(&count, digest));
+}

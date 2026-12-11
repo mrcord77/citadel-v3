@@ -230,6 +230,25 @@ def main():
             out.write(json.dumps(result) + "\n")
         print(json.dumps(result), flush=True)
 
+    root = fresh("conditional-credential")
+    path = root / "credentials.json"
+    store = json.loads(path.read_bytes())
+    store["keys"][0]["validity"] = {"expires_at": "2100-01-01T00:00:00Z"}
+    path.write_text(json.dumps(store))
+    original = path.read_bytes()
+    check(worker(root, "prepare", options.bin_dir) != 0, "active conditional credential refused")
+    check(path.read_bytes() == original, "original credential remains unchanged")
+    check(not (root / "data/.external-master-rekey/plan.json").exists(), "no publishable plan")
+    check(worker(root, "cancel", options.bin_dir) == 0, "original custody restored")
+    store["keys"][0]["active"] = False
+    path.write_text(json.dumps(store))
+    (root / "tokens.json").write_text("{}")
+    check(worker(root, "prepare", options.bin_dir) == 0, "revoked conditional credential permits rotation")
+    check(worker(root, "commit", options.bin_dir) == 0, "credential retirement committed")
+    check(worker(root, "verify", options.bin_dir) == 0, "completed rotation verifies")
+    check(not json.loads(path.read_bytes())["keys"][0]["active"], "revoked credential stays inactive")
+    record("conditional-credential")
+
     cases = [("prepare", point, "fence") for point in ("before-mkdir", "after-mkdir")]
     cases += [("prepare", point, "plan") for point in ("before-rename", "after-rename")]
     cases += [("prepare", "after-helper", asset) for asset in ("key", "backup")]

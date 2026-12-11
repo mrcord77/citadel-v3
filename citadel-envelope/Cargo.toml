@@ -109,11 +109,11 @@ bench = []
 ringer = []
 # Explicit opt-in for the AWS-LC comparison path. Never selected by default.
 aws-lc-comparison = ["dep:aws-lc-rs"]
-# FIPS backend dependency gate (packet 038). Selects aws-lc-rs with its FIPS module
-# (aws-lc-fips-sys — a C build requiring CMake+Go+Perl; see fips-backend/SUPPLY_CHAIN.md).
-# NOTHING consumes this yet: the seam's ActiveBackend alias (backend.rs, packet 037)
-# still resolves to RustCryptoBackend unconditionally. Backend code attaches at 039+;
-# full feature wiring and the {default,fips} build matrix land in packet 043.
+# Selects aws-lc-rs with its FIPS module and changes ActiveBackend to AwsLcBackend.
+# The codec's hash, KDF and AEAD methods and the A4 hybrid provider use AWS-LC.
+# A3 retains the RustCrypto KEM provider. Key generation and stored-seed expansion
+# retain their documented Rust paths. Building the module requires CMake, Go and
+# Perl. See SUPPLY_CHAIN.md and tests/awslc_fips_mode.rs for the pin and checks.
 fips = ["dep:aws-lc-rs", "aws-lc-rs/fips", "dep:aws-lc-fips-sys"]
 # Diagnostic/timing helpers (raw component decapsulation for side-channel benches).
 # NOT compiled into default/production builds: these expose unguarded intermediate

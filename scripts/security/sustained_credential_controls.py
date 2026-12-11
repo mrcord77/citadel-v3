@@ -82,7 +82,7 @@ def restore():
 
 
 def launch(command):
-    payload = base64.b64encode(json.dumps(dict(action="load", seconds=command["seconds"],
+    payload = base64.b64encode(json.dumps(dict(action="load", seconds=command["seconds"], paced=command.get("paced", False),
         concurrency=command["concurrency"], seed=command["seed"], label=command["label"])).encode()).decode()
     log = (dg.LOCAL / "a6-worker.log").open("wb")
     process = subprocess.Popen(["python3", "/workload.py", payload], stdout=log, stderr=log, start_new_session=True)

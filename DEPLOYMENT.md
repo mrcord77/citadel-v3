@@ -13,6 +13,14 @@ Citadel's local deployment tests cover managed A3/A4 records, scoped credentials
 
 The default Dockerfile builds the Redis-capable Rust API. Enable `hqc-records` explicitly for experimental HQC deployment and supply its provider dependencies. The compiled backend is reported in `/health`. A successful FIPS-feature test describes the tested build and module state; consult the [security scope](SECURITY.md) before making a validation claim.
 
+For optional record-credential time windows, keep independently retained revocation and checkpoint directories available. Every reader and writer must support the conditional-policy checkpoint format once conditions are retained. Keep host clocks synchronized. [Conditional credentials and recovery](docs/CONDITIONAL_CREDENTIALS.md)
+
+For delayed native leaf-version destruction, retain independent revocation and checkpoint directories and enable `CITADEL_ENABLE_VERSION_DESTRUCTION=1`. Obtain retention clearance before separate approval and revalidate it before explicit execution after the 24-hour minimum delay. [Version lifecycle and recovery](docs/VERSION_DESTRUCTION.md)
+
+For one-shot scheduled key rotation on a single-writer store, enable `CITADEL_ENABLE_SCHEDULED_ROTATION=1` on the API process. Keep the host clock synchronized and retain the key metadata on restart. The service checks the scheduling credential again when the job becomes due. [Scheduling, recovery, and retry behavior](docs/SCHEDULED_ROTATION.md)
+
+For shared local PostgreSQL resource metadata, build `postgres-backend`, explicitly initialize replay and catalog components, and set `CITADEL_REPLAY_STORE=postgres` and `CITADEL_METADATA_STORE=postgres`. Preserve both database history and local authority bindings. Each local native key directory has one writer. Historical file catalogs require a qualified migration. [Transactional metadata profile](docs/POSTGRES_CATALOG.md)
+
 ## Linux file custody
 
 The local-pilot profile removes the root wrapping key from environment variables. The private raw file remains exportable and enters service memory. Provision it on the Linux filesystem with the service identity, retain an offline copy and keep its parent directory administrator controlled.
@@ -78,7 +86,9 @@ The local kind rehearsal replaced both Citadel and Redis pods while preserving t
 
 For consistent credentials across API processes, set `CITADEL_API_KEYS_PATH` to the same provisioned authority on a filesystem with coherent reads, cross-process locks, atomic replacement and directory fsync. Keep the adjacent lock file stable. A protected request reads the current credential authority; already-authorized work may finish after a revoke response.
 
-To preserve credential denials across a restore of that file, configure the same `CITADEL_REVOCATION_DIR` and independently retained `CITADEL_CHECKPOINT_DIR` on every replica. Use one external credential authority per revocation deployment. Citadel consults the checkpoint during authentication and retains the credential ID there before acknowledging revocation. A stale credential file can omit a newly issued key, so keep a current backup to recover availability as well. Credential administrators are checked again under the credential writer lock. A storage partition can delay a request on a hard-mounted filesystem. Bound client waits and resolve ambiguous revocation responses through the idempotent revocation endpoint after reconnecting.
+To preserve credential denials across a restore of either the internal `api-keys.json` or an external credential file, configure `CITADEL_REVOCATION_DIR` and an independently retained `CITADEL_CHECKPOINT_DIR`, then enroll with `citadel backup init-revocations`. Every replica using an external credential file must use the same retained authority. Use one credential table per revocation deployment. Citadel consults the checkpoint during authentication and retains the credential ID there before acknowledging revocation. On upgrade, startup also retains inactive credentials already present in the selected table. A stale credential file can omit a newly issued key, so keep a current backup to recover availability as well. Credential administrators are checked again under the credential writer lock. A storage partition can delay a request on a hard-mounted filesystem. Bound client waits and resolve ambiguous revocation responses through the idempotent revocation endpoint after reconnecting.
+
+The retained credential endpoint requires configured, enrolled independent state. A deployment using only its local credential file keeps its existing file-based revocation behavior. Rolling back that file and all independent denial state together can restore old authorization. Preserve current checkpoint state separately from the restored data.
 
 Shared credentials and Redis replay coordinate those pieces only. Retain one writer per managed-key/audit data volume. The supplied Kubernetes manifest deliberately uses one API replica. Independent or asynchronously replicated copies of the credential file cannot establish the tested acknowledgement guarantee.
 
@@ -131,3 +141,7 @@ python3 scripts/security/recovery_revocation.py /path/to/citadel-api /path/to/ci
 ```
 
 These paths must represent the intended retention locations. The driver deletes only its generated fixture directories. Physical-host loss, real-drive power failure, production workloads and independent human recovery require their deployment-specific evidence. The historical private-byte timing finding remains open. [Current timing status](TIMING.md) | [Migration procedures](MIGRATION.md)
+
+## Managed symmetric keys
+
+Managed AES requires the retained journal and checkpoint before encryption. Preserve their current state when restoring key metadata. The checkpoint holds the monotonically increasing encryption reservations and per-key lifetime limit. The default is 2^32 reservations, and `CITADEL_MANAGED_AES_DEFAULT_MAX_ENCRYPTIONS` can choose a lower positive default. A higher process default cannot raise an existing retained limit. Authorized historical decrypts remain available after quota exhaustion. [Setup and assurance scope](docs/MANAGED_SYMMETRIC.md)

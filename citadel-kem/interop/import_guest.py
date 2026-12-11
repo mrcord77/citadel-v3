@@ -17,6 +17,7 @@ CLIENT = os.environ.get("CITADEL_IMPORT_CLIENT", "/client")
 MANAGER = os.environ.get("CITADEL_IMPORT_MANAGER", "/managed_import.py")
 PROVISION = os.environ.get("CITADEL_IMPORT_PROVISION", "/managed_provision.py")
 check.SERVER = SERVER
+IMPORT_METHOD = os.environ.get("CITADEL_IMPORT_METHOD", "hpke")
 ALGORITHMS = ("xwing", "ml-kem-768", "ml-kem-1024")
 
 
@@ -34,15 +35,39 @@ def selected(root):
 
 
 def create(root, operation, algorithm, customer, predecessor, ttl=86400):
-    return invoke([sys.executable, MANAGER, "create", root, operation, algorithm, customer,
+    result = invoke([sys.executable, MANAGER, "create", root, operation, algorithm, customer,
                    "--provider", SERVER, "--client", CLIENT,
                    "--runtime-uid", check.RUNTIME, "--application-uid", check.APPLICATION,
-                   "--expected", predecessor, "--ttl", ttl])
+                   "--expected", predecessor, "--ttl", ttl, "--import-method", IMPORT_METHOD])
+    if IMPORT_METHOD == "rsa-oaep-3072-sha256-aes256-kwp":
+        descriptor=json.loads((root / "imports" / operation / "job.public").read_bytes())
+        assert descriptor["suite"] == "RSA-OAEP-3072-SHA256-AES-256-KWP-Citadel-context-v1"
+        assert descriptor["algorithm"] == algorithm
+    return result
 
 
 def wrap(job, seed, envelope, success=True):
     fingerprint = hashlib.sha256(job.read_bytes()).hexdigest()
-    return invoke([SERVER, "import-wrap", job, seed, envelope, fingerprint], success)
+    result=invoke([SERVER, "import-wrap", job, seed, envelope, fingerprint], success)
+    if success and IMPORT_METHOD == "rsa-oaep-3072-sha256-aes256-kwp":
+        descriptor=json.loads(job.read_bytes());packet=json.loads(envelope.read_bytes())
+        assert len(base64.b64decode(packet["wrapped"],validate=True)) == 384+(32 if descriptor["algorithm"]=="xwing" else 64)+8
+    return result
+
+
+def inspect_job(root, name, phase, published, elapsed=False):
+    job = root / "imports" / name
+    def inventory():
+        return {p.relative_to(job): hashlib.sha256(p.read_bytes()).digest()
+                for p in job.rglob("*") if p.is_file()}
+    before = inventory()
+    result = json.loads(invoke([sys.executable, MANAGER, "status", root, name]).stdout)
+    assert set(result) == {"operation_id", "algorithm", "customer_version", "receipt_state",
+                           "currently_published", "expires", "deadline_elapsed"}
+    assert result["operation_id"] == name and result["receipt_state"] == phase, result
+    assert result["currently_published"] == published and result["deadline_elapsed"] == elapsed, result
+    assert inventory() == before
+    print("IMPORT_STATUS_PASS", result["algorithm"], phase, published, elapsed, flush=True)
 
 
 def activate(root, operation, envelope, success=True):
@@ -183,11 +208,20 @@ def prepare(root):
         "ml-kem-1024": ("ML-KEM-1024", 1568, 1568),
     }[algorithm]
     descriptor = json.loads(job.read_bytes())
-    assert descriptor["suite"] == f"HPKE-{suite}-HKDF-SHA256-AES-256-GCM"
-    assert len(base64.b64decode(descriptor["public_key"], validate=True)) == public_size
+    if IMPORT_METHOD == "hpke":
+        assert descriptor["suite"] == f"HPKE-{suite}-HKDF-SHA256-AES-256-GCM"
+        assert len(base64.b64decode(descriptor["public_key"], validate=True)) == public_size
+    elif IMPORT_METHOD == "rsa-oaep-3072-sha256":
+        assert descriptor["suite"] == "RSA-OAEP-3072-SHA256-Citadel-context-v1"
+    else:
+        assert IMPORT_METHOD == "rsa-oaep-3072-sha256-aes256-kwp"
+        assert descriptor["suite"] == "RSA-OAEP-3072-SHA256-AES-256-KWP-Citadel-context-v1"
     ciphertext = bytearray(base64.b64decode(payload["wrapped"], validate=True))
-    assert len(ciphertext) == kem_ct_size + 16 + (fixture / "raw-seed").stat().st_size
+    seed_size=(fixture / "raw-seed").stat().st_size
+    expected_size={"rsa-oaep-3072-sha256":384,"rsa-oaep-3072-sha256-aes256-kwp":384+seed_size+8}.get(IMPORT_METHOD,kem_ct_size+16+seed_size)
+    assert len(ciphertext) == expected_size
     print("IMPORT_TRANSPORT", algorithm, descriptor["suite"], flush=True)
+    inspect_job(root, "accepted", "created", False)
     ciphertext[-1] ^= 1
     payload["wrapped"] = base64.b64encode(ciphertext).decode("ascii")
     modified.write_text(json.dumps(payload))
@@ -254,6 +288,8 @@ m.activate(Path(root), 'accepted', Path(envelope))
             assert open_message(root, "accepted", fixture) == version
         if stage == "packet":
             rejection_keeps_old(root, old, old_fixture, "accepted", modified)
+        inspect_job(root, "accepted", "consumed" if stage == "consumed" else "packet-received",
+                    stage in ("activated", "consumed"))
         print("IMPORT_CUT_PASS", algorithm, stage, flush=True)
     activate(root, "accepted", envelope)
     assert open_message(root, "accepted", fixture) == version
@@ -277,6 +313,7 @@ m.activate(Path(root), 'accepted', Path(envelope))
     cancel_envelope = cancel_fixture / "wrapped"
     wrap(root / "imports/cancelled/job.public", cancel_fixture / "raw-seed", cancel_envelope)
     invoke([sys.executable, MANAGER, "cancel", root, "cancelled"])
+    inspect_job(root, "cancelled", "cancelled", False)
     activate(root, "cancelled", cancel_envelope, False)
     assert not (root / "imports/cancelled/job.private").exists()
     assert open_message(root, "accepted", fixture) == version
@@ -290,6 +327,7 @@ m.activate(Path(root), 'accepted', Path(envelope))
     wrap(root / "imports/expired/job.public", expired_fixture / "raw-seed", expired_envelope)
     import time
     time.sleep(1.1)
+    inspect_job(root, "expired", "created", False, elapsed=True)
     activate(root, "expired", expired_envelope, False)
     assert open_message(root, "accepted", fixture) == version
 
@@ -307,6 +345,13 @@ m.activate(Path(root), 'accepted', Path(envelope))
                              "--application-uid", str(check.APPLICATION), "--expected", version], capture_output=True)
     assert result.returncode != 0
     (root / "expected.json").write_text(json.dumps([old, version, digest]))
+    first = json.loads(invoke([sys.executable, MANAGER, "list", root, "--page-size", "1"]).stdout)
+    assert len(first["operation_ids"]) == 1 and first["next_page_token"]
+    invoke([sys.executable, MANAGER, "list", wrong_root, "--page-token", first["next_page_token"]], False)
+    invoke([sys.executable, MANAGER, "list", root, "--page-size", "101"], False)
+    invoke([sys.executable, MANAGER, "list", root, "--page-token", "!"], False)
+    (root / "import-page.json").write_text(json.dumps(first))
+    print("IMPORT_LIST_PREPARED", algorithm, "foreign_recipient_denied=true", flush=True)
     print("IMPORT_PREPARED", algorithm, "preimport_exact=true tamper_denied=true wrong_job_denied=true retry_same=true", flush=True)
 
 
@@ -315,6 +360,19 @@ def restore(root):
     invoke([sys.executable, PROVISION, "--recover", root])
     assert open_message(root, "accepted", root / "customer") == version
     assert hashlib.sha256((root / "operations/accepted/credential").read_bytes()).hexdigest() == digest
+    page = json.loads((root / "import-page.json").read_bytes())
+    names = list(page["operation_ids"])
+    while page["next_page_token"] is not None:
+        page = json.loads(invoke([sys.executable, MANAGER, "list", root, "--page-size", "2",
+                                  "--page-token", page["next_page_token"]]).stdout)
+        ids = page["operation_ids"]
+        assert 1 <= len(ids) <= 2 and ids == sorted(ids) and names[-1] < ids[0]
+        names.extend(ids)
+    expected = sorted(p.name for p in (root / "imports").iterdir() if p.is_dir() and not p.name.startswith("."))
+    assert names == expected
+    assert {"accepted", "cancelled", "expired"} <= set(names)
+    print("IMPORT_LIST_RESTORED", root.name, "all_jobs_once=true", flush=True)
+    inspect_job(root, "accepted", "consumed", True)
     activate(root, "accepted", root / "customer/wrapped")
     assert open_message(root, "accepted", root / "customer") == version
     # A retained valid ciphertext still gets explicit denial from retired old authority.

@@ -1,8 +1,10 @@
 """Create a recipient-bound quantum-safe import job and activate its wrapped key."""
 import argparse
+import base64
 from contextlib import contextmanager
 import fcntl
 import hashlib
+import heapq
 import json
 import os
 from pathlib import Path
@@ -198,8 +200,12 @@ def validate_import_operation(operation, state):
 
 def create(root, operation_id, algorithm, customer_version, provider, client,
            runtime_uid, application_uid, expected, ttl=86400, custody="single", witness=None,
-           verification=None):
+           verification=None, import_method="hpke"):
     valid_id(operation_id)
+    if import_method not in ("hpke", "rsa-oaep-3072-sha256", "rsa-oaep-3072-sha256-aes256-kwp"):
+        raise ValueError("unsupported import method")
+    if import_method != "hpke" and (custody != "single" or algorithm == "hqc-1-v5.1"):
+        raise ValueError("RSA import supports only the three standard software seed targets")
     if algorithm not in sender_publication.SIZES:
         raise ValueError("unsupported algorithm")
     if not re.fullmatch(re.escape(algorithm) + r"-[0-9a-f]{64}", customer_version):
@@ -212,6 +218,8 @@ def create(root, operation_id, algorithm, customer_version, provider, client,
                     provider=str(Path(provider).resolve()), client=str(Path(client).resolve()),
                     runtime_uid=runtime_uid, application_uid=application_uid, expected=expected,
                     ttl=ttl, operation_id=operation_id)
+    if import_method != "hpke":
+        proposed["import_method"] = import_method
     with recipient_lock(root) as (root, imports):
         policy = managed.custody_policy(root, custody, witness)
         if custody != "single":
@@ -230,6 +238,8 @@ def create(root, operation_id, algorithm, customer_version, provider, client,
         if os.path.lexists(job):
             managed.managed_directory(job, create=False)
             state = validate_job(root, job)
+            if state.get("import_method", "hpke") != import_method:
+                raise ValueError("import operation ID already belongs to another wrapping method")
             if any(state.get(k) != v for k, v in proposed.items()):
                 raise ValueError("import operation ID already belongs to different arguments")
             if state.get("cancelled"):
@@ -274,7 +284,7 @@ def create(root, operation_id, algorithm, customer_version, provider, client,
             managed.write_json(staged / "intent.json", state)
             managed.write_json(staged / "context", context)
             subprocess.run(managed.custody_command(
-                dict(provider=provider, **policy), "import-job-create", algorithm, customer_version,
+                dict(provider=provider, **policy), {"hpke":"import-job-create", "rsa-oaep-3072-sha256":"import-job-create-rsa", "rsa-oaep-3072-sha256-aes256-kwp":"import-job-create-rsa-kwp"}[import_method], algorithm, customer_version,
                 staged / "context", staged / "job.private", staged / "job.public"), check=True)
             state["job_public_sha256"] = hashlib.sha256((staged / "job.public").read_bytes()).hexdigest()
             managed.write_json(staged / "intent.json", state)
@@ -371,6 +381,88 @@ def activate(root, operation_id, envelope):
         return result
 
 
+def list_jobs(root, page_size=50, page_token=None):
+    """List committed import job IDs for the selected local recipient in lexical order."""
+    if os.geteuid() != 0:
+        raise ValueError("import administration requires the trusted root operator")
+    if not 1 <= page_size <= 100:
+        raise ValueError("page size must be between 1 and 100")
+    root = Path(os.path.abspath(root))
+    managed.managed_directory(root, create=False)
+    with managed.namespace_lock(root):
+        imports = root / "imports"
+        if not os.path.lexists(imports) and page_token is None:
+            return dict(operation_ids=[], next_page_token=None)
+        managed.managed_directory(imports, create=False)
+        with managed.private_file(imports / "recipient.json") as source:
+            recipient = json.load(source)["recipient"]
+        after = ""
+        if page_token is not None:
+            if len(page_token) > 256 or not re.fullmatch(r"[A-Za-z0-9_-]+", page_token):
+                raise ValueError("invalid import page token")
+            raw = base64.b64decode(page_token + "=" * (-len(page_token) % 4), altchars=b"-_", validate=True)
+            owner, after = raw.decode("ascii").split(":", 1)
+            valid_id(after)
+            if owner != recipient:
+                raise ValueError("import page token belongs to another recipient")
+        def names(entries):
+            for entry in entries:
+                if entry.name in ("recipient.json", "imports.lock") or entry.name.startswith(".preparing-"):
+                    continue
+                valid_id(entry.name)
+                if not entry.is_dir(follow_symlinks=False):
+                    raise ValueError("invalid import job directory")
+                if entry.name > after:
+                    yield entry.name
+        with os.scandir(imports) as entries:
+            selected = heapq.nsmallest(page_size + 1, names(entries))
+        token = None
+        if len(selected) > page_size:
+            selected.pop()
+            raw = (recipient + ":" + selected[-1]).encode("ascii")
+            token = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+        return dict(operation_ids=selected, next_page_token=token)
+
+
+def status(root, operation_id):
+    """Inspect committed import state without resuming, publishing or cleaning the job."""
+    valid_id(operation_id)
+    if os.geteuid() != 0:
+        raise ValueError("import administration requires the trusted root operator")
+    root = Path(os.path.abspath(root))
+    managed.managed_directory(root, create=False)
+    with managed.namespace_lock(root):
+        imports = root / "imports"
+        job = imports / operation_id
+        managed.managed_directory(imports, create=False)
+        managed.managed_directory(job, create=False)
+        state = validate_job(root, job)
+        validate_import_operation(root / "operations" / operation_id, state)
+        packet = job / "imported"
+        if os.path.lexists(packet):
+            managed.managed_directory(packet, create=False)
+            with managed.private_file(packet / "receipt.json") as source:
+                digest = json.load(source)["envelope_sha256"]
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("invalid retained packet receipt")
+            if state.get("envelope_sha256") not in (None, digest):
+                raise ValueError("import packet conflicts with committed intent")
+        elif state.get("envelope_sha256"):
+            raise ValueError("missing retained packet receipt")
+        if state.get("cancelled"):
+            phase = "cancelled"
+        elif state.get("consumed"):
+            phase = "consumed"
+        elif os.path.lexists(packet):
+            phase = "packet-received"
+        else:
+            phase = "created"
+        return dict(operation_id=operation_id, algorithm=state["algorithm"],
+                    customer_version=state["customer_version"], receipt_state=phase,
+                    currently_published=current(root) == state["customer_version"],
+                    expires=state["expires"], deadline_elapsed=time.time() >= state["expires"])
+
+
 def cancel(root, operation_id):
     valid_id(operation_id)
     with recipient_lock(root) as (root, imports):
@@ -445,6 +537,7 @@ def main():
     new.add_argument("--application-uid", type=int, required=True)
     new.add_argument("--expected", required=True)
     new.add_argument("--ttl", type=int, default=86400)
+    new.add_argument("--import-method", choices=("hpke", "rsa-oaep-3072-sha256", "rsa-oaep-3072-sha256-aes256-kwp"), default="hpke")
     new.add_argument("--custody", choices=("single", "guarded", "release"), default="single")
     new.add_argument("--witness", type=Path)
     new.add_argument("--verification", type=Path)
@@ -455,8 +548,15 @@ def main():
     abort = sub.add_parser("cancel")
     abort.add_argument("root", type=Path)
     abort.add_argument("operation_id")
+    inspect = sub.add_parser("status", help="inspect the retained job receipt and current publication")
+    inspect.add_argument("root", type=Path)
+    inspect.add_argument("operation_id")
+    listing = sub.add_parser("list", help="list import job IDs for one recipient")
+    listing.add_argument("root", type=Path)
+    listing.add_argument("--page-size", type=int, default=50)
+    listing.add_argument("--page-token")
     values = vars(parser.parse_args())
-    function = {"create": create, "activate": activate, "cancel": cancel}[values.pop("command")]
+    function = {"create": create, "activate": activate, "cancel": cancel, "status": status, "list": list_jobs}[values.pop("command")]
     print(json.dumps(function(**values), sort_keys=True))
 
 

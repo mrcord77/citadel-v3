@@ -1,0 +1,84 @@
+{
+  "origin": "NIST CAVP GCMVS CAVS 14.0 AES-256 encryption vectors",
+  "primary_site": "https://csrc.nist.gov/Projects/cryptographic-algorithm-validation-program/cavp-testing-block-cipher-modes",
+  "mirror_url": "https://raw.githubusercontent.com/pyca/cryptography/94852e345776d257539b88f8b0c81db9162198c3/vectors/cryptography_vectors/ciphers/AES/GCM/gcmEncryptExtIV256.rsp",
+  "mirror_revision": "94852e345776d257539b88f8b0c81db9162198c3",
+  "source_sha256": "4448b4998c3f58cd9f5542ddf7c573189a721ff3d3ac24cd5177bb4910a787f8",
+  "cases": [
+    {
+      "parameters": {
+        "Keylen": 256,
+        "IVlen": 96,
+        "PTlen": 0,
+        "AADlen": 0,
+        "Taglen": 128
+      },
+      "Count": "0",
+      "Key": "b52c505a37d78eda5dd34f20c22540ea1b58963cf8e5bf8ffa85f9f2492505b4",
+      "IV": "516c33929df5a3284ff463d7",
+      "PT": "",
+      "AAD": "",
+      "CT": "",
+      "Tag": "bdc1ac884d332457a1d2664f168c76f0"
+    },
+    {
+      "parameters": {
+        "Keylen": 256,
+        "IVlen": 96,
+        "PTlen": 128,
+        "AADlen": 0,
+        "Taglen": 128
+      },
+      "Count": "0",
+      "Key": "31bdadd96698c204aa9ce1448ea94ae1fb4a9a0b3c9d773b51bb1822666b8f22",
+      "IV": "0d18e06c7c725ac9e362e1ce",
+      "PT": "2db5168e932556f8089a0622981d017d",
+      "AAD": "",
+      "CT": "fa4362189661d163fcd6a56d8bf0405a",
+      "Tag": "d636ac1bbedd5cc3ee727dc2ab4a9489"
+    },
+    {
+      "parameters": {
+        "Keylen": 256,
+        "IVlen": 96,
+        "PTlen": 256,
+        "AADlen": 128,
+        "Taglen": 128
+      },
+      "Count": "0",
+      "Key": "37ccdba1d929d6436c16bba5b5ff34deec88ed7df3d15d0f4ddf80c0c731ee1f",
+      "IV": "5c1b21c8998ed6299006d3f9",
+      "PT": "ad4260e3cdc76bcc10c7b2c06b80b3be948258e5ef20c508a81f51e96a518388",
+      "AAD": "22ed235946235a85a45bc5fad7140bfa",
+      "CT": "3b335f8b08d33ccdcad228a74700f1007542a4d1e7fc1ebe3f447fe71af29816",
+      "Tag": "1fbf49cc46f458bf6e88f6370975e6d4"
+    },
+    {
+      "parameters": {
+        "Keylen": 256,
+        "IVlen": 96,
+        "PTlen": 408,
+        "AADlen": 720,
+        "Taglen": 128
+      },
+      "Count": "0",
+      "Key": "148579a3cbca86d5520d66c0ec71ca5f7e41ba78e56dc6eebd566fed547fe691",
+      "IV": "b08a5ea1927499c6ecbfd4e0",
+      "PT": "9d0b15fdf1bd595f91f8b3abc0f7dec927dfd4799935a1795d9ce00c9b879434420fe42c275a7cd7b39d638fb81ca52b49dc41",
+      "AAD": "e4f963f015ffbb99ee3349bbaf7e8e8e6c2a71c230a48f9d59860a29091d2747e01a5ca572347e247d25f56ba7ae8e05cde2be3c97931292c02370208ecd097ef692687fecf2f419d3200162a6480a57dad408a0dfeb492e2c5d",
+      "CT": "2097e372950a5e9383c675e89eea1c314f999159f5611344b298cda45e62843716f215f82ee663919c64002a5c198d7878fd3f",
+      "Tag": "adbecdb0d5c2224d804d2886ff9a5760"
+    }
+  ],
+  "binding_case": {
+    "key_id": "k",
+    "domain_id": "d",
+    "version": 258,
+    "aad_hex": "00ff",
+    "key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+    "nonce_hex": "000000000000000000000000",
+    "plaintext_hex": "00000000000000000000000000000000",
+    "bound_aad_hex": "ff6369746164656c2d6d616e616765642d61657332353667636d2d763100000000000000016b00000000000000016400000102000000000000000200ff",
+    "ciphertext_hex": "cea7403d4d606b6e074ec5d3baf39d187080b5558d30aa3dab04e2c30ebcbfad"
+  }
+}

@@ -5,6 +5,15 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Native assertion issuance checks the selected signing version under the rotation lock. Historical verification uses the eligible version named in the assertion. [Signing versions](docs/CNA_VERSION_SEMANTICS.md)
+- An optional OpenBao Transit connection supports external software custody of the master wrapping key and an administrator verification endpoint. [External custody](docs/EXTERNAL_KMS_PROVIDER.md)
+- .NET applications can exchange native stored-record blobs with Python over HTTPS. [Reference client](examples/dotnet/README.md)
+
+### Added
+- Opt-in pure SLH-DSA-SHA2-128s software message signing with bounded worker admission, versioned public export and independent functional controls; see [profile and limits](docs/SLH_DSA_SOFTWARE.md).
+
+- Added explicitly selected RSA3072/OAEP-SHA256 plus AES256-KWP transport for existing approved software KEM seed imports, with pinned Tink/OpenSSL interoperability controls. HPKE remains default; Google wire/API compatibility and new native import targets are not claimed. [Customer import profile](citadel-kem/CUSTOMER_KEY_IMPORT.md)
+
 - Integrated offline external-master rotation, signed clean-guest recovery, Linux device-root custody, guarded customer key import and distributed credential authority improvements. The release record links each operating procedure, functional results and outstanding qualification limits. [December 9 upgrade record](docs/releases/2026-12-09.md)
 
 - The [December 8 documentation edition](docs/releases/2026-12-08.md) replaces the earlier deployment, integration and migration instructions. It covers provider health, cold recovery, fresh release grants and separate deployment profiles.
@@ -18,6 +27,10 @@ All notable changes to Citadel are documented here. Format loosely follows
 - The Windows validation script now waits on its Cargo process directly, drains both output streams concurrently and checks the exit code before parsing generated credentials.
 
 ### Added
+
+- Added opt-in logical primary/cold-fallback admission for named native software workload handles, with exact-ring allowlists and pinned-policy failure checks. Physical residency and generic native API controls remain separate. [Location policy](docs/LOCATION_POLICY.md)
+
+- Added the software secp256k1/SHA-256 digest-signing profile with low-S DER signatures, SPKI export, native lifecycle controls, and published-vector/OpenSSL checks. The profile does not claim HSM custody or post-quantum security. [ECDSA signing](docs/ECDSA_SIGNING.md)
 
 - The optional experimental HQC profile adds staged live project-key conversion, request-bound release receipts and a provider-link certificate rollover rehearsal. Linux root-key creation now synchronizes the containing directory. [Upgrade register](citadel-kem/UPGRADE_STATUS.md)
 
@@ -41,6 +54,7 @@ All notable changes to Citadel are documented here. Format loosely follows
 ## [0.2.0] — 2026-08-06 (beta)
 
 ### Added
+
 - Second envelope suite, `0xA4`: P-384 (FIPS 186-5) + ML-KEM-1024 (FIPS 203,
   NIST category 5), CNSA 2.0-aligned. `0xA3` (X25519 + ML-KEM-768, category 3)
   remains the default. Suite selection is self-describing on the wire —
@@ -83,6 +97,7 @@ All notable changes to Citadel are documented here. Format loosely follows
 ## [0.1.0] — 2026-07-09
 
 ### Added
+
 - Initial public release: hybrid post-quantum envelope encryption
   (X25519 + ML-KEM-768 + AES-256-GCM) behind a REST API.
 - `citadel-envelope`: hybrid KEM + wire format core.

@@ -6,6 +6,16 @@ The recovery guest receives the package disk read-only and never receives the
 source disk. Networking is disabled. Synthetic key material and credentials stay
 inside the private disk images.
 
+With `CITADEL_VM_G40=1`, the guest writes its permissions result to the source disk and emits a short SHA-256 digest on the console. After the guests stop, the harness reads the result with `debugfs`, compares its digest, and includes the file in the manifest. A long serial message was once interrupted by a kernel diagnostic. The harness now parses extracted JSON and JSONL before reporting success. Keep the raw serial logs when an evidence check fails.
+
+Set `CITADEL_VM_NATIVE_PACKAGE=1` to exercise the supported native keys-and-catalog
+workflow. The source guest uses `backup create-native` for both retained
+archives and records a workload handle's encrypted binary invoice. The fresh
+recovery guest uses `backup restore-native` without a catalog-copy step,
+recovers that exact invoice through the original handle and retains the
+credential, revoked-key and replay denial checks. It receives the current
+operator grant policy separately. [Native recovery commands](NATIVE_RECOVERY.md)
+
 The preparation guest creates a Root, Domain, project KEK and two data keys. It
 encrypts unique unread messages, retains two metadata backups, revokes one data
 key, and revokes the bootstrap credential after creating a surviving credential.
@@ -52,7 +62,7 @@ the rotated custody file, credentials and backups. Old custody must fail to
 decrypt a rotated backup.
 
 When a release candidate is available, set all three of `RELEASE_CANDIDATE`,
-`RELEASE_PUBLIC_KEY` and `RELEASE_COMMIT`. The recovery guest verifies its signed
+`RELEASE_PUBLIC_KEY`, `RELEASE_SIGNER_POLICY` (an independently retained, unexpired signer revocation list) and `RELEASE_COMMIT`. The recovery guest verifies its signed
 manifest against the separately supplied public key and expected source commit
 before executing candidate binaries in every guest. It compares every selected
 API, CLI and artifact-helper executable and the installed coordinator byte for
@@ -68,6 +78,8 @@ runs record distinct boot IDs, executable and input hashes, disk hashes and the
 complete overlay. `SHA256SUMS` identifies the retained evidence. Disk images
 contain synthetic private key and credential bytes. Share serial logs and
 public hashes separately when those images are unnecessary for review.
+
+Set `CITADEL_VM_FILE_LIFECYCLE=1` to run the file-store CLI/API rehearsal in the preparation guest. It generates a pending data key, checks that it cannot encrypt, activates it after the API stops, recovers the exact invoice after restart and checks that revocation prevents reactivation. The host saves the guest receipt in `file-lifecycle.json`. This option requires a CLI with `key activate`.
 
 The QEMU cut occurs after a completed durable replacement. It tests continuation
 after guest loss at that boundary. Other interruption locations need the
