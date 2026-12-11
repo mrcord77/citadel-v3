@@ -31,9 +31,9 @@
 mod domain_authorization;
 use domain_authorization::{authorize_domain_access, require_global_admin, Operation};
 mod algorithm_contracts;
-mod signing_handlers;
 mod credential_admission;
 mod credential_management;
+mod signing_handlers;
 #[cfg(test)]
 use credential_management::{authorize_api_key_admin_action, ApiKeyAction};
 use credential_management::{create_api_key, list_api_keys, revoke_api_key, whoami};
@@ -2800,10 +2800,22 @@ async fn build_app_for_store_with_policies(
         .route("/api/v1/records/:record_id/migrate", post(migrate_record))
         .route("/api/v1/records/:record_id/decrypt", post(decrypt_record))
         .route("/api/keys/:id/sign", post(signing_handlers::sign_data))
-        .route("/api/verify", post(signing_handlers::verify_signature_handler))
-        .route("/api/assertions/issue", post(signing_handlers::issue_assertion))
-        .route("/api/assertions/verify", post(signing_handlers::verify_assertion))
-        .route("/api/keys/:id/verifying-key", get(signing_handlers::get_verifying_key))
+        .route(
+            "/api/verify",
+            post(signing_handlers::verify_signature_handler),
+        )
+        .route(
+            "/api/assertions/issue",
+            post(signing_handlers::issue_assertion),
+        )
+        .route(
+            "/api/assertions/verify",
+            post(signing_handlers::verify_assertion),
+        )
+        .route(
+            "/api/keys/:id/verifying-key",
+            get(signing_handlers::get_verifying_key),
+        )
         .route("/api/threat", get(get_threat))
         .route("/api/threat/event", post(post_threat_event))
         .route("/api/threat/reset", post(reset_threat))
