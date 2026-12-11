@@ -1,8 +1,8 @@
 # Retrying general native key creation
 
-`POST /api/keys` accepts an optional `Idempotency-Key` header for the native default-suite `DataEncrypting` profile beneath an active native KEK. Keep the same header value, credential identity and request when the caller loses a response. The result remains `201 {"key_id":"..."}` and the newly generated key remains pending until the normal activation operation. Requests without the header keep their existing behavior, including creating a new identity on each call.
+`POST /api/keys` accepts an optional `Idempotency-Key` header for the native `DataEncrypting` profile beneath an active native KEK. Keep the same header value, credential identity and request when the caller loses a response. The result remains `201 {"key_id":"..."}` and the newly generated key remains pending until the normal activation operation. Requests without the header keep their existing behavior, including creating a new identity on each call.
 
-Header values contain 1–128 ASCII letters, digits, underscores or hyphens. Send exactly one header. The opt-in profile accepts a bounded nonempty name, parent KEK ID and optional policy ID. Explicit record/wrapping suites and other key types are refused by this profile; their existing headerless operations remain available. It requires single-writer file metadata. Distributed PostgreSQL provisioning is not covered and refuses this opt-in operation.
+Header values contain 1–128 ASCII letters, digits, underscores or hyphens. Send exactly one header. The opt-in profile accepts a bounded nonempty name, parent KEK ID and optional policy ID. The request accepts either native record suite. Wrapping-suite overrides, other key types and the experimental suite are refused by this profile. It requires single-writer file metadata. Distributed PostgreSQL provisioning is not covered and refuses this opt-in operation.
 
 The existing manage scope and owning-domain restrictions still apply. The service refreshes credential authority and checks the parent/domain before reserving and again before delivering the result. A key-handle credential does not gain general creation access. Conditional or workload credentials remain subject to their existing route restrictions.
 
@@ -46,3 +46,7 @@ To check the published response schema against the saved guest responses, run th
 ```sh
 python3 scripts/security/check_creation_status_contract.py NEW_RESULTS/general-creation.json
 ```
+
+## Record suite and retries
+
+Omitting `record_suite` and selecting `x25519-mlkem768` explicitly refer to the same request. Select `p384-mlkem1024` to reserve a P-384 key. Retrying a reserved operation with a different suite returns HTTP 409. The native backup validates the original key version against its reservation. Existing default-suite reservations retain their earlier representation. Restore a catalog containing P-384 reservations with a version that understands those reservations. The experimental dual-provider profile remains outside this operation.
