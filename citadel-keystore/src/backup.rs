@@ -393,11 +393,19 @@ mod tests {
 
     #[test]
     fn native_catalog_preflight_rejects_missing_or_unknown_structure() {
+        assert!(native::validate_catalog(
+            &serde_json::json!({"schema_version":5,"resources":{},"imports":{}}),
+            &[]
+        )
+        .is_ok());
         for invalid in [
             serde_json::json!({"schema_version":3}),
             serde_json::json!({"schema_version":3,"resources":{},"authority":"copied"}),
             serde_json::json!({"schema_version":3,"resources":{},"handles":null}),
-            serde_json::json!({"schema_version":5,"resources":{}}),
+            serde_json::json!({"schema_version":6,"resources":{}}),
+            serde_json::json!({"schema_version":5,"resources":{},"imports":[]}),
+            serde_json::json!({"schema_version":4,"resources":{},"imports":{"op":{}}}),
+            serde_json::json!({"schema_version":5,"resources":{},"imports":{"op":{}}}),
         ] {
             assert!(native::validate_catalog(&invalid, &[]).is_err());
         }
