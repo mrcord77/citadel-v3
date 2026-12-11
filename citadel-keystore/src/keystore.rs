@@ -2502,7 +2502,7 @@ pub mod rsa_sign;
 #[path = "slh_sign.rs"]
 mod slh_sign;
 
-#[path = "record_crypto.rs"]
-mod record_crypto;
 #[path = "mldsa_signing.rs"]
 mod mldsa_signing;
+#[path = "record_crypto.rs"]
+mod record_crypto;
