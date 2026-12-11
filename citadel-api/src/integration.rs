@@ -49,6 +49,14 @@ async fn test_app_with_limits(burst: u32, rps: f64) -> Router {
 }
 
 async fn test_app_in(directory: &std::path::Path, burst: u32, rps: f64) -> Router {
+    test_app_in_with_policies(directory, burst, rps, Vec::new()).await
+}
+async fn test_app_in_with_policies(
+    directory: &std::path::Path,
+    burst: u32,
+    rps: f64,
+    policies: Vec<KeyPolicy>,
+) -> Router {
     std::env::set_var("CITADEL_ENV", "development");
     std::env::set_var("CITADEL_ALLOW_PLAINTEXT_KEYS", "1");
     std::env::set_var("CITADEL_MASTER_KEY", MASTER_KEY);
@@ -56,7 +64,8 @@ async fn test_app_in(directory: &std::path::Path, burst: u32, rps: f64) -> Route
     std::env::set_var("CITADEL_SEED_DEMO", "false");
     // Memory replay is fine for tests
     std::env::remove_var("CITADEL_REPLAY_STORE");
-    build_app_for_store(directory.to_str().unwrap().to_owned(), rps, burst).await
+    build_app_for_store_with_policies(directory.to_str().unwrap().to_owned(), rps, burst, policies)
+        .await
 }
 
 #[tokio::test]
@@ -4631,3 +4640,5 @@ async fn auth_domain_statemachine_key_lifecycle_after_apikey_revoke() {
         enc_after.status()
     );
 }
+
+include!("mldsa_policy_tests.rs");

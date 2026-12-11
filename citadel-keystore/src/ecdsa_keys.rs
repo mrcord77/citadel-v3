@@ -142,22 +142,7 @@ impl Keystore {
         if meta.state != KeyState::Active {
             return Err(SignError("active signing key required".into()));
         }
-        let effective = self.effective_policy_for(&meta);
-        if meta.policy_id.is_some() && effective.is_none() {
-            return Err(SignError("signing policy unavailable".into()));
-        }
-        if let Some(policy) = effective {
-            match policy::evaluate(&policy, &meta) {
-                policy::PolicyVerdict::Expired { .. }
-                | policy::PolicyVerdict::UsageLimitExceeded { .. } => {
-                    return Err(SignError("signing policy denied".into()))
-                }
-                policy::PolicyVerdict::RotationNeeded { .. } => {
-                    return Err(SignError("rotation required".into()))
-                }
-                _ => {}
-            }
-        }
+        self.enforce_signing_policy(&meta)?;
         let key = meta
             .current_key_version()
             .ok_or_else(|| SignError("missing signing primary".into()))?;

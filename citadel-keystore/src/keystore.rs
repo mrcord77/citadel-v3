@@ -2757,6 +2757,29 @@ impl Keystore {
             .map(|base| PolicyAdapter::adapt(base, level))
     }
 
+    fn enforce_signing_policy(&self, meta: &KeyMetadata) -> Result<(), SignError> {
+        let effective = self.effective_policy_for(meta);
+        if meta.policy_id.is_some() && effective.is_none() {
+            return Err(SignError("signing policy unavailable".into()));
+        }
+        if let Some(policy) = effective {
+            if !policy.applies_to.contains(&meta.key_type) {
+                return Err(SignError("signing policy denied".into()));
+            }
+            match policy::evaluate(&policy, meta) {
+                policy::PolicyVerdict::Expired { .. }
+                | policy::PolicyVerdict::UsageLimitExceeded { .. } => {
+                    return Err(SignError("signing policy denied".into()));
+                }
+                policy::PolicyVerdict::RotationNeeded { .. } => {
+                    return Err(SignError("rotation required".into()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn grace_period_for(&self, meta: &KeyMetadata) -> Duration {
         self.effective_policy_for(meta)
             .map(|p| p.rotation_grace_period)
@@ -3137,7 +3160,7 @@ impl Keystore {
             .await
             .map_err(SignError)?;
         self.audit_health().map_err(|e| SignError(e.to_string()))?;
-        let meta = self
+        let mut meta = self
             .get(key_id)
             .await
             .map_err(|e| SignError(e.to_string()))?;
@@ -3177,6 +3200,7 @@ impl Keystore {
             return Err(SignError(reason));
         }
 
+        self.enforce_signing_policy(&meta)?;
         let kv = meta
             .current_key_version()
             .ok_or_else(|| SignError("no current key version".into()))?
@@ -3205,6 +3229,18 @@ impl Keystore {
         // P372: Delegate to citadel-signer — single ML-DSA algorithm surface.
         let sig_bytes = citadel_signer::dsa::sign_message(&seed_bytes, message)
             .map_err(|e| SignError(format!("ML-DSA sign failed: {}", e)))?;
+
+        self.check_execution_freshness(authorization)
+            .await
+            .map_err(SignError)?;
+        meta.usage_count = meta
+            .usage_count
+            .checked_add(1)
+            .ok_or_else(|| SignError("usage counter exhausted".into()))?;
+        meta.updated_at = Timestamp::now();
+        self.storage
+            .put(&meta)
+            .map_err(|error| SignError(error.to_string()))?;
 
         self.record_required_operation(AuditEvent::key_event(
             key_id,

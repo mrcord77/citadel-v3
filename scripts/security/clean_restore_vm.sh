@@ -29,6 +29,18 @@ g="$results/overlay"
 cp "$api" "$g/bin/citadel-api"
 cp "$cli" "$g/bin/citadel"
 cp "$here/clean_restore_guest.py" "$here/replica_revocation.py" "$g/"
+if [[ ${CITADEL_VM_MLDSA_POLICY:-0} == 1 ]]; then
+    : "${CITADEL_MLDSA_BEFORE_TESTS:?supply the retained baseline contract executable}"
+    : "${CITADEL_MLDSA_AFTER_TESTS:?supply the corrected contract executable}"
+    cp "$CITADEL_MLDSA_BEFORE_TESTS" "$g/bin/mldsa-before-tests"
+    cp "$CITADEL_MLDSA_AFTER_TESTS" "$g/bin/mldsa-after-tests"
+    chmod 0755 "$g/bin/mldsa-before-tests" "$g/bin/mldsa-after-tests"
+    cp "$here/mldsa_policy_vm.py" "$g/"
+    ldd "$g/bin/mldsa-before-tests" "$g/bin/mldsa-after-tests" | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
+        mkdir -p "$g$(dirname "$lib")"
+        cp -L "$lib" "$g$lib"
+    done
+fi
 if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
     cp "$here/g40_live_authorization.py" "$g/"
 fi
@@ -240,6 +252,9 @@ if phase == 'prepare':
                 record = json.loads(Path(output).read_text())
                 assert record['result'] == 'PASS' and record['openssl_signature_verified']
                 print('ECDSA_RETIREMENT_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/mldsa_policy_vm.py').exists():
+        run('python3', '/mldsa_policy_vm.py', '/tmp/mldsa-policy.json')
+        print('MLDSA_POLICY ' + json.dumps(json.loads(Path('/tmp/mldsa-policy.json').read_text()), separators=(',', ':')), flush=True)
     if Path('/rsa_signing.py').exists():
         run('python3', '/rsa_signing.py', '/bin/citadel-api', '/bin/citadel', '/tmp/rsa-sign.json', '--recovery-package', '/package/rsa-sign')
         record = json.loads(Path('/tmp/rsa-sign.json').read_text())
@@ -505,6 +520,9 @@ if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
     debugfs -R 'cat /g40.json' "$results/source.raw" > "$results/g40.json"
     actual=$(sha256sum "$results/g40.json" | cut -d ' ' -f1)
     grep -Eq "^G40_GUEST_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
+fi
+if [[ ${CITADEL_VM_MLDSA_POLICY:-0} == 1 ]]; then
+    grep '^MLDSA_POLICY ' "$results/prepare.serial.log" | sed 's/^MLDSA_POLICY //' > "$results/mldsa-policy.json"
 fi
 if [[ ${CITADEL_VM_RSA_SIGN:-0} == 1 ]]; then
     grep '^RSA_SIGN_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^RSA_SIGN_GUEST_RESULT //' > "$results/rsa-sign.json"
