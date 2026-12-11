@@ -3,7 +3,7 @@ The package contains disposable secrets; publish the public receipts, not the pa
 """
 import argparse,hashlib,hmac,json,os,secrets,shutil,subprocess,tempfile,time
 from pathlib import Path
-from signing_creation_transport import request,send_without_read
+from signing_creation_transport import request,send_without_read,expiration_runs,wait_for_startup_expiration
 from signing_provisioning import PROFILES,SLH,signing_input,verify_signature
 from replica_revocation import server_process
 
@@ -76,7 +76,9 @@ def prepare(api,cli,source,package,openssl='openssl',include_slh=False):
     for kind,tag,digest in profiles:
         operation='pending-'+tag;body=dict(name='pending-'+tag,key_type=kind,parent_id=parent);cut=None
         index=hashlib.sha256(b'citadel-native-dek-create-v1'+len(principal).to_bytes(8,'big')+principal.encode()+len(operation).to_bytes(8,'big')+operation.encode()).hexdigest()
+        expiration_before=expiration_runs(data)
         with server_process(api,data,env) as (port,process):
+            startup_expiration=wait_for_startup_expiration(data,expiration_before,process)
             call('GET','/api/keys/'+parent,token=fixture['survivor'])
             audit=data/'citadel-audit.jsonl';saved=source/'pre-cut-audit';audit.rename(saved);os.mkfifo(audit,0o600);connection=None
             try:
@@ -93,6 +95,7 @@ def prepare(api,cli,source,package,openssl='openssl',include_slh=False):
                         if waits:
                             cut=dict(kind=kind,operation=operation,key_id=row['key_id'],request=body,material_sha256=fingerprint(data,row['key_id']),ready=row['ready'],digest=digest,blocked_threads=waits);break
                     time.sleep(.01)
+                if cut:cut['startup_expiration']=startup_expiration
                 assert cut and not cut['ready'],'missed the post-material/pre-publication cut'
                 blocked_code,blocked_value=request(port,'GET','/api/v2/kms/key-creation-operations/'+operation,fixture['survivor'],timeout=1)
                 assert blocked_code==503 and blocked_value.get('error')=='audit persistence busy; retry status polling',(blocked_code,blocked_value)
