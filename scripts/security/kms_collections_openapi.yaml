@@ -59,6 +59,8 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateResource'
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '201':
           description: Durably created resource
           content:
@@ -108,6 +110,8 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchResource'
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '200':
           description: Updated resource with incremented revision
           content:
@@ -178,6 +182,8 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateResource'
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '201':
           description: Durably created resource
           content:
@@ -228,6 +234,8 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchResource'
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '200':
           description: Updated resource with incremented revision
           content:
@@ -304,6 +312,8 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateResource'
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '201':
           description: Durably created resource
           content:
@@ -355,6 +365,8 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchResource'
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '200':
           description: Updated resource with incremented revision
           content:
@@ -437,6 +449,8 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateResource'
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '201':
           description: Durably created resource
           content:
@@ -489,6 +503,8 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchResource'
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '200':
           description: Updated resource with incremented revision
           content:
@@ -574,6 +590,8 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateKeyBinding'
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '201':
           description: Durably created resource
           content:
@@ -656,6 +674,8 @@ paths:
             schema:
               $ref: '#/components/schemas/PatchResource'
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '200':
           description: Updated resource with incremented revision
           content:
@@ -716,6 +736,8 @@ paths:
           application/json:
             schema: {type: object, additionalProperties: false}
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '200':
           description: Ready native key, including a resumed or repeated request
           content:
@@ -759,6 +781,8 @@ paths:
           application/json:
             schema: {$ref: 'openapi.yaml#/components/schemas/ManagedAesEncryptRequest'}
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '200':
           description: Successful managed AES operation
           content:
@@ -803,6 +827,8 @@ paths:
           application/json:
             schema: {$ref: 'openapi.yaml#/components/schemas/ManagedAesDecryptRequest'}
       responses:
+        '415':
+          description: The request requires an application/json content type.
         '200':
           description: Successful managed AES operation
           content:
