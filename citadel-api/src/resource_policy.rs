@@ -184,10 +184,11 @@ fn read_policy_file(path: &Path, maximum: u64) -> Result<Vec<u8>, String> {
 fn valid_resource(name: &str) -> bool {
     let parts: Vec<_> = name.split('/').collect();
     let labels = ["tenants", "projects", "locations", "key-rings", "keys"];
-    if parts.len() < 2 || parts.len() > 10 || parts.len() % 2 != 0 {
+    let (pairs, remainder) = parts.as_chunks::<2>();
+    if pairs.is_empty() || pairs.len() > labels.len() || !remainder.is_empty() {
         return false;
     }
-    parts.chunks_exact(2).enumerate().all(|(i, p)| {
+    pairs.iter().enumerate().all(|(i, p)| {
         (p[0] == labels[i] || (i == 4 && p[0] == "key-handles"))
             && !p[1].is_empty()
             && p[1].len() <= 128
