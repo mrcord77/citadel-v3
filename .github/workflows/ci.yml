@@ -35,7 +35,7 @@ jobs:
       - name: Reopen a native archive under the retained location policy
         run: |
           python3 scripts/security/location_checkpoint.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/location-prepare.json" --prepare-package "$RUNNER_TEMP/location-package"
-          python3 scripts/security/location_checkpoint.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/location-restore.json" --restore-package "$RUNNER_TEMP/location-package"
+          python3 scripts/security/location_checkpoint.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/location-restore.json" --reopen-package "$RUNNER_TEMP/location-package"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

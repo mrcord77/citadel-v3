@@ -105,9 +105,12 @@ def prepare(api,cli,root,package):
  return dict(result="PASS",scope="retained named-native-handle logical policy, not physical residency",http=t.checks,denials=denials,startup_controls=controls,concurrent_publishers=8,partial_exit=47,inventory_samples=[legacy_profile]+samples,legacy_compatibility=legacy_result,api_sha256=hashlib.sha256(api.read_bytes()).hexdigest())
 
 
-def restore(api,cli,root,package):
+def restore(api,cli,root,package,*,process_only=False):
  assert not Path('/source/state').exists();retained=root/'retained';shutil.copytree(package,retained)
- custody=json.loads((retained/'custody.json').read_text());cases=json.loads((retained/'cases.json').read_text());boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip();assert boot!=cases['source_boot']
+ custody=json.loads((retained/'custody.json').read_text());cases=json.loads((retained/'cases.json').read_text());boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+ distinct_boots=boot!=cases['source_boot']
+ if not process_only:
+  assert distinct_boots, 'source and recovery require different boot IDs'
  env=environment(root,**custody)
  for name in ['journal','checkpoint']:shutil.copytree(retained/name,root/name,dirs_exist_ok=True)
  env.update(CITADEL_API_KEYS_PATH=str(retained/'credentials.json'),CITADEL_KEY_HANDLE_POLICY=str(root/'policy.json'),CITADEL_KEY_HANDLE_POLICY_CHECKPOINT=str(root/'current.json'))
@@ -120,13 +123,13 @@ def restore(api,cli,root,package):
   assert t.call('POST',cases['handle']+'/decrypt',dict(blob=cases['blob'],aad_hex=cases['aad_hex']),cases['worker'])['plaintext_hex']==cases['plaintext_hex']
   t.call('GET',cases['other']+'/execution-profile',token=cases['withdrawn'],expected=(401,))
   t.call('POST',cases['other']+'/decrypt',dict(blob=cases['other_blob'],aad_hex=cases['aad_hex']),cases['withdrawn'],(401,))
- return dict(result='PASS',distinct_boots=True,source_disk_absent=True,old_store_policy_refused=control,exact_original_message=True,revoked_credential_denied=True,inventory=report,http=t.checks)
+ return dict(result='PASS',distinct_boots=distinct_boots,source_disk_absent=None if process_only else True,scope='fresh process directory' if process_only else 'source-detached VM',old_store_policy_refused=control,exact_original_message=True,revoked_credential_denied=True,inventory=report,http=t.checks)
 
 
 if __name__=='__main__':
  parser=argparse.ArgumentParser(description=__doc__)
  for name in ['api','cli','receipt']:parser.add_argument(name,type=Path)
- mode=parser.add_mutually_exclusive_group(required=True);mode.add_argument('--prepare-package',type=Path);mode.add_argument('--restore-package',type=Path);args=parser.parse_args()
+ mode=parser.add_mutually_exclusive_group(required=True);mode.add_argument('--prepare-package',type=Path);mode.add_argument('--restore-package',type=Path);mode.add_argument('--reopen-package',type=Path);args=parser.parse_args()
  with tempfile.TemporaryDirectory(prefix='citadel-location-checkpoint-') as temporary:
-  root=Path(temporary);result=prepare(args.api.resolve(),args.cli.resolve(),root,args.prepare_package) if args.prepare_package else restore(args.api.resolve(),args.cli.resolve(),root,args.restore_package)
+  root=Path(temporary);result=prepare(args.api.resolve(),args.cli.resolve(),root,args.prepare_package) if args.prepare_package else restore(args.api.resolve(),args.cli.resolve(),root,args.restore_package or args.reopen_package,process_only=args.reopen_package is not None)
  args.receipt.write_text(json.dumps(result,indent=2)+'\n')
