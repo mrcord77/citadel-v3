@@ -1,0 +1,49 @@
+name: Patched software candidate
+on:
+  push:
+    paths:
+      - '.github/workflows/software-candidate.yml'
+      - 'scripts/release/**'
+      - 'scripts/dependency_profiles.py'
+      - 'profiles/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: citadel-kem/go.mod
+          cache-dependency-path: citadel-kem/go.sum
+      - name: Build and challenge the signed software profile using a disposable signer
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          c="$RUNNER_TEMP/candidate"
+          pub="$RUNNER_TEMP/fixture.pub"
+          key="$RUNNER_TEMP/fixture.pem"
+          umask 077
+          openssl genpkey -algorithm ED25519 -out "$key"
+          openssl pkey -in "$key" -pubout -out "$pub"
+          python3 scripts/release/candidate.py build --dependency-profile software-patched --repo . --output "$c" --target "$RUNNER_TEMP/cargo-target" --signing-key "$key"
+          rm -- "$key"
+          verify=(python3 scripts/release/candidate.py verify --candidate "$c" --public-key "$pub" --source-commit "$GITHUB_SHA")
+          "${verify[@]}" --expected-dependency-profile software-patched
+          if "${verify[@]}" --expected-dependency-profile source-lock; then exit 1; fi
+          python3 scripts/release/rehearse.py --candidate "$c" --public-key "$pub" --source-commit "$GITHUB_SHA" --results "$RUNNER_TEMP/verification"
+          python3 scripts/security/record_quickstart.py --binary "$c/bin/citadel-api" | tee "$RUNNER_TEMP/verification/invoice.txt"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/patched-candidate.tar.gz" candidate fixture.pub verification
+      - uses: actions/upload-artifact@v4
+        with:
+          name: software-candidate-fixture
+          path: ${{ runner.temp }}/patched-candidate.tar.gz
+          retention-days: 7
