@@ -563,6 +563,8 @@ paths:
           application/json:
             schema: {type: object, additionalProperties: false}
       responses:
+        '400':
+          description: Malformed request or path parameter.
         '200':
           description: Authenticated provider identity and continuity verified
           content:
@@ -600,6 +602,10 @@ paths:
     get:
       summary: Read the native key's declared retention inventory
       responses:
+        '401':
+          description: Authentication required.
+        '404':
+          description: Key unavailable.
         '200': {description: Key identity and current inventory or null}
         '403': {description: Read access denied}
         '503': {description: Inventory authority unavailable}
@@ -627,6 +633,12 @@ paths:
                 - {properties: {action: {const: retain}}, required: [reference_id, kind, content_sha256, expected_revision]}
                 - {properties: {action: {const: release}}, required: [reference_id, evidence_sha256, expected_revision]}
       responses:
+        '401':
+          description: Authentication required.
+        '415':
+          description: The request requires an application/json content type.
+        '422':
+          description: JSON could not be decoded as the requested type.
         '200': {description: Updated inventory}
         '400': {description: Invalid retention request}
         '403': {description: Management access denied}
@@ -639,6 +651,10 @@ paths:
     get:
       summary: Read the key state and permanent retirement receipt
       responses:
+        '401':
+          description: Authentication required.
+        '403':
+          description: Access denied.
         '200': {description: Key identity with state and revision and nullable retirement receipt}
         '404': {description: Key unavailable}
     post:
@@ -656,6 +672,12 @@ paths:
                 expected_revision: {type: integer, minimum: 0}
                 inventory_revision: {type: integer, minimum: 0}
       responses:
+        '401':
+          description: Authentication required.
+        '415':
+          description: The request requires an application/json content type.
+        '422':
+          description: JSON could not be decoded as the requested type.
         '200': {description: Permanent retirement receipt}
         '400': {description: Invalid retirement request}
         '403': {description: Management access denied}
@@ -970,6 +992,10 @@ paths:
               properties:
                 digest_hex: {type: string, pattern: '^(?:[a-fA-F0-9]{64}|[a-fA-F0-9]{96})$'}
       responses:
+        '415':
+          description: The request requires an application/json content type.
+        '422':
+          description: JSON could not be decoded as the requested type.
         '200':
           description: ECDSA DER or fixed-width RSA signature in hex
           content:
@@ -1579,6 +1605,8 @@ paths:
       summary: Read the latest native version destruction request (read scope, opt-in Linux)
       description: Requires CITADEL_ENABLE_VERSION_DESTRUCTION=1. Returns destruction null before registration. Current credential and domain authorization apply.
       responses:
+        '400':
+          description: Malformed request or path parameter.
         '200':
           description: Latest destruction request or null.
           content:
@@ -1635,6 +1663,10 @@ paths:
                     operation_id: { type: string, minLength: 1, maxLength: 128 }
                     scheduled_revision: { type: integer, minimum: 1 }
       responses:
+        '415':
+          description: The request requires an application/json content type.
+        '422':
+          description: JSON could not be decoded as the requested type.
         '200':
           description: Durable lifecycle result or exact retained retry result.
           content:

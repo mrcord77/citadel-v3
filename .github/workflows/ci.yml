@@ -398,7 +398,8 @@ jobs:
 
       - name: Schemathesis (500 examples/operation)
         run: |
-          ~/.local/bin/schemathesis run scripts/security/openapi.yaml \
+          python3 scripts/security/write_default_openapi.py scripts/security/openapi.default.yaml
+          ~/.local/bin/schemathesis run scripts/security/openapi.default.yaml \
             --url http://localhost:8443 \
             -H "Authorization:Bearer $CITADEL_API_KEY" \
             -n 500 \
