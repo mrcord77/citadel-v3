@@ -2,7 +2,7 @@ CREATE TABLE citadel_state.catalog_schema (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     version integer NOT NULL
 );
-INSERT INTO citadel_state.catalog_schema (version) VALUES (2);
+INSERT INTO citadel_state.catalog_schema (version) VALUES (3);
 CREATE TABLE citadel_state.catalog_enrollments (
     namespace bytea PRIMARY KEY REFERENCES citadel_state.replay_namespaces(namespace),
     checkpoint_id text
