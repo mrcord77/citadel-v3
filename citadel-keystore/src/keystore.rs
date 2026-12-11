@@ -3261,12 +3261,15 @@ impl Keystore {
             .map_err(SignError)?;
 
         // P372: Delegate to citadel-signer — single ML-DSA algorithm surface.
+        let public = hex::decode(&kv.public_key_hex).map_err(|_| {
+            SignError("keystore denied: signing public metadata inconsistent".into())
+        })?;
         let sig_bytes = meta
             .key_type
             .mldsa_algorithm()
             .expect("validated signing type")
-            .sign_message(&seed_bytes, message)
-            .map_err(|e| SignError(format!("ML-DSA sign failed: {}", e)))?;
+            .sign_message_checked(&seed_bytes, message, &public)
+            .map_err(|_| SignError("keystore denied: signing material and public metadata inconsistent or unavailable".into()))?;
 
         self.check_execution_freshness(authorization)
             .await
