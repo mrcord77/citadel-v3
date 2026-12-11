@@ -158,7 +158,9 @@ struct Checkpoint {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     managed_aes_usage: BTreeMap<String, ManagedAesUsage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    mldsa_usage: BTreeMap<String, usage::RetainedUsage<{ u64::MAX }>>,
+    #[serde(alias = "mldsa_usage")]
+    // Read earlier checkpoints and fence older readers after enrollment.
+    signing_usage: BTreeMap<String, usage::RetainedUsage<{ u64::MAX }>>,
 }
 
 fn canonical_hex(value: &str, len: usize) -> bool {
@@ -245,7 +247,7 @@ impl Revocations {
                 credential_policy_digests: BTreeMap::new(),
                 destroyed_versions: BTreeMap::new(),
                 managed_aes_usage: BTreeMap::new(),
-                mldsa_usage: BTreeMap::new(),
+                signing_usage: BTreeMap::new(),
             });
         }
         let cp: Checkpoint = serde_json::from_str(&raw)?;
@@ -266,7 +268,7 @@ impl Revocations {
                 .iter()
                 .any(|(id, versions)| !canonical_hex(id, 32) || versions.contains(&0))
             || cp
-                .mldsa_usage
+                .signing_usage
                 .iter()
                 .any(|(id, usage)| !canonical_hex(id, 32) || !usage.valid())
             || cp
@@ -547,7 +549,7 @@ impl Revocations {
                 revoked_credentials: BTreeSet::new(),
                 credential_policy_digests: BTreeMap::new(),
                 managed_aes_usage: BTreeMap::new(),
-                mldsa_usage: BTreeMap::new(),
+                signing_usage: BTreeMap::new(),
             },
             true,
         )
@@ -873,5 +875,26 @@ mod archive_version_overlay_tests {
         tombstone.versions.clear();
         history.retirements.insert(id.to_string(), tombstone);
         assert!(crate::backup::recover_standalone_keys(vec![key], Some(&history)).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod signing_checkpoint_format_tests {
+    use super::Checkpoint;
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn legacy_budget_survives_conversion_and_ambiguous_counters_are_rejected() {
+        let key = "a".repeat(32);
+        let counters = json!({ key: {"used": 2, "limit": 3} });
+        let mut old = json!({
+            "digest": "b".repeat(64), "deployment": "", "requested": [],
+            "next_digest": null, "mldsa_usage": counters
+        });
+        let migrated = to_value(from_value::<Checkpoint>(old.clone()).unwrap()).unwrap();
+        assert_eq!(migrated["signing_usage"], counters);
+        assert!(migrated.get("mldsa_usage").is_none());
+        old["signing_usage"] = json!({});
+        assert!(from_value::<Checkpoint>(old).is_err());
     }
 }

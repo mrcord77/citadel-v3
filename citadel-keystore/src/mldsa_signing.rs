@@ -323,14 +323,7 @@ impl Keystore {
         self.check_execution_freshness(authorization)
             .await
             .map_err(SignError)?;
-        let limit = self
-            .effective_policy_for(&meta)
-            .and_then(|p| p.max_usage_count);
-        meta.usage_count = self
-            .storage
-            .reserve_mldsa_usage(key_id, meta.usage_count, limit)
-            .map_err(|e| SignError(e.to_string()))?
-            .ok_or_else(|| SignError("keystore denied: signing usage exhausted".into()))?;
+        meta.usage_count = self.next_signing_usage(&meta)?;
         meta.updated_at = Timestamp::now();
         self.storage
             .put(&meta)

@@ -41,6 +41,15 @@ pub fn acquire_store_writer(directory: &Path) -> Result<std::fs::File, String> {
 /// - HSM wrapper (compliance)
 pub trait StorageBackend: Send + Sync {
     /// Reserve a signature charge. Custom and unretained backends preserve metadata-only accounting.
+    fn reserve_signing_usage(
+        &self,
+        id: &KeyId,
+        observed: u64,
+        limit: Option<u64>,
+    ) -> Result<Option<u64>, KeystoreError> {
+        self.reserve_mldsa_usage(id, observed, limit)
+    }
+    /// Existing custom storage implementations may override this reservation hook.
     fn reserve_mldsa_usage(
         &self,
         _id: &KeyId,
@@ -534,9 +543,17 @@ impl StorageBackend for FileBackend {
         observed: u64,
         limit: Option<u64>,
     ) -> Result<Option<u64>, KeystoreError> {
+        self.reserve_signing_usage(id, observed, limit)
+    }
+    fn reserve_signing_usage(
+        &self,
+        id: &KeyId,
+        observed: u64,
+        limit: Option<u64>,
+    ) -> Result<Option<u64>, KeystoreError> {
         match &self.revocations {
             Some(authority) => authority
-                .reserve_mldsa_usage(id.as_str(), observed, limit)
+                .reserve_signing_usage(id.as_str(), observed, limit)
                 .map_err(journal_error),
             None => Ok(observed
                 .checked_add(1)

@@ -170,10 +170,7 @@ impl Keystore {
         self.check_execution_freshness(Some(authz))
             .await
             .map_err(SignError)?;
-        meta.usage_count = meta
-            .usage_count
-            .checked_add(1)
-            .ok_or_else(|| SignError("usage counter exhausted".into()))?;
+        meta.usage_count = self.next_signing_usage(&meta)?;
         meta.updated_at = Timestamp::now();
         self.storage
             .put(&meta)

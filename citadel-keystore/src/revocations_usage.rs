@@ -1,4 +1,4 @@
-//! Independently retained, monotonic AES invocation and ML-DSA signing counts.
+//! Independently retained, monotonic AES invocation and native signing counts.
 use super::*;
 
 const HARD_LIMIT: u64 = 1u64 << 32;
@@ -37,7 +37,7 @@ impl<const MAXIMUM: u64> RetainedUsage<MAXIMUM> {
 }
 
 impl Revocations {
-    pub(crate) fn reserve_mldsa_usage(
+    pub(crate) fn reserve_signing_usage(
         &self,
         id: &str,
         observed: u64,
@@ -56,14 +56,14 @@ impl Revocations {
             cp.deployment = history.deployment.clone();
         }
         // An unbounded key with no retained limit keeps its existing metadata accounting.
-        if limit.is_none() && !cp.mldsa_usage.contains_key(id) {
+        if limit.is_none() && !cp.signing_usage.contains_key(id) {
             return Ok(observed.checked_add(1));
         }
         if limit == Some(0) {
             return Ok(None);
         }
         let result = cp
-            .mldsa_usage
+            .signing_usage
             .entry(id.to_owned())
             .or_default()
             .reserve(observed, limit.unwrap_or(u64::MAX))?;
@@ -166,7 +166,7 @@ mod tests {
         let mut results: Vec<_> = (0..12)
             .map(|_| {
                 let client = authority.clone();
-                std::thread::spawn(move || client.reserve_mldsa_usage(id, 0, Some(5)).unwrap())
+                std::thread::spawn(move || client.reserve_signing_usage(id, 0, Some(5)).unwrap())
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -174,7 +174,7 @@ mod tests {
             .collect();
         results.sort_unstable();
         assert_eq!(results, vec![1, 2, 3, 4, 5]);
-        assert_eq!(authority.reserve_mldsa_usage(id, 0, None).unwrap(), None);
+        assert_eq!(authority.reserve_signing_usage(id, 0, None).unwrap(), None);
         assert_eq!(
             authority.reserve_managed_aes_usage(id, 0, 1).unwrap(),
             Some(1)

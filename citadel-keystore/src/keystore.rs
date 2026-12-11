@@ -2199,6 +2199,16 @@ impl Keystore {
             .map(|base| PolicyAdapter::adapt(base, level))
     }
 
+    fn next_signing_usage(&self, meta: &KeyMetadata) -> Result<u64, SignError> {
+        let limit = self
+            .effective_policy_for(meta)
+            .and_then(|p| p.max_usage_count);
+        self.storage
+            .reserve_signing_usage(&meta.id, meta.usage_count, limit)
+            .map_err(|e| SignError(e.to_string()))?
+            .ok_or_else(|| SignError("keystore denied: signing usage exhausted".into()))
+    }
+
     fn enforce_signing_policy(&self, meta: &KeyMetadata) -> Result<(), SignError> {
         let effective = self.effective_policy_for(meta);
         if meta.policy_id.is_some() && effective.is_none() {
