@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -17,7 +18,11 @@ from replica_revocation import request, server
 
 def exercise(api, cli, helper, directory):
     source = directory / "state"
-    prepare(api, cli, source)
+    previous_mask = os.umask(0o077)
+    try:
+        prepare(api, cli, source)
+    finally:
+        os.umask(previous_mask)
     fixture = json.loads((source / "fixture.json").read_bytes())
     master = source / "root.key"
     env = environment(master, source / "api-keys.json", source / "journal", source / "checkpoint")
@@ -84,7 +89,13 @@ def exercise(api, cli, helper, directory):
         cmd = [sys.executable, str(coordinator), step, str(manifest)]
         if step == "prepare":
             cmd += ["--helper", str(helper), "--tokens", str(source/"tokens.json")]
-        subprocess.run(cmd, env=env, check=True, capture_output=True, timeout=120)
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120)
+        if proc.returncode:
+            # The coordinator emits paths and diagnostics, but never copy a credential into CI output.
+            detail = proc.stderr
+            for secret in (admin, fixture["revoked"], old.hex(), next_file.read_bytes().hex()):
+                detail = detail.replace(secret, "[redacted]")
+            raise RuntimeError(f"offline {step} failed: {detail[-1200:]}")
     assert master.read_bytes() == next_file.read_bytes() and master.read_bytes() != old
     assert hashlib.sha256(archive.read_bytes()).hexdigest() != old_archive
     with server(api, store, env) as port:
