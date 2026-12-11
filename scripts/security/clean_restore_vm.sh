@@ -57,6 +57,9 @@ fi
 if [[ ${CITADEL_VM_LOCATION:-0} == 1 ]]; then
     cp "$here/location_admission.py" "$g/"
 fi
+if [[ ${CITADEL_VM_LOCATION_CHECKPOINT:-0} == 1 ]]; then
+    cp "$here/location_checkpoint.py" "$here/location_admission.py" "$here/publish_resource_policy.py" "$g/"
+fi
 if [[ ${CITADEL_VM_RING_MONITOR:-0} == 1 ]]; then
     mkdir -p "$g/monitor/scripts/security" "$g/monitor/examples"
     cp "$here/ring_key_metadata.py" "$here/resource_collections.py" "$here/replica_revocation.py" "$g/monitor/scripts/security/"
@@ -414,7 +417,12 @@ if phase == 'prepare':
         record=json.loads(Path('/source/general-create.json').read_text())
         assert record['result']=='PASS'
         print('GENERAL_CREATION_GUEST_RESULT '+json.dumps(record,separators=(',',':')),flush=True)
-    if Path('/location_admission.py').exists():
+    if Path('/location_checkpoint.py').exists():
+        run('python3', '/location_checkpoint.py', '/bin/citadel-api', '/bin/citadel', '/source/location-checkpoint.json', '--prepare-package', '/package/location-checkpoint')
+        record = json.loads(Path('/source/location-checkpoint.json').read_text())
+        assert record['result'] == 'PASS'
+        print('LOCATION_CHECKPOINT_SHA256 ' + hashlib.sha256(Path('/source/location-checkpoint.json').read_bytes()).hexdigest(), flush=True)
+    if Path('/location_admission.py').exists() and not Path('/location_checkpoint.py').exists():
         run('python3', '/location_admission.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-primary.json', '--prepare-package', '/package/location')
         record = json.loads(Path('/tmp/location-primary.json').read_text())
         assert record['result'] == 'PASS'
@@ -506,7 +514,12 @@ else:
         record = json.loads(Path('/tmp/rsa-sign-restore.json').read_text())
         assert record['result'] == 'PASS' and record['source_disk_absent']
         print('RSA_SIGN_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
-    if Path('/location_admission.py').exists():
+    if Path('/location_checkpoint.py').exists():
+        run('python3', '/location_checkpoint.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-checkpoint-restore.json', '--restore-package', '/package/location-checkpoint')
+        record = json.loads(Path('/tmp/location-checkpoint-restore.json').read_text())
+        assert record['result'] == 'PASS' and record['distinct_boots'] and record['source_disk_absent']
+        print('LOCATION_CHECKPOINT_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/location_admission.py').exists() and not Path('/location_checkpoint.py').exists():
         run('python3', '/location_admission.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-fallback.json', '--restore-package', '/package/location', '--require-distinct-boot')
         record = json.loads(Path('/tmp/location-fallback.json').read_text())
         assert record['result'] == 'PASS' and record['distinct_boots'] and record['source_disk_absent']
@@ -628,6 +641,12 @@ fi
 if [[ ${CITADEL_VM_RSA_SIGN:-0} == 1 ]]; then
     grep '^RSA_SIGN_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^RSA_SIGN_GUEST_RESULT //' > "$results/rsa-sign.json"
     grep '^RSA_SIGN_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^RSA_SIGN_RESTORE_RESULT //' > "$results/rsa-sign-restore.json"
+fi
+if [[ ${CITADEL_VM_LOCATION_CHECKPOINT:-0} == 1 ]]; then
+    debugfs -R 'cat /location-checkpoint.json' "$results/source.raw" > "$results/location-checkpoint.json"
+    actual=$(sha256sum "$results/location-checkpoint.json" | cut -d ' ' -f1)
+    grep -Eq "^LOCATION_CHECKPOINT_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
+    grep '^LOCATION_CHECKPOINT_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^LOCATION_CHECKPOINT_RESTORE_RESULT //' > "$results/location-checkpoint-restore.json"
 fi
 if [[ ${CITADEL_VM_LOCATION:-0} == 1 ]]; then
     grep '^LOCATION_PRIMARY_RESULT ' "$results/prepare.serial.log" | sed 's/^LOCATION_PRIMARY_RESULT //' > "$results/location-primary.json"

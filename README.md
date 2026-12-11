@@ -30,6 +30,8 @@ General native DEK creation can retain one identity across lost responses and pr
 
 Managed AES-256-GCM keys encrypt application bytes with a fresh service nonce and authenticated domain, key, version and caller AAD. Their invocation budget is retained outside recoverable key metadata. [Managed symmetric encryption](docs/MANAGED_SYMMETRIC.md)
 
+Named workload handles can admit configured logical execution locations and retain policy revisions across restores. Their execution inventory separates the native AES implementation from operator location assertions. [Logical location policy and inventory](docs/LOCATION_POLICY.md)
+
 Separate HMAC keys authenticate application messages with independent permissions for creating and verifying tags. [MAC operations](docs/HMAC_KEYS.md)
 
 Native Ed25519 keys sign original message bytes through a bounded, domain-scoped

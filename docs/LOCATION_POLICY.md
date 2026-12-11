@@ -43,7 +43,7 @@ The configuration contains at most 256 exact ring routes and 32 unique fallback 
 
 Strict profiles pin the entire configured policy bytes at startup. On Linux, policy reads open a non-following, nonblocking descriptor first, require that descriptor to name a regular file, and bound reads to 1 MiB plus the rejection sentinel. Symlinks, directories, FIFOs and sockets are refused; a FIFO with no writer cannot stall admission. Other platforms retain the existing pathname guard and do not receive this Linux descriptor-race qualification. At each named-handle admission, a missing, changed, non-file or oversized policy returns HTTP 503. A valid but non-admitted location/ring returns HTTP 403. There is no implicit alternate provider or location. An unavailable parent KEK refuses provisioning and software operations with HTTP 503 rather than creating a replacement key. Explicit fallback admissions produce an application log with the logical home, asserted execution location and software execution provider.
 
-Policy checks occur at request admission. They do not cancel already admitted operations. Drain and stop nodes when changing their trust or location policy. Restoring the original pinned bytes admits the original policy again; policy monotonicity and rollback protection across process restarts are not provided by this file fingerprint. The operator's configuration and deployment-location assertion remain trusted inputs.
+Policy checks occur at request admission. They do not cancel already admitted operations. Drain and stop nodes when changing their trust or location policy. Without retained checkpoint enrollment, restoring the original pinned bytes admits the original policy again; the fingerprint alone provides no rollback protection across process restarts. Optional enrollment below adds an independently retained current revision/digest check. The operator's configuration and deployment-location assertion remain trusted inputs.
 
 Cold fallback is an explicit, fenced procedure:
 
@@ -61,3 +61,27 @@ Give protected workloads only the existing `key-handle` scope and their explicit
 Run `scripts/security/location_admission.py` with `--prepare-package` and then `--restore-package`. The real process tests cover exact original bytes, stable restored identity, approved fallback performing new software operations, wrong location/role/ring, unsupported providers, missing/changed/nonregular policy (including a FIFO without a writer), unavailable real parent material, unchanged denied state and the broader-native boundary control. Host execution uses sequential processes. Enable `CITADEL_VM_LOCATION=1` in `clean_restore_vm.sh` to execute the primary in one guest and restore in a different boot with its source disk detached. The restore script requires different boot IDs in that mode. Private recovery material stays in the retained VM disks, outside the shareable evidence ZIP.
 
 When a named resource policy is also enabled, the approved fallback still checks inherited denials. The combined rehearsal denies provision, encrypt and decrypt on a denied ring, restarts the fallback and confirms that the denial persists. After the operator restores access, the same handle opens the original invoice.
+
+## Retained location-policy enrollment
+
+The optional `CITADEL_KEY_HANDLE_POLICY_CHECKPOINT` names an operator-retained file with exactly `revision` (positive u64) and `sha256` (lowercase SHA256 of the complete policy bytes). An enrolled policy must include a matching positive `revision` and explicit `execution_admission`. Both absolute policy and checkpoint paths must be outside the recoverable data directory, with separate names. The API validates the pair at startup and on every named-handle admission. An old policy plus old store cannot be accepted while the current checkpoint remains retained and configured. Missing, malformed or mismatched authority refuses startup or returns 503; it does not choose another provider or location.
+
+Use the existing Linux operator publisher with native validation:
+
+```sh
+python3 scripts/security/publish_resource_policy.py init --policy-kind key-handle \
+  --api ./citadel-api --candidate ./candidate.json --policy /operator/handles.json \
+  --checkpoint /retained/location/current.json --data-dir /service/state
+```
+
+For later revisions select `advance`. The native API's read-only `--validate-key-handle-policy PATH` mode parses the exact supported configuration before publication. The publisher holds the retained directory lock, synchronizes the checkpoint first, then atomically replaces and synchronizes the policy. A cut between the two leaves admission closed; repeating the identical valid candidate completes publication. Lower revisions and changed bytes at the same revision are refused without changing either file. Running services pin their policy bytes, so drain and restart them after a successful revision change. Each distinct node-policy byte sequence needs its own current enrollment; an asserted primary/fallback location is not measured by the checkpoint.
+
+Keep the checkpoint current and independently retained through restores. Give the service read access and reserve publication for the operator. The guarantee depends on those identities, filesystem semantics and trusted configuration. Rolling both policy and checkpoint backward, losing both authorities, or removing checkpoint enrollment defeats it. It does not protect against an operator who can replace the trust configuration. Existing unenrolled policies remain compatible; old binaries do not understand the new revision/enrollment profile and must not serve it.
+
+## Scoped execution inventory
+
+`GET /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/execution-profile` uses the same current workload grant, tenant, parent and location admission as the handle. It is a read-only public-metadata snapshot; it does not unwrap a key, consume an encryption budget, probe physical custody or grant future use.
+
+The response separates `provider_basis: implementation-selected` for the native software AES256-GCM path from `location_basis: operator-asserted`. It includes the observed native key version/primary revision, version-enabled state, logical home, asserted execution location, role and policy/checkpoint identity. `physical_residency: not-attested`, `root_custody: not-assessed-by-this-report`, and `external_holdings: not-enumerated` state the coverage boundary. A metadata-present key can still encounter an unavailable wrapping provider when an actual operation runs; this report is not a provider health result. Other grants, tenants and read-only credentials do not gain this inventory through general metadata access.
+
+Eligible release claims are therefore bounded to retained logical admission for these named native handles and truthful per-handle execution inventory on the qualified software profile. This adds no universal native-key location lock, physical residency, hardware attestation, automatic failover, active-active safety, backup/log placement guarantee or discovery of externally held copies. Broader authorized native administration remains outside this named-handle profile, as the existing boundary control demonstrates.

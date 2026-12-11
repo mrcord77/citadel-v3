@@ -1,6 +1,12 @@
 //! Versioned metadata collections. A tenant is explicitly bound to an existing Domain key.
 use super::*;
 
+pub(super) fn validate_key_handle_policy(
+    path: &std::path::Path,
+) -> Result<serde_json::Value, String> {
+    provisioning::validate_candidate(path)
+}
+
 pub(super) const KEY_CREATION_STATUS_PATH: &str = "/api/v2/kms/key-creation-operations/:operation";
 
 use axum::extract::{OriginalUri, Query};
@@ -182,7 +188,7 @@ impl Store {
 
     pub fn open(directory: &FsPath) -> Result<Self, String> {
         let lease = citadel_keystore::storage::acquire_store_writer(directory)?;
-        let provisioning = provisioning::configured()?;
+        let provisioning = provisioning::configured(directory)?;
         let policy = super::resource_policy::Policy::configured(directory)?;
         let path = directory.join("resource-collections.json");
         let mode = match std::env::var("CITADEL_METADATA_STORE") {
