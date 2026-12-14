@@ -7,7 +7,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'examples'))
 from ring_usage_report import report
 
 
-def run(api,cli,root):
+def run(api,cli,root,receipt_path=None):
     data=root/'data';admin=secrets.token_hex(32);master=secrets.token_bytes(32);http=[];observations=[]
     env={k:v for k,v in os.environ.items() if not k.startswith('CITADEL_')}
     env.update(CITADEL_ENV='production',CITADEL_REPLAY_STORE='file',CITADEL_MASTER_KEY=master.hex(),CITADEL_API_KEY_HASH=hmac.new(master,admin.encode(),hashlib.sha256).hexdigest(),CITADEL_RATE_LIMIT_RPS='1000',CITADEL_RATE_LIMIT_BURST='10000',CITADEL_API_KEYS_PATH=str(root/'credentials.json'))
@@ -22,7 +22,9 @@ def run(api,cli,root):
     (data/'api-keys.json').rename(root/'credentials.json')
     def call(method,path,body=None,token=None,codes=(200,)):
         status,value=request(port,method,path,admin if token is None else token,body)
-        http.append(dict(method=method,path=path,status=status));assert status in codes,(http[-1],value,codes)
+        http.append(dict(method=method,path=path,status=status))
+        if receipt_path:receipt_path.write_text(json.dumps(dict(result='INCOMPLETE',http=http,observations=observations),indent=2)+'\n')
+        assert status in codes,(http[-1],value,codes)
         return value
     def key(kind,parent=None,pid=None):
         b=dict(name='budget inventory',key_type=kind)
@@ -85,7 +87,7 @@ def run(api,cli,root):
         try:
             before_missing=snapshot(restored)
             for kid,_ in keys:
-                denied=budget(kid,codes=(401,403,404,503));assert 'observed_count' not in denied and 'authority' not in denied
+                denied=budget(kid,codes=(401,403,404,503));assert denied is None or (isinstance(denied,dict) and 'observed_count' not in denied and 'authority' not in denied)
             assert snapshot(restored)==before_missing and not lock.exists()
         finally:saved.rename(lock)
         for kid,_ in keys:assert budget(kid,reader)['authority']['charged']==2
@@ -101,5 +103,5 @@ def run(api,cli,root):
 
 if __name__=='__main__':
     if not __debug__:raise RuntimeError('assertions required')
-    with tempfile.TemporaryDirectory(prefix='citadel-signing-budget-') as directory:result=run(sys.argv[1],sys.argv[2],Path(directory))
+    with tempfile.TemporaryDirectory(prefix='citadel-signing-budget-') as directory:result=run(sys.argv[1],sys.argv[2],Path(directory),Path(sys.argv[3]))
     Path(sys.argv[3]).write_text(json.dumps(result,indent=2)+'\n')
