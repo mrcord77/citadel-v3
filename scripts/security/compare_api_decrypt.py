@@ -58,7 +58,7 @@ def compose_redis(env, temp):
         invoke("down", "--volumes")
 
 
-def fixtures(binary, data, env, token, count, stored=False):
+def fixtures(binary, data, env, token, count, stored=False, payload_bytes=1024):
     records = []
     with server(binary, data, env) as port:
         parent = None
@@ -73,8 +73,8 @@ def fixtures(binary, data, env, token, count, stored=False):
             if request(port, "POST", f"/api/keys/{parent}/activate", token, {})[0] != 200:
                 raise RuntimeError(f"activate {kind} failed")
         for i in range(count):
-            plain = f"{i:08x}" + "x" * 1014 + "\u03bb"
-            assert len(plain.encode()) == 1024
+            plain = f"{i:08x}" + "x" * (payload_bytes - 10) + "\u03bb"
+            assert len(plain.encode()) == payload_bytes
             route = f"/api/v1/keys/{parent}/records/{i}/encrypt" if stored else f"/api/keys/{parent}/encrypt"
             status, blob = request(port, "POST", route, token,
                                    {"plaintext": plain, "context": "comparison", "aad": "api"})
@@ -133,16 +133,25 @@ def measure(binary, source, env, token, records, concurrency, redis=None):
             with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
                 list(pool.map(decrypt, records[:16]))
                 cpu = cpu_seconds(proc.pid)
+                io_path = Path(f"/proc/{proc.pid}/io")
+                def written_bytes():
+                    return int(next(line.split()[1] for line in io_path.read_text().splitlines()
+                                    if line.startswith("write_bytes:")))
+                writes_before = written_bytes()
                 start = time.perf_counter()
                 timings = list(pool.map(decrypt, records[16:]))
                 duration = time.perf_counter() - start
                 cpu_used = cpu_seconds(proc.pid) - cpu
+                writes = written_bytes() - writes_before
+                peak_kib = int(next(line.split()[1] for line in Path(f"/proc/{proc.pid}/status").read_text().splitlines()
+                                    if line.startswith("VmHWM:")))
             if records[-1][0] != "/api/decrypt":
                 decrypt(records[-1])
                 _, _, payload = records[-1]
                 status, body = request(port, "POST", "/api/v1/records/other/decrypt", token, payload)
-                if status == 200 or "plaintext" in body:
-                    raise RuntimeError("record identity binding failed")
+                if status != 400 or "plaintext" in body:
+                    raise RuntimeError(f"wrong record ID returned unexpected status or plaintext: {status}")
+                decrypt(records[-1])
             elif redis:
                 # Outside the timing interval, verify the chosen backend actually recorded the operations.
                 status, body = request(port, "POST", records[-1][0], token, records[-1][2])
@@ -152,7 +161,8 @@ def measure(binary, source, env, token, records, concurrency, redis=None):
                     raise RuntimeError("durable replay claims differ from the number of unique decryptions")
     ordered = sorted(timings)
     return timings, (statistics.median(ordered), ordered[math.ceil(.95 * len(ordered)) - 1],
-                     len(ordered) / duration, 1000 * cpu_used / len(ordered))
+                     len(ordered) / duration, 1000 * cpu_used / len(ordered),
+                     ordered[math.ceil(.99 * len(ordered)) - 1], peak_kib, writes)
 
 
 def summarize(output):
@@ -160,6 +170,8 @@ def summarize(output):
     with (output / "batches.csv").open() as f:
         rows = list(csv.DictReader(f))
     metrics = ("p50_ms", "p95_ms", "verified_decrypts_s", "server_cpu_ms_per_decrypt")
+    if rows and "p99_ms" in rows[0]:
+        metrics += ("p99_ms", "server_peak_rss_kib", "server_write_bytes")
     result = {}
     for concurrency in sorted({int(r["concurrency"]) for r in rows}):
         arms = {a: {int(r["pair"]): r for r in rows
@@ -198,6 +210,7 @@ def main():
     parser.add_argument("--concurrency", type=int, nargs="+", default=[1, 8])
     parser.add_argument("--pairs", type=int, default=6)
     parser.add_argument("--requests", type=int, default=128)
+    parser.add_argument("--payload-bytes", type=int, choices=(1024, 65536, 262144), default=1024)
     parser.add_argument("--history-cli", type=Path, help="initialize retained history and use file-backed shared credentials")
     parser.add_argument("--data-parent", type=Path, help="existing temporary data and file-replay storage parent")
     parser.add_argument("--journal-parent", type=Path)
@@ -213,7 +226,7 @@ def main():
         parser.error("the Redis replay recovery workload exercises single-use messages")
     if len(set(args.concurrency)) != len(args.concurrency):
         parser.error("concurrency levels must be unique")
-    if args.check_budget and (args.pairs != 12 or args.requests != 128 or set(args.concurrency) != {8, 32}
+    if args.check_budget and (args.payload_bytes != 1024 or args.pairs != 12 or args.requests != 128 or set(args.concurrency) != {8, 32}
                               or not args.history_cli):
         parser.error("the release budget requires 12 pairs, 128 requests, protected history, and concurrency 8 and 32")
     if (args.journal_parent or args.checkpoint_parent) and not args.history_cli:
@@ -225,7 +238,7 @@ def main():
     metadata = {"binary_sha256": {a: hashlib.sha256(p.read_bytes()).hexdigest() for a, p in binaries.items()},
                 "workload": "stored-record" if args.stored_records else "single-use-message", "host": platform.platform(), "cpu_affinity": sorted(os.sched_getaffinity(0)),
                 "pairs": args.pairs, "requests_per_batch": args.requests, "concurrency": args.concurrency,
-                "independent_history": bool(args.history_cli), "payload_bytes": 1024, "warmup_requests": 16, "replay_store": "file", "order_seed": args.seed}
+                "independent_history": bool(args.history_cli), "payload_bytes": args.payload_bytes, "warmup_requests": 16, "replay_store": "file", "order_seed": args.seed}
     token, master = secrets.token_hex(20), secrets.token_bytes(32)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
     env.update(CITADEL_MASTER_KEY=master.hex(), CITADEL_API_KEY_HASH=hmac.new(master, token.encode(), hashlib.sha256).hexdigest(),
@@ -251,10 +264,11 @@ def main():
             env.update(CITADEL_REPLAY_STORE="redis", CITADEL_REDIS_URL=url)
             metadata.update(replay_store="redis", redis_image=image, appendonly="yes", appendfsync="always")
         (args.out / "environment.json").write_text(json.dumps(metadata, indent=2))
-        records = fixtures(binaries["current"], source, env, token, args.requests + 16, args.stored_records)
+        records = fixtures(binaries["current"], source, env, token, args.requests + 16, args.stored_records, args.payload_bytes)
         r, b = csv.writer(raw), csv.writer(batches)
         r.writerow(["concurrency", "pair", "order", "arm", "request", "latency_ms"])
-        b.writerow(["concurrency", "pair", "order", "arm", "p50_ms", "p95_ms", "verified_decrypts_s", "server_cpu_ms_per_decrypt"])
+        b.writerow(["concurrency", "pair", "order", "arm", "p50_ms", "p95_ms", "verified_decrypts_s", "server_cpu_ms_per_decrypt",
+                    "p99_ms", "server_peak_rss_kib", "server_write_bytes"])
         for concurrency in args.concurrency:
             orders = list(range(args.pairs))
             rng.shuffle(orders)
