@@ -75,7 +75,7 @@ def main():
         if isinstance(value,dict):return {k:urllib.parse.urljoin(base,v) if k=='$ref' else absolute_refs(v,base) for k,v in value.items()}
         if isinstance(value,list):return [absolute_refs(v,base) for v in value]
         return value
-    sensitive = {'api_key','key_hash','access_token','refresh_token','authorization','master_key','master_key_hex','secret_key_hex','private_key','private_key_hex','assertion','assertion_json','sealed_claims_hex'}
+    sensitive = {'api_key','key_hash','access_token','refresh_token','authorization','master_key','master_key_hex','secret_key_hex','private_key','private_key_hex','assertion','assertion_json','sealed_claims_hex','token','signature','signature_hex','signature_b64'}
     def sanitized(value, redacted, path='$'):
         if isinstance(value, dict):
             result = {}
