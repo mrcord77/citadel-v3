@@ -204,7 +204,7 @@ def run(api,cli,root,native_pg_root=None,retained_root=None):
    try:call(port,'POST',endpoint,created_reader['api_key'],record_payload,503)
    finally:service.resume()
    exact(port,created_reader['api_key'])
-  report['result']='PASS' 
+  report['result']='PASS'
  except Exception as error:
   report['error']=str(error).replace(password,'[password]');raise RuntimeError(report['error']) from None
  finally:
