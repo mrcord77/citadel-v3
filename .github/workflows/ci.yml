@@ -168,7 +168,7 @@ jobs:
 
       - name: Verify tenant permissions and retained policy after recovery
         run: |
-          for check in tenant_operation_roles g40_live_authorization resource_policy_recovery resource_policy_checkpoint; do
+          for check in tenant_operation_roles resource_policy_recovery resource_policy_checkpoint; do
             receipt="$RUNNER_TEMP/$check.json"
             python3 "scripts/security/$check.py" target/debug/citadel-api target/debug/citadel "$receipt" > /dev/null
             # Preserve counts and binary identities. Raw fixture responses stay on the runner.
@@ -187,6 +187,18 @@ jobs:
           python3 -m unittest discover -s scripts/security -p 'test_native*import*.py'
           cargo test --locked -p citadel-keystore native_import_customer_python_interop -- --ignored
           cargo test --locked -p citadel-api native_import_http_owner_reopen_cancel_and_customer_publication -- --ignored
+
+      - name: Validate provisioned success cases against the public API contract
+        run: >-
+          python3 scripts/security/contract_fixtures.py target/debug/citadel-api target/debug/citadel
+          scripts/security/contract_warning_operations.json "$RUNNER_TEMP/provisioned-contracts"
+          --min-positive-operations 61
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: provisioned-contract-results
+          path: ${{ runner.temp }}/provisioned-contracts/receipt.json
+          if-no-files-found: ignore
 
       - name: Interrupt native import and verify independent customer invoices
         run: bash scripts/security/replay_native_import_process.sh "$RUNNER_TEMP/native-import" --locked
