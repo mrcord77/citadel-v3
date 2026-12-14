@@ -21,6 +21,7 @@ def exercise(api, cli, root):
         os.umask(previous)
     fixture = json.loads((source / "fixture.json").read_bytes())
     env = environment(source / "root.key", source / "api-keys.json", source / "journal", source / "checkpoint")
+    env["CITADEL_ENABLE_METADATA_RETIREMENT"] = "1"
     store = source / "data"
     admin = fixture["survivor"]
     checks = []
@@ -34,6 +35,8 @@ def exercise(api, cli, root):
     with server(api, store, env) as port:
         domain = create(port, admin, "contract domain", "Domain", create(port, admin, "contract root", "Root"))
         parent = create(port, admin, "contract imports", "KeyEncrypting", domain)
+        call(port, "POST", f"/api/v2/kms/keys/{parent}/retention",
+             dict(action="enroll", inventory_id="contract-invoices", declared_complete=True))
         ring = f"tenants/{domain}/projects/p/locations/local/key-rings/r"
         parts = ring.split("/")
         for index in range(0, len(parts), 2):
