@@ -8,6 +8,9 @@ on:
       - 'scripts/security/portable_vm_public.py'
       - 'scripts/security/clean_restore_vm.sh'
       - 'scripts/security/signing_provisioning_recovery.py'
+      - 'scripts/security/location_checkpoint.py'
+      - 'citadel-api/src/provisioning_handles.rs'
+      - 'citadel-api/src/domain_authorization.rs'
   workflow_dispatch:
 
 permissions:
