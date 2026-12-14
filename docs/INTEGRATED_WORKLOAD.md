@@ -48,3 +48,9 @@ For the low-concurrency baseline, use one client per service and disable the man
 python3 scripts/security/analyze_integrated_workload.py comparison.json \
   --pilot "$BASELINE" --confirmation "$FIRST_RUN" --confirmation "$SECOND_RUN"
 ```
+
+## Stored-record capacity pilot
+
+The hosted pilot uses the last promoted master 330d9eb and a candidate release build. Each of three separate runners uses a fixed plaintext size of 1 KiB, 64 KiB or 256 KiB. It runs 128 verified reads per batch with 1, 8, 32, 64 and 128 configured clients. Each runner measures the baseline against itself before comparing the two binaries. Each comparison has two pairs, with the first binary alternated. The order seed is 20261214. Every successful measured read must reproduce every original byte. A changed record ID must receive HTTP 400 with no plaintext, and the correctly bound read must still work.
+
+The CSV files retain per-request latency, p50/p95/p99, verified throughput, server CPU, process peak RSS in KiB, and storage bytes written during each measured batch. Peak RSS covers the process lifetime. Storage bytes include the kernel's accounting and do not count fsync calls. These short pairs characterize hosted workloads. The independently preregistered 12-pair release gate still applies only to its original 1 KiB configuration. The pilot uses an unaudited software deployment on a shared runner and supplies no production latency or availability guarantee.
