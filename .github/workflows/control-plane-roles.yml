@@ -1,0 +1,47 @@
+﻿name: Frozen control-plane role matrix
+on:
+  push:
+    branches: [diagnostic/control-plane-d09]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify unchanged product
+        run: git diff --exit-code d09b74878fb31dbbdeb7c635581d066ca9d8916b HEAD -- '*.rs' Cargo.lock Cargo.toml 'citadel-*/Cargo.toml' scripts/security
+      - name: Install pinned test dependencies
+        run: python -m pip install 'cryptography==46.0.3' 'PyJWT==2.10.1'
+      - name: Download selected signed default artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/results"
+          gh run download 49321950191 -R mrcord77/citadel-v3 -n software-candidate-fixture -D "$RUNNER_TEMP/download"
+          python diagnostics/control-plane/verify_artifact.py "$RUNNER_TEMP/download/patched-candidate.tar.gz" "$RUNNER_TEMP/selected" diagnostics/control-plane/release-fixture.pub "$RUNNER_TEMP/results/artifact.json"
+      - name: Run finite native role matrix on signed default
+        run: python diagnostics/control-plane/matrix.py "$RUNNER_TEMP/selected/candidate/bin/citadel-api" "$RUNNER_TEMP/selected/candidate/bin/citadel" "$RUNNER_TEMP/results/native"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build separately identified optional workload-token profile
+        run: |
+          cargo build --locked -p citadel-api -p citadel-cli --features citadel-api/workload-tokens
+          sha256sum target/debug/citadel-api target/debug/citadel > "$RUNNER_TEMP/results/workload-binaries.sha256"
+          git rev-parse HEAD > "$RUNNER_TEMP/results/test-source.txt"
+          printf 'Product source d09b74878fb31dbbdeb7c635581d066ca9d8916b; dedicated optional workload-tokens build, not signed default artifact\n' > "$RUNNER_TEMP/results/workload-profile.txt"
+      - name: Run signed JWT intersection and explicit management-route refusal
+        run: python diagnostics/control-plane/workload_boundary.py target/debug/citadel-api --tenant-admission > "$RUNNER_TEMP/results/workload.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frozen-control-plane-role-evidence
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error
