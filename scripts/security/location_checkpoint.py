@@ -71,7 +71,7 @@ def prepare(api,cli,root,package):
  candidate.write_text(json.dumps(denied));publish(t,candidate,policy,anchor)
  with server(api,t.data,env) as t.port:
   denials.append(t.denied("withdrawn-location-after-restart",handle+"/decrypt",read,worker))
-  denials.append(t.denied("withdrawn-location-direct-admin-decrypt",direct,read,None))
+  denials.append(t.denied("withdrawn-location-direct-admin-decrypt",direct,read,None,(400,)))
   denials.append(t.denied("withdrawn-location-direct-admin-rotate",f"/api/keys/{cases['kid']}/rotate",{},None))
   t.call("GET",profile,token=worker,expected=(403,))
  # Re-authorize explicitly at a newer revision, then exercise all checkpoint outages.
@@ -84,7 +84,8 @@ def prepare(api,cli,root,package):
    if payload is None:anchor.unlink()
    else:anchor.write_bytes(payload)
    denials.append(t.denied("checkpoint-"+label,handle+"/decrypt",read,worker,(503,)))
-   denials.append(t.denied("direct-checkpoint-"+label,direct,read,None,(503,)))
+   denials.append(t.denied("direct-checkpoint-"+label,direct,read,None,(400,)))
+   t.call("GET",f"/api/keys/{cases['kid']}",expected=(503,))
    t.call("GET",profile,token=worker,expected=(503,));anchor.write_bytes(current)
   assert t.call("POST",handle+"/decrypt",read,worker)["plaintext_hex"]==cases["plaintext_hex"]
  before=(policy.read_bytes(),anchor.read_bytes())
