@@ -243,6 +243,31 @@ pub(super) async fn auth_middleware(
                             .into_response();
                     };
 
+                    if let Err(denial) = state.tenant_windows.charge(&key_id) {
+                        let (status, message) = match denial {
+                            tenant_windows::Denied::Unassigned => (
+                                StatusCode::FORBIDDEN,
+                                "credential has no shared tenant window assignment",
+                            ),
+                            tenant_windows::Denied::Exhausted => (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                "shared tenant request window exhausted",
+                            ),
+                            tenant_windows::Denied::Unavailable => (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                "shared tenant window authority unavailable",
+                            ),
+                        };
+                        return (
+                            status,
+                            Json(ApiError {
+                                error: message.into(),
+                                request_id: Some(new_request_id()),
+                            }),
+                        )
+                            .into_response();
+                    }
+
                     let _ = state
                         .usage_writer
                         .try_send((key_id, jiff::Timestamp::now()));

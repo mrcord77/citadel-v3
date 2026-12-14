@@ -82,6 +82,7 @@ mod request_authorization;
 use request_authorization::{audit_health_middleware, auth_middleware};
 mod request_limits;
 mod tenant_admission;
+mod tenant_windows;
 use credential_admission::{CredentialAdmission, MAX_ACTIVE_PER_CREDENTIAL};
 #[cfg(test)]
 use rate_limiter::valid_rate;
@@ -655,6 +656,7 @@ struct AppState {
     workload_verifier: Option<workload_tokens::Verifier>,
     credential_admission: CredentialAdmission,
     tenant_admission: tenant_admission::TenantAdmission,
+    tenant_windows: tenant_windows::TenantWindows,
     enforcer: Arc<RwLock<citadel_core::StateEnforcer>>, // P247.1: Runtime enforcement choke point
     /// Pre-computed dummy decrypt material for timing-oracle mitigation. On every
     /// decrypt code path that exits before reaching real crypto (nonexistent key,
@@ -2490,6 +2492,8 @@ async fn build_app_for_store_with_policies(
 
     let tenant_admission =
         tenant_admission::TenantAdmission::configured().expect("invalid tenant admission policy");
+    let tenant_windows = tenant_windows::TenantWindows::configured(&data_dir)
+        .expect("invalid shared tenant window policy");
     #[cfg(feature = "workload-tokens")]
     let workload_verifier =
         workload_tokens::Verifier::configured().expect("invalid workload trust");
@@ -2667,6 +2671,7 @@ async fn build_app_for_store_with_policies(
         api_keys_path,
         rate_limiter: RateLimiter::new(rate_rps, rate_burst),
         tenant_admission,
+        tenant_windows,
         #[cfg(feature = "workload-tokens")]
         workload_verifier,
         credential_admission: CredentialAdmission::new(
@@ -3011,6 +3016,21 @@ async fn main() {
             Ok(()) => return,
             Err(error) => {
                 eprintln!("[FATAL] PostgreSQL catalog initialization failed: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if args.first().map(String::as_str) == Some("--init-postgres-tenant-windows") {
+        #[cfg(not(feature = "postgres-backend"))]
+        {
+            eprintln!("[FATAL] tenant windows require postgres-backend");
+            std::process::exit(1);
+        }
+        #[cfg(feature = "postgres-backend")]
+        match tenant_windows::initialize() {
+            Ok(()) => return,
+            Err(error) => {
+                eprintln!("[FATAL] shared tenant window initialization failed: {error}");
                 std::process::exit(1);
             }
         }
