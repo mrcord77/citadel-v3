@@ -103,5 +103,12 @@ generation updates. Every interrupted publication must return 503 after exactly
 one operation receipt and one outbox event commit. Returning the original retained
 file and retrying the same operation ID must return the original exact response
 without adding another receipt or event. The authorized invoice remains exact,
-and the revoked outbox worker continues to receive 401. A fresh completed receipt
-is required to qualify this follow-up.
+and the revoked outbox worker continues to receive 401.
+
+The integrated rehearsal at `8540090` passed 291 catalog checks and 124
+credential checks. All three in-flight catalog controls returned 503. Restoring
+the authority and retrying the same operation ID recovered the exact committed
+response with one receipt and one outbox event. The original invoice remained
+readable to its authorized reader, and the revoked worker received 401. The
+tested pull-request merge commit `c74d2a9` has the same Git tree as `8540090`.
+[Catalog and credential evidence](https://github.com/mrcord77/citadel-v3/actions/runs/49319649255)
