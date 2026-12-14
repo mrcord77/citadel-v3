@@ -40,6 +40,13 @@ jobs:
           path: ${{ runner.temp }}/signing-*.json
       - name: Prepare disposable database image
         run: docker pull postgres:16-alpine
+      - name: Verify shared tenant windows across API replicas
+        run: python3 scripts/security/tenant_windows.py --api target/debug/citadel-api --output "$RUNNER_TEMP/tenant-windows"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tenant-window-receipts
+          path: ${{ runner.temp }}/tenant-windows/report.json
       - name: Exercise synchronized replay failover and shared credential admission
         run: |
           python3 scripts/security/postgres_failover.py target/debug/citadel-api "$RUNNER_TEMP/replay-failover.json"
