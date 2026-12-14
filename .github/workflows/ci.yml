@@ -314,6 +314,13 @@ jobs:
 
       - name: Verify retained backups preserve historical wrapping dependencies
         run: python3 scripts/security/retained_wrapping_dependencies.py target/debug/citadel-api target/debug/citadel --output "$RUNNER_TEMP/retained-wrapping-dependencies.json"
+      - name: Reconcile actual native snapshots and retained import references
+        run: python3 scripts/security/operator_inventory.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/operator-inventory.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: operator-inventory-receipt
+          path: ${{ runner.temp }}/operator-inventory.json
 
       - name: Verify documented default API routes
         run: |

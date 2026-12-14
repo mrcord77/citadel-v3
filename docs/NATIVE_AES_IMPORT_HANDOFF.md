@@ -113,3 +113,5 @@ The native encrypted archive uses catalog schema 5 when a job exists. The API an
 ### Offline dependency inspection
 
 Run `citadel backup wrapping-inventory path/to/native.ctdlbak` with the archive master available to the offline CLI. It authenticates the archive and prints the archive digest, per-version wrapping modes, parent version references, any stored dual-provider pins, and native import job phases with their retained wrapping versions. It reads one supplied archive. Independently enumerate retained copies before retiring a root or provider.
+
+Use `examples/operator_inventory.py` to reconcile a declared current native snapshot, explicitly retained native archives and their import parent references with the existing provider catalog. The operator report preserves the boundary around unenumerated external copies and leaves retirement undecided. See [Operator dependency inventory](OPERATOR_DEPENDENCY_INVENTORY.md).
