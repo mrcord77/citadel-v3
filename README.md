@@ -4,7 +4,7 @@ Citadel is a self-hosted post-quantum encryption and key management service. App
 
 Development on the Stage 1 branch includes additional key management and recovery work. [Stage 1 functionality and test results](docs/releases/stage1-local.md)
 
-The optional PostgreSQL profile coordinates replay claims and resource metadata across local API processes. Resource mutations retain idempotent results and delivery events in the same transaction. Each replica uses its configured native key store. [Transactional metadata and outbox](docs/POSTGRES_CATALOG.md)
+Select PostgreSQL separately for replay, catalog updates, shared credentials, or a bounded native key service. The native profile lets two API replicas use the same key hierarchy to decrypt a stored invoice and coordinate rotation. The file-backed service supports the broader set of key operations. [PostgreSQL native profile and supported routes](docs/POSTGRES_NATIVE_ADMISSION.md) · [Transactional metadata and outbox](docs/POSTGRES_CATALOG.md)
 
 The opt-in [patched software dependency profile](docs/DEPENDENCY_PROFILES.md) exports a separate locked build while preserving the historical FIPS source resolution and ML-KEM decision.
 

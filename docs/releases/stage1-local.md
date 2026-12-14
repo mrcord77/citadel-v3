@@ -1,5 +1,7 @@
 # Stage 1 engineering branch
 
+The December 14 evidence covers interrupted native imports, signing-key restoration on a fresh guest, shared credentials, and the bounded PostgreSQL native profile. [December 14 test results](2026-12-14-stage1.md)
+
 Applications can use scoped credentials to protect stored records and can continue reading authorized historical records across a key rotation. The following results describe local development builds. The human review is scheduled after Stage 1 engineering.
 
 ## December 10 release and follow-on work
