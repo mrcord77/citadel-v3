@@ -486,12 +486,15 @@ impl Keystore {
         Ok(())
     }
 
-    async fn lock_mutation(&self, key: &KeyId) -> tokio::sync::MutexGuard<'_, ()> {
+    fn mutation_stripe(&self, key: &KeyId) -> usize {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();
         key.hash(&mut hash);
-        let index = hash.finish() as usize % self.mutation_locks.len();
-        self.mutation_locks[index].lock().await
+        hash.finish() as usize % self.mutation_locks.len()
+    }
+
+    async fn lock_mutation(&self, key: &KeyId) -> tokio::sync::MutexGuard<'_, ()> {
+        self.mutation_locks[self.mutation_stripe(key)].lock().await
     }
 
     /// Create a new keystore with in-memory replay store (default).

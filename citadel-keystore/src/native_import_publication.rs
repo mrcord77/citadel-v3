@@ -153,9 +153,17 @@ impl Keystore {
             return Err(denied());
         }
         let parent = KeyId::new(&scope.parent_id);
-        let _parent = self.lock_mutation(&parent).await;
         let id = KeyId::new(&scope.key_id);
-        let _key = self.lock_mutation(&id).await;
+        // Distinct keys can share one mutex. A global order also prevents
+        // concurrent publications from acquiring two stripes in opposite orders.
+        let mut stripes = [self.mutation_stripe(&parent), self.mutation_stripe(&id)];
+        stripes.sort_unstable();
+        let _first = self.mutation_locks[stripes[0]].lock().await;
+        let _second = if stripes[0] != stripes[1] {
+            Some(self.mutation_locks[stripes[1]].lock().await)
+        } else {
+            None
+        };
         if Timestamp::now().as_second() >= job.expires_unix {
             return Err(denied());
         }

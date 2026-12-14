@@ -258,7 +258,12 @@ async fn native_import_publication_required_audit_retry_and_ordinary_aes() {
             Err(std::io::Error::other("injected import audit failure"))
         }
     }
-    let (mut ks, scope) = setup().await;
+    let (mut ks, mut scope) = setup().await;
+    let parent_stripe = ks.mutation_stripe(&KeyId::new(&scope.parent_id));
+    scope.key_id = (0..65536)
+        .map(|n| format!("{n:032x}"))
+        .find(|id| *id != scope.parent_id && ks.mutation_stripe(&KeyId::new(id)) == parent_stripe)
+        .expect("fixture needs two distinct IDs sharing one mutation lock");
     ks.register_policy(KeyPolicy::managed_symmetric(100));
     let enforcer = Arc::new(RwLock::new(StateEnforcer::new()));
     ks = ks.with_enforcer(enforcer.clone());
@@ -272,10 +277,13 @@ async fn native_import_publication_required_audit_retry_and_ordinary_aes() {
         .unwrap();
     let retained = serde_json::to_vec(&job).unwrap();
     ks.audit = Arc::new(Failure);
-    assert!(ks
-        .publish_native_import(&job, &scope, "invoice")
-        .await
-        .is_err());
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        ks.publish_native_import(&job, &scope, "invoice"),
+    )
+    .await
+    .expect("publication must not deadlock on a shared lock stripe");
+    assert!(result.is_err());
     let id = KeyId::new(&scope.key_id);
     assert!(ks.storage.get(&id).unwrap().is_none());
     ks.audit = Arc::new(InMemoryAuditSink::new());
