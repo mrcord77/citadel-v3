@@ -107,6 +107,7 @@ impl TenantWindows {
     }
 }
 
+#[cfg(feature = "postgres-backend")]
 fn binding_path() -> Result<std::path::PathBuf, String> {
     let root = std::env::var("CITADEL_DATA_DIR").map_err(|_| "CITADEL_DATA_DIR is required")?;
     Ok(std::path::Path::new(&root).join("tenant-windows.binding.json"))
@@ -223,6 +224,10 @@ mod postgres {
                     Ok(mut file) => {
                         file.write_all(&payload).map_err(|e| e.to_string())?;
                         file.sync_all().map_err(|e| e.to_string())?;
+                        #[cfg(unix)]
+                        std::fs::File::open(path.parent().ok_or("missing data directory")?)
+                            .and_then(|directory| directory.sync_all())
+                            .map_err(|e| e.to_string())?;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                     Err(error) => return Err(error.to_string()),
@@ -254,7 +259,7 @@ mod postgres {
                 let row=tx.query_opt("SELECT window_seconds,max_requests,window_id,used FROM citadel_state.tenant_windows WHERE namespace=$1 AND tenant=$2 FOR UPDATE", &[&&namespace[..],&tenant.tenant]).map_err(|_|failure())?.ok_or_else(failure)?;
                 let (seconds,limit,previous,used):(i64,i64,i64,i64)=(row.get(0),row.get(1),row.get(2),row.get(3));
                 if seconds!=tenant.window_seconds || limit!=tenant.max_requests || used<0 || used>limit {return Err(failure());}
-                let now:i64=tx.query_one("SELECT floor(extract(epoch FROM clock_timestamp())/$1)::bigint",&[&seconds]).map_err(|_|failure())?.get(0);
+                let now:i64=tx.query_one("SELECT floor(extract(epoch FROM clock_timestamp())/$1::bigint)::bigint",&[&seconds]).map_err(|_|failure())?.get(0);
                 if now<previous {return Err(failure());}
                 let current=if now==previous {used} else {0};
                 if current>=limit {return Ok(false);}
