@@ -44,9 +44,10 @@ jobs:
             other="$RUNNER_TEMP/baseline-api"
             if [[ "$comparison" == candidate ]]; then other="$build/citadel-api"; fi
             python3 scripts/security/compare_api_decrypt.py "$RUNNER_TEMP/baseline-api" "$other" "$out/$comparison" \
-              --stored-records --history-cli "$build/citadel" --payload-bytes "$PAYLOAD_BYTES" \
+              --capacity-pilot --stored-records --history-cli "$build/citadel" --payload-bytes "$PAYLOAD_BYTES" \
               --concurrency 1 8 32 64 128 --pairs 2 --requests 128 --seed 20261214
           done
+          jq -es 'all(.[]; .unavailable == 0 and .warmup_unavailable == 0)' "$out"/*/availability.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
