@@ -127,13 +127,47 @@ There is no credential/key single-transaction authorization boundary or native
 file migration in this milestone. No HSM/FIPS, HQC, signing,
 MAC, managed/raw AES, custom policy, scheduling, destruction, retirement,
 metadata deletion or multi-key rewrap profile is qualified. Unsupported writes
-refuse rather than falling back to files. Per-process enforcer registration and
-policy configuration remain the caller's responsibility until API integration.
+refuse rather than falling back to files. The HTTP authorization path refreshes
+its enforcer registration from the current native hierarchy, and startup rejects
+additional policy configuration outside the admitted native profile. Standalone
+library callers remain responsible for their own enforcer registration and policy
+configuration.
 Audit sinks retain their existing contract: cryptographic result delivery uses
 required audit append, while lifecycle publication and per-replica audit are not
 one database transaction. A database/floor/audit failure can follow a committed
 state change and must not be interpreted as proof that no change occurred.
 No independent-host/database failover or physical durability claim is made.
+
+## Native promotion rehearsal
+
+`scripts/security/postgres_native_failover.py` extends the replay promotion
+fixture to the admitted native HTTP profile. The hosted Linux workflow uses a
+real synchronous primary/standby pair, stops the original primary before manual
+promotion, adds a replacement synchronous standby and reconnects two API
+processes through the new endpoint. It checks exact original and rotated stored
+invoices, acknowledged native payload equality, revision-bound rotation, retained
+credential denial and key withdrawal. API restart performs normal open against
+the existing enrollment and checkpoints.
+
+The isolated control retains a physical clone from before the acknowledged
+lifecycle changes. All application writers stop before this clone becomes
+writable. The control aligns its credential authority to isolate the native
+generation check while preserving the old native payload. It tests refused
+startup and then a native-only rollback while authenticated credential inspection
+remains usable. Restoring the exact current native row must recover the original
+messages and retain the withdrawn identity's denial. The separate clone is a
+diagnostic fixture and never rejoins the active pair.
+
+```sh
+python3 scripts/security/postgres_native_failover.py \
+  target/debug/citadel-api target/debug/citadel /new/native-promotion-evidence
+```
+
+This rehearsal covers manual database promotion and local retained authorities
+on one hosted machine. Independent hardware, automatic failover, retained
+checkpoint replication and whole-service recovery objectives require separate
+evidence. The workflow retains failed controls, exact executable hashes and
+individual HTTP outcomes. A completed receipt establishes its actual result.
 ## Native checkpoint withdrawal follow-up
 
 The native floor now requires Linux atomic existing-target publication. Normal

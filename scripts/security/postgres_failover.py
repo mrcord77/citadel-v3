@@ -13,70 +13,31 @@ import tempfile
 import time
 
 from replica_revocation import request, server_process
+from postgres_replication_services import StreamingPostgres
 
 
 def run(api, output):
-    image = "postgres:16-alpine"
-    network = "citadel-ha-" + secrets.token_hex(6)
-    password = secrets.token_hex(32)
-    nodes = []
+    cluster = StreamingPostgres()
+    network, password = cluster.network, cluster.password
     receipt = {"result": "FAIL", "started_utc": datetime.now(timezone.utc).isoformat(), "run_id": network, "api_sha256": hashlib.sha256(api.read_bytes()).hexdigest(), "checks": []}
-
-    def docker(*args):
-        return subprocess.check_output(["docker", *args], stderr=subprocess.PIPE, text=True, timeout=75).strip()
-
-    def sql(node, statement):
-        return docker("exec", "-e", "PGPASSWORD="+password, node, "psql", "-h","127.0.0.1","-U", "postgres", "-At", "-v", "ON_ERROR_STOP=1", "-c", statement)
-
-    def wait_for(predicate, description):
-        deadline = time.monotonic() + 55
-        while time.monotonic() < deadline:
-            try:
-                if predicate():
-                    return
-            except subprocess.CalledProcessError:
-                pass
-            time.sleep(.2)
-        raise RuntimeError(description)
+    docker, sql, wait_for = cluster.docker, cluster.sql, cluster.wait
+    start, connect = cluster.start, cluster.connect
 
     def check(description, condition):
         if not condition:
             raise AssertionError(description)
         receipt["checks"].append(description)
 
-    def start(label, source=None):
-        name = network + "-" + label
-        args = ["run", "-d", "--name", name, "--network", network, "--memory", "256m",
-                "--volume", "/pg", "-e", "PGDATA=/pg/data",
-                "-e", "POSTGRES_PASSWORD=" + password, "-p", "127.0.0.1::5432"]
-        if source:
-            args += ["-e", "PGPASSWORD=" + password, "-e", "PRIMARY=" + source, "--entrypoint", "sh", image, "-ec",
-                     'mkdir -p /pg/data; chown postgres:postgres /pg/data; chmod 0700 /pg/data; '
-                     'su-exec postgres pg_basebackup -D /pg/data -R -X stream -d "host=$PRIMARY user=postgres application_name=citadel_standby"; '
-                     'exec su-exec postgres postgres -D /pg/data -c listen_addresses=*']
-        else:
-            args += [image]
-        docker(*args)
-        nodes.append(name)
-        wait_for(lambda: sql(name,"SELECT 1")=="1", "postgres did not start: "+label)
-        return name
-
     def synchronize(primary, standby):
-        sql(primary,"ALTER SYSTEM SET synchronous_standby_names='FIRST 1 (citadel_standby)'")
-        sql(primary,"SELECT pg_reload_conf()")
-        wait_for(lambda: sql(primary,"SELECT count(*) FROM pg_stat_replication WHERE sync_state='sync' AND state='streaming'")=="1", "standby did not synchronize")
-        check("standby is in recovery before handover", sql(standby,"SELECT pg_is_in_recovery()")=="t")
-
-    def connect(node):
-        port = docker("port",node,"5432/tcp").split(":")[-1]
-        return f"host=127.0.0.1 port={port} user=postgres password={password} dbname=postgres"
+        cluster.synchronize(primary, standby)
+        check("standby is in recovery before handover", True)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists():
         raise ValueError("a new results filename is required")
-    docker("network","create",network)
+    cluster.create()
     try:
-        receipt["postgres_image_id"] = docker("image","inspect",image,"--format","{{.Id}}")
+        receipt["postgres_image_id"] = docker("image","inspect",cluster.image,"--format","{{.Id}}")
         original = start("original")
         docker("exec",original,"sh","-ec",'echo "host replication postgres all scram-sha-256" >> "$PGDATA/pg_hba.conf"')
         sql(original,"SELECT pg_reload_conf()")
@@ -140,10 +101,7 @@ def run(api, output):
         receipt["error"]=str(error).replace(password,"[redacted]")
         raise RuntimeError(receipt["error"]) from None
     finally:
-        for node in reversed(nodes):
-            outcome = subprocess.run(["docker","rm","-fv",node],capture_output=True)
-            receipt.setdefault("removed_containers",{})[node]=outcome.returncode==0
-        receipt["removed_network"]=subprocess.run(["docker","network","rm",network],capture_output=True).returncode==0
+        receipt.update(cluster.close())
         receipt["finished_utc"]=datetime.now(timezone.utc).isoformat()
         output.write_text(json.dumps(receipt,indent=2)+"\n")
 
