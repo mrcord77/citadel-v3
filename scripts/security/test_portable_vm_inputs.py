@@ -40,4 +40,36 @@ class PortableInputsTests(unittest.TestCase):
             value=public.collect(root,root/'missing-manifest')
             self.assertFalse(value['distinct_guest_boots']);self.assertEqual(value['result'],'FAILED')
 
+    def test_eight_profile_receipt_cannot_qualify_the_ninth(self):
+        from signing_provisioning import PROFILES
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            profiles=[profile[0] for profile in PROFILES]
+            prepared=dict(result='PASS',profiles=profiles,completed=8,
+                          material_committed_reserved=8,real_post_material_process_cuts=8,
+                          private_fixture='DO_NOT_UPLOAD')
+            restored=dict(result='PASS',profiles=profiles,http=[],source_disk_absent=True,
+                          native_archive_restored=True,exact_material_preserved=True,no_extra_keys=True,
+                          withdrawn_key_denied=True,revoked_creator_denied=True,private_fixture='DO_NOT_UPLOAD')
+            (root/'signing-create.json').write_text(json.dumps(prepared))
+            (root/'signing-create-restored.json').write_text(json.dumps(restored))
+            self.assertEqual(public.collect_signing(root)['profiles'],8)
+            self.assertNotIn('DO_NOT_UPLOAD',json.dumps(public.collect_signing(root)))
+            with self.assertRaises(ValueError):public.collect_signing(root,include_slh=True)
+
+    def test_ninth_profile_requires_every_completed_pending_restart_control(self):
+        from signing_provisioning import PROFILES, SLH
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            profiles=[profile[0] for profile in PROFILES+(SLH,)]
+            prepared=dict(result='PASS',profiles=profiles,completed=9,
+                          material_committed_reserved=9,real_post_material_process_cuts=9)
+            restored=dict(result='PASS',profiles=profiles,http=[],checks=[],source_disk_absent=True,
+                          native_archive_restored=True,exact_material_preserved=True,no_extra_keys=True,
+                          withdrawn_key_denied=True,revoked_creator_denied=True,
+                          unauthorized_signer_denials=36,withdrawn_signing_denials=2)
+            (root/'signing-create.json').write_text(json.dumps(prepared))
+            (root/'signing-create-restored.json').write_text(json.dumps(restored))
+            with self.assertRaises(ValueError):public.collect_signing(root,include_slh=True)
+
 if __name__=='__main__':unittest.main()

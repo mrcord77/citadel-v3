@@ -17,6 +17,20 @@ def signing_input(kid,kind,message,digest):
  return f'/api/v2/kms/keys/{kid}/sign-message',{'message_hex':message.hex()}
 
 def verify_signature(call,root,openssl,kid,kind,digest,message,signed,credential):
+ if kind==SLH[0]:
+  from slh_reference import evp_verifier
+  verify,implementation=evp_verifier()
+  public=call('GET',f'/api/v2/kms/keys/{kid}/versions/1/public-key?format=raw',token=credential)
+  pk=bytes.fromhex(public['public_key_hex']);signature=bytes.fromhex(signed['signature_hex'])
+  assert len(pk)==32 and len(signature)==7856
+  assert verify(pk,signature,message) is True
+  assert verify(pk,signature,message+b'changed') is False
+  altered=signature[:-1]+bytes([signature[-1]^1])
+  assert verify(pk,altered,message) is False
+  assert verify(pk,signature,message,b'changed-context') is False
+  return dict(method=implementation,valid=True,changed_message_rejected=True,
+              altered_signature_rejected=True,nonempty_context_rejected=True,
+              public_key_hex=pk.hex(),signature_hex=signature.hex(),message_hex=message.hex(),context_hex='')
  if kind in ('Signing','MlDsa87'):
   verify=dict(key_id=kid,key_version=1,signature_hex=signed['signature_hex'],payload_hex=message.hex())
   assert call('POST','/api/verify',verify,credential)['valid'] is True
@@ -156,7 +170,7 @@ def run(api,cli,root,openssl='openssl',include_slh=False):
   call('DELETE','/api/auth/keys/'+principal)
   for _,tag,_ in profiles:status('parallel-'+tag,manager,(401,))
  return dict(result='PASS',profiles=[p[0] for p in profiles],observations=results,http=http,status_polls=status_polls,
-             limits='Single native software writer; real process cuts and restart, no fresh-VM backup restore or independent-host claim. SLH requires opted-in binary and independently capable OpenSSL.')
+             limits='Single native software writer; real process cuts and restart, no fresh-VM backup restore or independent-host claim. SLH requires the opted-in binary and pinned independent CIRCL verifier.')
 
 if __name__=='__main__':
  parser=argparse.ArgumentParser();parser.add_argument('api');parser.add_argument('cli');parser.add_argument('receipt');parser.add_argument('--openssl',default='openssl');parser.add_argument('--include-slh',action='store_true');args=parser.parse_args()

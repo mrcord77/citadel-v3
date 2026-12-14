@@ -1,6 +1,80 @@
 """Export only allowlisted public outcomes from disposable VM rehearsals."""
-import argparse,hashlib,json,re
+import argparse,hashlib,json,re,subprocess
 from pathlib import Path
+
+
+def collect_signing(results, include_slh=False, slh_reference=None):
+    from signing_provisioning import PROFILES, SLH
+    expected={profile[0] for profile in PROFILES}
+    if include_slh:
+        expected.add(SLH[0])
+    count=len(expected)
+    prepared=json.loads((results/'signing-create.json').read_bytes())
+    recovered=json.loads((results/'signing-create-restored.json').read_bytes())
+    required=('source_disk_absent','native_archive_restored','exact_material_preserved',
+              'no_extra_keys','withdrawn_key_denied','revoked_creator_denied')
+    if (prepared['result']!='PASS' or recovered['result']!='PASS'
+            or set(prepared['profiles'])!=expected or set(recovered['profiles'])!=expected
+            or prepared['completed']!=count or prepared['material_committed_reserved']!=count
+            or prepared['real_post_material_process_cuts']!=count
+            or not all(recovered[key] is True for key in required)):
+        raise ValueError('signing recovery controls failed')
+    outcome={'profiles':count,'completed_before_backup':count,'pending_at_backup':count,
+             'restore_http_operations':len(recovered['http']),**dict.fromkeys(required,True)}
+    if not include_slh:
+        return outcome
+    rows=recovered['checks']
+    if (len(rows)!=count*4 or recovered['unauthorized_signer_denials']!=count*4
+            or recovered['withdrawn_signing_denials']!=2):
+        raise ValueError('ninth signing authorization controls failed')
+    tags={profile[0]:profile[1] for profile in PROFILES+(SLH,)}
+    for profile in expected:
+        observed={(row['operation'],row['restart']) for row in rows if row['profile']==profile}
+        tag=tags[profile]
+        if observed!={('complete-'+tag,False),('pending-'+tag,False),('complete-'+tag,True),('pending-'+tag,True)}:
+            raise ValueError('completed and pending profile coverage is incomplete')
+    if slh_reference is None:
+        raise ValueError('independent SLH verifier is required')
+    environment=(results/'environment.txt').read_text()
+    matches=[digest for digest,name in re.findall(r'^([0-9a-f]{64})\s+(.+)$',environment,re.M)
+             if Path(name).name=='slh-go-reference']
+    if len(matches)!=1 or hashlib.sha256(slh_reference.read_bytes()).hexdigest()!=matches[0]:
+        raise ValueError('independent guest verifier identity is unavailable')
+    import os
+    from slh_reference import evp_verifier
+    os.environ['CITADEL_SLH_GO_REFERENCE']=str(slh_reference)
+    verify,implementation=evp_verifier()
+    vectors=prepared['public_slh_vectors']+[row['verification'] for row in rows if row['profile']==SLH[0]]
+    if len(vectors)!=5:
+        raise ValueError('public SLH signature coverage is incomplete')
+    public_vectors=[]
+    for vector in vectors:
+        if (vector['method']!=implementation or vector['valid'] is not True
+                or any(vector[key] is not True for key in
+                       ('changed_message_rejected','altered_signature_rejected','nonempty_context_rejected'))):
+            raise ValueError('independent SLH controls did not pass inside the guest')
+        public=bytes.fromhex(vector['public_key_hex'])
+        signature=bytes.fromhex(vector['signature_hex'])
+        message=bytes.fromhex(vector['message_hex'])
+        if (len(public)!=32 or len(signature)!=7856 or vector['context_hex']!=''
+                or message!=b'original native signing recovery\x00\xff'):
+            raise ValueError('invalid public SLH vector')
+        altered=signature[:-1]+bytes([signature[-1]^1])
+        if (verify(public,signature,message) is not True
+                or verify(public,signature,message+b'changed') is not False
+                or verify(public,altered,message) is not False
+                or verify(public,signature,message,b'changed-context') is not False):
+            raise ValueError('independent host verification of guest output failed')
+        public_vectors.append({key:vector[key] for key in
+                               ('public_key_hex','signature_hex','message_hex','context_hex')})
+    outcome.update(unauthorized_signer_denials=recovered['unauthorized_signer_denials'],
+                   withdrawn_signing_denials=recovered['withdrawn_signing_denials'],
+                   independent_slh_verifier=implementation,reference_verifier_sha256=matches[0],
+                   independent_host_verification_checks=len(public_vectors)*4,
+                   public_slh_vectors=public_vectors,
+                   restored_operations=[{key:row[key] for key in
+                                         ('profile','operation','initial_status','restart')} for row in rows])
+    return outcome
 
 
 def collect(results,manifest):
@@ -58,22 +132,14 @@ def collect(results,manifest):
     return outcome
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--signing',action='store_true');p.add_argument('--results',type=Path,required=True);p.add_argument('--inputs-manifest',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--signing',action='store_true');p.add_argument('--signing-slh',action='store_true');p.add_argument('--slh-reference',type=Path);p.add_argument('--results',type=Path,required=True);p.add_argument('--inputs-manifest',type=Path,required=True);p.add_argument('--output',type=Path,required=True);a=p.parse_args()
+    if a.signing_slh and (not a.signing or a.slh_reference is None):
+        p.error('signing-slh requires signing and the independently built slh-reference')
     value=collect(a.results,a.inputs_manifest)
     if a.signing:
         try:
-            prep=json.loads((a.results/'signing-create.json').read_bytes())
-            recovered=json.loads((a.results/'signing-create-restored.json').read_bytes())
-            checks=['source_disk_absent','native_archive_restored','exact_material_preserved','no_extra_keys',
-                    'withdrawn_key_denied','revoked_creator_denied']
-            if (prep['result'] != 'PASS' or recovered['result'] != 'PASS' or
-                prep['completed'] != 8 or prep['material_committed_reserved'] != 8 or
-                prep['real_post_material_process_cuts'] != 8 or
-                len(set(recovered['profiles'])) != 8 or not all(recovered[k] is True for k in checks)):
-                raise ValueError('failed signing recovery')
-            value['signing_recovery']={'profiles':8,'completed_before_backup':8,'pending_at_backup':8,
-                                      'restore_http_operations':len(recovered['http']), **dict.fromkeys(checks, True)}
-        except (OSError, KeyError, TypeError, ValueError):
+            value['signing_recovery']=collect_signing(a.results,a.signing_slh,a.slh_reference)
+        except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
             value['failures'].append('signing restore receipt missing or failed')
             value['result']='FAILED'
     a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps(value,indent=2)+'\n')

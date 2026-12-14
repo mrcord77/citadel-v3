@@ -57,6 +57,8 @@ def prepare(api,cli,source,package,openssl='openssl',include_slh=False):
         for kind in ('Root','Domain','KeyEncrypting'):
             parent,_=create(kind,parent);call('POST',f'/api/keys/{parent}/activate',{})
             if kind=='Domain':domain=parent
+        if include_slh:
+            fixture['reader']=call('POST','/api/auth/keys',dict(name='unauthorized-reader',scopes=['read'],allowed_domains=[domain]),codes=(201,))['api_key']
         for label in ('survivor','revoked_creator'):
             credential=call('POST','/api/auth/keys',dict(name=label,scopes=['manage','read','sign'],allowed_domains=[domain]),codes=(201,))
             fixture[label]=credential['api_key'];fixture[label+'_id']=credential['key_id']
@@ -66,9 +68,10 @@ def prepare(api,cli,source,package,openssl='openssl',include_slh=False):
             path,input_body=signing_input(kid,kind,message,digest);signed=call('POST',path,input_body,fixture['survivor'])
             verification=verify_signature(call,source,openssl,kid,kind,digest,message,signed,fixture['survivor'])
             fixture['entries'].append(dict(kind=kind,operation=operation,key_id=kid,request=body,material_sha256=fingerprint(data,kid),ready=True,original_signature=signed,digest=digest,verification=verification))
-        withdrawn,withdrawn_body=create('Ed25519',parent,'withdrawn-key',fixture['survivor'])
+        withdrawn_kind=SLH[0] if include_slh else 'Ed25519'
+        withdrawn,withdrawn_body=create(withdrawn_kind,parent,'withdrawn-key',fixture['survivor'])
         call('POST',f'/api/keys/{withdrawn}/activate',{})
-        fixture['withdrawn']=dict(key_id=withdrawn,request=withdrawn_body,operation='withdrawn-key')
+        fixture['withdrawn']=dict(key_id=withdrawn,request=withdrawn_body,operation='withdrawn-key',kind=withdrawn_kind)
         revoked,revoked_body=create('Ed25519',parent,'revoked-creator',fixture['revoked_creator'])
         fixture['revoked_request']=revoked_body
     # Leave one REAL post-material/pre-publication reservation per signing profile.
@@ -120,7 +123,7 @@ def prepare(api,cli,source,package,openssl='openssl',include_slh=False):
         else:shutil.copy2(path,package/name)
     inventory={p.relative_to(package).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in package.rglob('*') if p.is_file()}
     (package/'inventory.json').write_text(json.dumps(inventory,sort_keys=True));os.sync()
-    return dict(result='PASS',phase='prepare',profiles=[p[0] for p in profiles],completed=len(profiles),material_committed_reserved=len(profiles),real_post_material_process_cuts=len(profiles),archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),package_inventory_files=len(inventory),http=http,api_sha256=fixture['api_sha256'])
+    return dict(result='PASS',phase='prepare',profiles=[p[0] for p in profiles],completed=len(profiles),material_committed_reserved=len(profiles),real_post_material_process_cuts=len(profiles),archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),package_inventory_files=len(inventory),http=http,api_sha256=fixture['api_sha256'],public_slh_vectors=[entry['verification'] for entry in fixture['entries'] if entry['kind']==SLH[0] and entry['ready']])
 
 
 def restore(api,cli,package,root,openssl='openssl',require_source_detached=False):
@@ -132,7 +135,7 @@ def restore(api,cli,package,root,openssl='openssl',require_source_detached=False
     assert hashlib.sha256(Path(api).read_bytes()).hexdigest()==fixture['api_sha256']
     assert hashlib.sha256(Path(cli).read_bytes()).hexdigest()==fixture['cli_sha256']
     offline(cli,data,env,'restore-native',str(root/'native.ctdlbak'))
-    http=[];checks=[];status_polls=[];availability_controls=[];message=bytes.fromhex(fixture['message_hex'])
+    http=[];checks=[];status_polls=[];availability_controls=[];message=bytes.fromhex(fixture['message_hex']);unauthorized_signer_denials=0;withdrawn_signing_denials=0
     def call(method,path,body=None,token=None,operation=None,codes=(200,)):
         code,value=request(port,method,path,fixture['admin'] if token is None else token,body,operation,timeout=120)
         http.append(dict(method=method,path=path,status=code));assert code in codes,(http[-1],value,codes);return value
@@ -164,6 +167,10 @@ def restore(api,cli,package,root,openssl='openssl',require_source_detached=False
                 if entry['ready']:
                     verify_signature(call,root,openssl,entry['key_id'],entry['kind'],entry['digest'],message,entry['original_signature'],fixture['survivor'])
                 path,body=signing_input(entry['key_id'],entry['kind'],message,entry['digest'])
+                if fixture.get('include_slh'):
+                    denied=call('POST',path,body,fixture['reader'],codes=(403,))
+                    assert 'signature_hex' not in denied
+                    unauthorized_signer_denials+=1
                 signature=call('POST',path,body,fixture['survivor'])
                 verified=verify_signature(call,root,openssl,entry['key_id'],entry['kind'],entry['digest'],message,signature,fixture['survivor'])
                 checks.append(dict(profile=entry['kind'],operation=entry['operation'],initial_status=expected,restart=restart,material_sha256=before,verification=verified))
@@ -186,9 +193,14 @@ def restore(api,cli,package,root,openssl='openssl',require_source_detached=False
             availability_controls.append(dict(restart=restart,unknown_missing_material_status=503,repaired_same_identity=True,catalog_unchanged=True))
             denied=call('POST','/api/keys',fixture['withdrawn']['request'],fixture['survivor'],fixture['withdrawn']['operation'],(409,))
             assert 'key_id' not in denied
+            if fixture.get('include_slh'):
+                withdrawn_path,withdrawn_body=signing_input(fixture['withdrawn']['key_id'],fixture['withdrawn']['kind'],message,None)
+                denied=call('POST',withdrawn_path,withdrawn_body,fixture['survivor'],codes=(400,403))
+                assert 'signature_hex' not in denied
+                withdrawn_signing_denials+=1
             for method,path,body,operation in [('GET','/api/v2/kms/key-creation-operations/revoked-creator',None,None),('POST','/api/keys',fixture['revoked_request'],'revoked-creator')]:
                 denied=call(method,path,body,fixture['revoked_creator'],operation,(401,));assert 'key_id' not in denied
-    return dict(result='PASS',phase='restore',source_disk_absent=require_source_detached,native_archive_restored=True,profiles=sorted({x['kind'] for x in fixture['entries']}),checks=checks,http=http,status_polls=status_polls,availability_controls=availability_controls,service_restarts=1,exact_material_preserved=True,no_extra_keys=True,withdrawn_key_denied=True,revoked_creator_denied=True,api_sha256=fixture['api_sha256'])
+    return dict(result='PASS',phase='restore',source_disk_absent=require_source_detached,native_archive_restored=True,profiles=sorted({x['kind'] for x in fixture['entries']}),checks=checks,http=http,status_polls=status_polls,availability_controls=availability_controls,service_restarts=1,exact_material_preserved=True,no_extra_keys=True,withdrawn_key_denied=True,revoked_creator_denied=True,unauthorized_signer_denials=unauthorized_signer_denials,withdrawn_signing_denials=withdrawn_signing_denials,api_sha256=fixture['api_sha256'])
 
 
 if __name__=='__main__':

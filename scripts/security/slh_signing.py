@@ -1,4 +1,4 @@
-"""Exercise pure Ed25519 through the live API, lifecycle and an encrypted restore."""
+"""Exercise SLH-DSA through the live API, lifecycle and an encrypted restore."""
 import ctypes
 import ctypes.util
 import hashlib
@@ -34,14 +34,7 @@ def request(port, method, path, key, body):
         return response.status, result
 
 
-def evp_verifier():
-    """Independent Cloudflare CIRCL Go implementation, never used in production."""
-    binary = os.environ["CITADEL_SLH_GO_REFERENCE"]
-    def verify(public, signature, message, context=b""):
-        request = dict(public_key_hex=public.hex(), signature_hex=signature.hex(), message_hex=message.hex(), context_hex=context.hex())
-        result = subprocess.run([binary], input=json.dumps(request), text=True, capture_output=True, check=True)
-        return json.loads(result.stdout)["valid"]
-    return verify, "Cloudflare CIRCL v1.6.5"
+from slh_reference import evp_verifier
 
 
 def exercise(api, cli, root, export=None):

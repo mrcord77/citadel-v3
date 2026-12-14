@@ -105,6 +105,16 @@ if [[ ${CITADEL_VM_GENERAL_CREATION:-0} == 1 ]]; then
 fi
 if [[ ${CITADEL_VM_SIGNING_CREATION:-0} == 1 ]]; then
     cp "$here/signing_provisioning.py" "$here/signing_provisioning_recovery.py" "$here/signing_creation_transport.py" "$g/"
+    if [[ ${CITADEL_VM_SIGNING_SLH:-0} == 1 ]]; then
+        : "${CITADEL_SLH_GO_REFERENCE:?supply the pinned independent CIRCL verifier}"
+        test -x "$CITADEL_SLH_GO_REFERENCE"
+        cp "$here/slh_reference.py" "$g/"
+        cp "$CITADEL_SLH_GO_REFERENCE" "$g/bin/slh-go-reference"
+        touch "$g/signing-create-slh"
+    fi
+elif [[ ${CITADEL_VM_SIGNING_SLH:-0} == 1 ]]; then
+    echo "The ninth signing profile requires signing creation rehearsal" >&2
+    exit 2
 fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     cp "$here/ecdsa_signing.py" "$g/"
@@ -134,7 +144,7 @@ if [[ ${CITADEL_VM_ED25519:-0} == 1 ]]; then
 fi
 if [[ ${CITADEL_VM_SLH:-0} == 1 ]]; then
     test -x "$CITADEL_SLH_GO_REFERENCE"
-    cp "$here/slh_signing.py" "$g/"
+    cp "$here/slh_signing.py" "$here/slh_reference.py" "$g/"
     cp "$CITADEL_SLH_GO_REFERENCE" "$g/bin/slh-go-reference"
 fi
 if [[ ${CITADEL_VM_AUDIT_PUBLICATION:-0} == 1 ]]; then
@@ -431,7 +441,11 @@ if phase == 'prepare':
         run('python3', '/create_with_policy.py', '/bin/citadel-api', '/bin/citadel', '/tmp/create-with-policy.json')
         print('CREATE_WITH_POLICY ' + json.dumps(json.loads(Path('/tmp/create-with-policy.json').read_text()), separators=(',', ':')), flush=True)
     if Path('/signing_provisioning_recovery.py').exists():
-        run('python3', '/signing_provisioning_recovery.py', 'prepare', '/bin/citadel-api', '/bin/citadel', '/source/signing-create.json', '--source', '/source/signing-create.work', '--package', '/package/signing-create')
+        arguments=[]
+        if Path('/signing-create-slh').exists():
+            os.environ['CITADEL_SLH_GO_REFERENCE']='/bin/slh-go-reference'
+            arguments=['--include-slh']
+        run('python3', '/signing_provisioning_recovery.py', 'prepare', '/bin/citadel-api', '/bin/citadel', '/source/signing-create.json', '--source', '/source/signing-create.work', '--package', '/package/signing-create', *arguments)
         body=Path('/source/signing-create.json').read_bytes()
         assert json.loads(body)['result']=='PASS'
         print('SIGNING_CREATION_PREPARE_SHA256 '+hashlib.sha256(body).hexdigest(),flush=True)
@@ -566,6 +580,8 @@ else:
         print('RAW_GCM_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'restore')
     if Path('/signing_provisioning_recovery.py').exists():
+        if Path('/signing-create-slh').exists():
+            os.environ['CITADEL_SLH_GO_REFERENCE']='/bin/slh-go-reference'
         run('python3', '/signing_provisioning_recovery.py', 'restore', '/bin/citadel-api', '/bin/citadel', '/tmp/signing-create-restored.json', '--package', '/package/signing-create', '--root', '/tmp/signing-create-restored', '--require-source-detached')
         body=Path('/tmp/signing-create-restored.json').read_bytes()
         record=json.loads(body)
@@ -603,6 +619,7 @@ export LD_LIBRARY_PATH="$inputs/tools/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     git -c safe.directory="$source_root" -C "$source_root" rev-parse HEAD
     git -c safe.directory="$source_root" -C "$source_root" status --short
     sha256sum "$api" "$cli" "$inputs/inputs/kernel" "$inputs/inputs/provider-initrd.gz"
+    if [[ -f "$g/bin/slh-go-reference" ]]; then sha256sum "$g/bin/slh-go-reference"; fi
 } >"$results/environment.txt"
 phases=(prepare restore)
 if (( rekey )); then phases=(prepare resume restore); fi
