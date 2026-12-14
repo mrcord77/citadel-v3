@@ -120,3 +120,7 @@ CLI binary:
 ## Signed software candidate
 
 Pass `--dependency-profile software-patched` to `scripts/release/candidate.py build` to compile the optimized Rust tools from the prepared source. The signed manifest includes the preparation receipt, and the SBOM and linked-feature inventory come from that same source. The source archive contains the original revision and its preparation tool. Verify with an independently held public key, the expected source commit, and `--expected-dependency-profile software-patched`. The `source-lock` selection uses the repository's ordinary Cargo lock. Older candidates without an explicit profile identify as `source-lock`.
+
+## Historical FIPS feature runtime check
+
+The hosted Ubuntu build at revision 7f9dd72 used the historical lock and reported AWS-LC FIPS 3.1.0 at runtime. All four runtime assertions passed. An authorized reader recovered the exact invoice, the revoked reader received HTTP 401, and a second authorized reader still recovered the same invoice. The workflow records both binary hashes. Its scope is software behavior on that runner. Product certification and deployment qualification require separate evidence. [Hosted run and receipt](https://github.com/mrcord77/citadel-v3/actions/runs/49309322625)
