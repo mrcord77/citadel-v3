@@ -134,8 +134,29 @@ mod postgres {
         connection: PostgresReplayStore,
         namespace: Vec<u8>,
         digest: Vec<u8>,
-        by_credential: BTreeMap<String, Tenant>,
+        by_credential: BTreeMap<String, std::sync::Arc<Tenant>>,
     }
+
+    const SCHEMA: &str = r#"
+        CREATE TABLE IF NOT EXISTS citadel_state.tenant_window_schema (
+            singleton boolean PRIMARY KEY CHECK(singleton),
+            version integer NOT NULL
+        );
+        INSERT INTO citadel_state.tenant_window_schema VALUES(true,1) ON CONFLICT DO NOTHING;
+        CREATE TABLE IF NOT EXISTS citadel_state.tenant_window_authorities (
+            namespace bytea PRIMARY KEY,
+            digest bytea NOT NULL CHECK(octet_length(digest)=32)
+        );
+        CREATE TABLE IF NOT EXISTS citadel_state.tenant_windows (
+            namespace bytea NOT NULL REFERENCES citadel_state.tenant_window_authorities(namespace),
+            tenant text NOT NULL,
+            window_seconds bigint NOT NULL CHECK(window_seconds BETWEEN 1 AND 86400),
+            max_requests bigint NOT NULL CHECK(max_requests BETWEEN 1 AND 1000000000),
+            window_id bigint NOT NULL,
+            used bigint NOT NULL CHECK(used>=0 AND used<=max_requests),
+            PRIMARY KEY(namespace,tenant)
+        );
+    "#;
 
     fn failure() -> ReplayError {
         ReplayError::new("shared tenant window authority unavailable")
@@ -157,10 +178,11 @@ mod postgres {
             let by_credential = tenants
                 .values()
                 .flat_map(|tenant| {
+                    let budget = std::sync::Arc::new(tenant.clone());
                     tenant
                         .credentials
                         .iter()
-                        .map(|id| (id.clone(), tenant.clone()))
+                        .map(move |id| (id.clone(), budget.clone()))
                 })
                 .collect();
             Ok((
@@ -192,13 +214,23 @@ mod postgres {
             let digest = database.digest;
             database.connection.state_transaction(move |tx| {
                 tx.execute("SELECT pg_advisory_xact_lock(86184004311014)",&[]).map_err(|_|failure())?;
-                tx.batch_execute("CREATE TABLE IF NOT EXISTS citadel_state.tenant_window_schema(singleton boolean PRIMARY KEY CHECK(singleton),version integer NOT NULL); INSERT INTO citadel_state.tenant_window_schema VALUES(true,1) ON CONFLICT DO NOTHING; CREATE TABLE IF NOT EXISTS citadel_state.tenant_window_authorities(namespace bytea PRIMARY KEY,digest bytea NOT NULL CHECK(octet_length(digest)=32)); CREATE TABLE IF NOT EXISTS citadel_state.tenant_windows(namespace bytea NOT NULL REFERENCES citadel_state.tenant_window_authorities(namespace),tenant text NOT NULL,window_seconds bigint NOT NULL CHECK(window_seconds BETWEEN 1 AND 86400),max_requests bigint NOT NULL CHECK(max_requests BETWEEN 1 AND 1000000000),window_id bigint NOT NULL,used bigint NOT NULL CHECK(used>=0 AND used<=max_requests),PRIMARY KEY(namespace,tenant));").map_err(|_|failure())?;
+                tx.batch_execute(SCHEMA).map_err(|_| failure())?;
                 let inserted = tx.execute("INSERT INTO citadel_state.tenant_window_authorities(namespace,digest) VALUES($1,$2) ON CONFLICT DO NOTHING", &[&&namespace[..],&&digest[..]]).map_err(|_|failure())?;
                 validate(tx,&namespace,&digest)?;
                 for tenant in tenants.values() {
-                    if inserted == 1 { tx.execute("INSERT INTO citadel_state.tenant_windows(namespace,tenant,window_seconds,max_requests,window_id,used) VALUES($1,$2,$3,$4,-1,0) ON CONFLICT DO NOTHING", &[&&namespace[..],&tenant.tenant,&tenant.window_seconds,&tenant.max_requests]).map_err(|_|failure())?; }
-                    let row = tx.query_one("SELECT window_seconds,max_requests FROM citadel_state.tenant_windows WHERE namespace=$1 AND tenant=$2", &[&&namespace[..],&tenant.tenant]).map_err(|_|failure())?;
-                    if row.get::<_,i64>(0)!=tenant.window_seconds || row.get::<_,i64>(1)!=tenant.max_requests {return Err(failure());}
+                    if inserted == 1 {
+                        tx.execute(
+                            "INSERT INTO citadel_state.tenant_windows(namespace,tenant,window_seconds,max_requests,window_id,used) VALUES($1,$2,$3,$4,-1,0) ON CONFLICT DO NOTHING",
+                            &[&&namespace[..], &tenant.tenant, &tenant.window_seconds, &tenant.max_requests],
+                        ).map_err(|_| failure())?;
+                    }
+                    let row = tx.query_one(
+                        "SELECT window_seconds,max_requests FROM citadel_state.tenant_windows WHERE namespace=$1 AND tenant=$2",
+                        &[&&namespace[..], &tenant.tenant],
+                    ).map_err(|_| failure())?;
+                    if row.get::<_, i64>(0) != tenant.window_seconds || row.get::<_, i64>(1) != tenant.max_requests {
+                        return Err(failure());
+                    }
                 }
                 let count:i64=tx.query_one("SELECT count(*) FROM citadel_state.tenant_windows WHERE namespace=$1",&[&&namespace[..]]).map_err(|_|failure())?.get(0);
                 if count!=tenants.len() as i64 {return Err(failure());}
@@ -211,7 +243,13 @@ mod postgres {
         fn binding(&self, initialize: bool) -> Result<(), String> {
             use std::io::Write;
             let path = binding_path()?;
-            let payload=serde_json::to_vec(&serde_json::json!({"version":1,"namespace":hex::encode(&self.namespace),"authority":self.connection.state_identity().1,"configuration_digest":hex::encode(&self.digest)})).map_err(|_|"invalid binding")?;
+            let identity = serde_json::json!({
+                "version": 1,
+                "namespace": hex::encode(&self.namespace),
+                "authority": self.connection.state_identity().1,
+                "configuration_digest": hex::encode(&self.digest),
+            });
+            let payload = serde_json::to_vec(&identity).map_err(|_| "invalid binding")?;
             if initialize {
                 let mut options = std::fs::OpenOptions::new();
                 options.write(true).create_new(true);
