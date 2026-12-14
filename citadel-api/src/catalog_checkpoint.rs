@@ -174,6 +174,7 @@ mod tests {
             schema_version: 1,
             handles: BTreeMap::new(),
             creations: BTreeMap::new(),
+            imports: BTreeMap::new(),
             resources: BTreeMap::new(),
             generation: 7,
         };
