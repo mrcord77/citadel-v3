@@ -100,15 +100,25 @@ def run(api, cli, output):
             command(["--init-postgres-native"], configuration)
             configurations.append(configuration)
 
-        for change in ["file", "wrong-master", "missing-floor"]:
+        for change in ["file", "unknown-mode", "wrong-master", "missing-floor", "missing-marker"]:
             rejected = dict(configurations[0], CITADEL_PORT="0")
             if change == "file":
                 rejected["CITADEL_NATIVE_STORE"] = "file"
+            if change == "unknown-mode":
+                rejected["CITADEL_NATIVE_STORE"] = "unknown"
             if change == "wrong-master":
                 rejected["CITADEL_MASTER_KEY"] = secrets.token_hex(32)
             if change == "missing-floor":
                 rejected.pop("CITADEL_POSTGRES_NATIVE_CHECKPOINT")
-            completed = subprocess.run([str(api)], env=rejected, capture_output=True, timeout=20)
+            marker = first / "keys/.postgres-native-binding"
+            held_marker = first / "keys/.postgres-native-binding.held"
+            if change == "missing-marker":
+                marker.rename(held_marker)
+            try:
+                completed = subprocess.run([str(api)], env=rejected, capture_output=True, timeout=20)
+            finally:
+                if change == "missing-marker":
+                    held_marker.rename(marker)
             check("startup refuses " + change, completed.returncode != 0)
             (output / ("refused-" + change + ".log")).write_bytes(completed.stderr)
 

@@ -27,6 +27,9 @@ jobs:
           git rev-parse HEAD > evidence/source.txt
           rustc -Vv > evidence/rustc.txt
           cargo -V > evidence/cargo.txt
+          uname -a > evidence/kernel.txt
+          mkdir -p evidence/replay
+          cp scripts/security/postgres_native_api.py scripts/security/postgres_native_recovery.py scripts/security/postgres_credential_services.py scripts/security/replica_revocation.py evidence/replay/
       - name: Check formatting and compile the actual probe
         run: |
           set -euo pipefail
