@@ -24,6 +24,8 @@ pub(super) struct Configuration {
     grants: Vec<Grant>,
     #[serde(default)]
     execution_admission: Option<ExecutionAdmission>,
+    #[serde(default)]
+    native_key_subtrees: BTreeMap<String, String>,
     #[serde(skip)]
     source: Option<(std::path::PathBuf, [u8; 32])>,
 }
@@ -157,11 +159,8 @@ impl Configuration {
         Ok(())
     }
 
-    fn permits_location(&self, home: &str, ring: &str) -> Result<bool, String> {
+    fn verify_execution_source(&self) -> Result<(), String> {
         use sha2::{Digest, Sha256};
-        let Some(admission) = &self.execution_admission else {
-            return Ok(self.deployment_location == home);
-        };
         let (path, expected) = self
             .source
             .as_ref()
@@ -170,9 +169,20 @@ impl Configuration {
         if actual != *expected {
             return Err("key handle execution policy changed".into());
         }
-        self.check_checkpoint(expected)?;
+        self.check_checkpoint(expected)
+    }
+
+    fn permits_location(&self, home: &str, ring: &str) -> Result<bool, String> {
+        let Some(admission) = &self.execution_admission else {
+            return Ok(self.deployment_location == home);
+        };
+        self.verify_execution_source()?;
+        Ok(self.permits_route(admission, home, ring))
+    }
+
+    fn permits_route(&self, admission: &ExecutionAdmission, home: &str, ring: &str) -> bool {
         let Some(route) = admission.routes.iter().find(|route| route.ring == ring) else {
-            return Ok(false);
+            return false;
         };
         let admitted = match admission.role {
             ExecutionRole::Primary => self.deployment_location == home,
@@ -185,7 +195,7 @@ impl Configuration {
             tracing::info!(home_location = home, execution_location = %self.deployment_location,
                 provider = SOFTWARE_EXECUTION_PROVIDER, "explicit cold fallback admission");
         }
-        Ok(admitted)
+        admitted
     }
 }
 
@@ -201,6 +211,24 @@ fn parse_configuration(bytes: &[u8]) -> Result<Configuration, String> {
     let configuration: Configuration =
         serde_json::from_slice(bytes).map_err(|_| "invalid key handle policy")?;
     configuration.validate_execution()?;
+    if !configuration.native_key_subtrees.is_empty() {
+        let admission = configuration
+            .execution_admission
+            .as_ref()
+            .ok_or("native subtrees require execution admission")?;
+        if configuration.revision == 0
+            || configuration.native_key_subtrees.len() > 256
+            || configuration.native_key_subtrees.iter().any(|(id, ring)| {
+                id.len() != 32
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    || !admission.routes.iter().any(|route| &route.ring == ring)
+            })
+        {
+            return Err("invalid native subtree or undeclared execution ring".into());
+        }
+    }
     if !identifier(&configuration.deployment_location) || configuration.grants.len() > 1000 {
         return Err("invalid key handle deployment location or grant count".into());
     }
@@ -248,6 +276,9 @@ pub(super) fn configured(directory: &std::path::Path) -> Result<Option<Configura
     let path = std::path::PathBuf::from(path);
     let bytes = policy_bytes(&path)?;
     let mut configuration = parse_configuration(&bytes)?;
+    if !configuration.native_key_subtrees.is_empty() && checkpoint.is_none() {
+        return Err("native subtree admission requires a retained location checkpoint".into());
+    }
     let expected: [u8; 32] = Sha256::digest(&bytes).into();
     if configuration.execution_admission.is_some() {
         configuration.source = Some((path.clone(), expected));
@@ -286,6 +317,59 @@ pub(super) fn configured(directory: &std::path::Path) -> Result<Option<Configura
         configuration.check_checkpoint(&expected)?;
     }
     Ok(Some(configuration))
+}
+
+impl Store {
+    pub(crate) async fn check_native_execution(
+        &self,
+        keystore: &Keystore,
+        key: &KeyId,
+    ) -> Result<(), Response> {
+        let Some(policy) = self
+            .provisioning
+            .as_ref()
+            .filter(|p| !p.native_key_subtrees.is_empty())
+        else {
+            return Ok(());
+        };
+        let unavailable = || {
+            failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "native execution authority unavailable",
+            )
+        };
+        let admission = policy
+            .execution_admission
+            .as_ref()
+            .ok_or_else(unavailable)?;
+        policy
+            .verify_execution_source()
+            .map_err(|_| unavailable())?;
+        let mut current = Some(key.clone());
+        for _ in 0..10 {
+            let Some(id) = current.take() else {
+                return Ok(());
+            };
+            if let Some(ring) = policy.native_key_subtrees.get(id.as_str()) {
+                let home = ring.split('/').nth(5).ok_or_else(unavailable)?;
+                if !policy.permits_route(admission, home, ring) {
+                    return Err(failure(
+                        StatusCode::FORBIDDEN,
+                        "native execution location denied",
+                    ));
+                }
+            }
+            current = keystore
+                .get(&id)
+                .await
+                .map_err(|_| unavailable())?
+                .parent_id;
+        }
+        if current.is_some() {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn validate_handles(catalog: &Catalog) -> Result<(), String> {

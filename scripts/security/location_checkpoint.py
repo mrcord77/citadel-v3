@@ -41,17 +41,20 @@ def prepare(api,cli,root,package):
   reader=t.call("POST","/api/auth/keys",dict(name="read-only observer",scopes=["read"],allowed_domains=[cases["config"]["grants"][0]["ring"].split('/')[1]]),expected=(201,))
  config=copy.deepcopy(cases["config"]);config.update(revision=1,deployment_location="lab-b");config["execution_admission"]["role"]="fallback"
  config["grants"].append(dict(principal=withdrawn["key_id"],ring=config["grants"][0]["ring"],parent_key=cases["parent"]))
+ config["native_key_subtrees"]={cases["parent"]:config["grants"][0]["ring"]}
  policy=root/"policy.json";authority=root/"location-authority";authority.mkdir(mode=0o700);anchor=authority/"current.json";candidate=root/"candidate.json"
  candidate.write_text(json.dumps(config));publish(t,candidate,policy,anchor,"init")
  old_policy=policy.read_bytes();env.update(CITADEL_KEY_HANDLE_POLICY=str(policy),CITADEL_KEY_HANDLE_POLICY_CHECKPOINT=str(anchor))
  handle=cases["handle"];worker=cases["worker"];profile=handle+"/execution-profile";read=dict(blob=cases["blob"],aad_hex=cases["aad_hex"]);body=dict(plaintext_hex=cases["plaintext_hex"],aad_hex=cases["aad_hex"])
  samples=[];denials=[];controls=[]
+ direct=f"/api/v2/kms/keys/{cases['kid']}/symmetric-decrypt"
  with server(api,t.data,env) as t.port:
   before=t.snapshot();report=t.call("GET",profile,token=worker);assert before==t.snapshot()
   assert report["provider"]=="native-software-aes256gcm" and report["provider_basis"]=="implementation-selected"
   assert report["asserted_execution_location"]=="lab-b" and report["logical_home_location"]=="lab-a" and report["location_basis"]=="operator-asserted"
   assert report["checkpoint_enrolled"] and report["policy_revision"]==1 and report["physical_residency"]=="not-attested" and report["external_holdings"]=="not-enumerated"
   samples.append(report)
+  assert t.call("POST",direct,read)["plaintext_hex"]==cases["plaintext_hex"]
   t.call("GET",profile,token=reader["api_key"],expected=(403,));t.call("GET",profile,token=withdrawn["api_key"],expected=(403,))
   assert t.call("POST",handle+"/decrypt",read,worker)["plaintext_hex"]==cases["plaintext_hex"]
   other=handle.rsplit('/',1)[0]+"/withdrawn";t.call("POST",other,{},withdrawn["api_key"])
@@ -68,16 +71,21 @@ def prepare(api,cli,root,package):
  candidate.write_text(json.dumps(denied));publish(t,candidate,policy,anchor)
  with server(api,t.data,env) as t.port:
   denials.append(t.denied("withdrawn-location-after-restart",handle+"/decrypt",read,worker))
+  denials.append(t.denied("withdrawn-location-direct-admin-decrypt",direct,read,None))
+  denials.append(t.denied("withdrawn-location-direct-admin-rotate",f"/api/keys/{cases['kid']}/rotate",{},None))
   t.call("GET",profile,token=worker,expected=(403,))
  # Re-authorize explicitly at a newer revision, then exercise all checkpoint outages.
  config["revision"]=3;candidate.write_text(json.dumps(config));publish(t,candidate,policy,anchor)
  with server(api,t.data,env) as t.port:
+  assert t.call("POST",direct,read)["plaintext_hex"]==cases["plaintext_hex"]
   assert t.call("POST",handle+"/decrypt",read,worker)["plaintext_hex"]==cases["plaintext_hex"]
   current=anchor.read_bytes()
   for label,payload in [("missing",None),("malformed",b"{}"),("older",json.dumps(dict(revision=1,sha256=hashlib.sha256(old_policy).hexdigest())).encode())]:
    if payload is None:anchor.unlink()
    else:anchor.write_bytes(payload)
-   denials.append(t.denied("checkpoint-"+label,handle+"/decrypt",read,worker,(503,)));t.call("GET",profile,token=worker,expected=(503,));anchor.write_bytes(current)
+   denials.append(t.denied("checkpoint-"+label,handle+"/decrypt",read,worker,(503,)))
+   denials.append(t.denied("direct-checkpoint-"+label,direct,read,None,(503,)))
+   t.call("GET",profile,token=worker,expected=(503,));anchor.write_bytes(current)
   assert t.call("POST",handle+"/decrypt",read,worker)["plaintext_hex"]==cases["plaintext_hex"]
  before=(policy.read_bytes(),anchor.read_bytes())
  for invalid in [dict(config,revision=0),dict(config,revision=2),dict(config,revision=3,deployment_location="lab-c")]:

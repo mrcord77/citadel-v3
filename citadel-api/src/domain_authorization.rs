@@ -103,7 +103,15 @@ pub(super) async fn authorize_domain_access(
             .into_response());
     }
     if let Some(id) = target_key_id {
-        if let Err(response) = super::resource_policy::check_key(state, auth, id).await {
+        let authority = async {
+            state
+                .collections
+                .check_native_execution(&state.keystore, id)
+                .await?;
+            super::resource_policy::check_key(state, auth, id).await
+        }
+        .await;
+        if let Err(response) = authority {
             if matches!(operation, Operation::Decrypt) {
                 return Err((
                     StatusCode::BAD_REQUEST,
