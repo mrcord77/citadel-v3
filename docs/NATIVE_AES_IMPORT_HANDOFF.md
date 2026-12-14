@@ -1,6 +1,6 @@
 # G12 native AES import controller candidate
 
-The Linux coordinator qualified the recipient adapter and independent Python-to-Rust packet interoperability at the parent commit d346901. This checkout adds the durable file-catalog controller and native publication path. The new Rust code and HTTP tests require coordinator execution; no full G12, crash, restore, release, or human-review qualification is claimed.
+The native file-backed service accepts independently wrapped customer AES material through a durable import job. The hosted Linux process-interruption rehearsal recovered the original invoices and verified denial on missing or changed material. The supported profile and replay procedure follow. [Functional evidence](releases/2026-12-14-stage1.md)
 
 ## Usable narrow profile
 
@@ -49,7 +49,7 @@ python3 -m unittest discover -s scripts/security -p test_native_aes_import_fixtu
 
 The explicit HTTP test needs Linux, cached Python cryptography, and disposable independent retention directories. It exercises the actual routes, `ck_bootstrap`, wrong owner, same descriptor after router reopen, independent wrapped packet, completed retry after reopen, cancellation conflict after publication, and durable pre-publication cancellation. Library tests cover audit append failure before activation, exact retained stage retry, ordinary AES encrypt/decrypt, wrong owner, expiry without changing a clock, cancellation, changed parent policy, changed/disabled material and missing completed material. Router reopen and serialized state tests are not process-kill or source-detached restore evidence.
 
-Next integration must run real process cuts after reserved/prepared/staged/publishing/native-write/final-commit, concurrent same and conflicting submissions, credential/scope withdrawal during work, audit and storage uncertainty, expiry during publication, parent rotation/destruction gates, backup/restore with exact original AES invoices, and missing/changed retained stages. Repeat default native and API regression and the route/OpenAPI validator. Keep G13 changes separate when resolving shared catalog files. No successful result from these unexecuted tests is inferred.
+The integrated Linux run exercised six process cuts, matching and conflicting concurrent submissions, grant withdrawal at restart, cancellation, expiry, stale parent material, encrypted backup and restoration. The separate master-rekey campaign used two customer import jobs and read back the original invoices after restore. Re-run both on each release candidate. Physical storage loss and operator-held external copies remain separate recovery concerns.
 
 Existing provider seed import remains unchanged. Customer fixture work is limited here to accepting actual authenticated issuer strings and testing their exact binding. Its nine Python tests are local evidence only.
 
@@ -106,7 +106,7 @@ Credential/scope withdrawal during a running append, audit/storage syscall
 uncertainty, elapsed expiry inside an append, parent destruction, damaged stages
 and the wider handoff matrix remain explicit separate gates. Do not infer G12
 closure or human-review readiness from this subset. Windows static checks do not
-qualify the child worker; Linux compilation and all individual outcomes are pending.
+qualify the child worker; the later hosted execution at e39413a passed all 16 process-rehearsal cases.
 
 The native encrypted archive uses catalog schema 5 when a job exists. The API and archive reader use one job format. The reader checks phase, parent KEK, tenant, ring, reserved identities and native publication state before accepting the catalog. The process rehearsal now invokes the production CLI to create and restore this archive before decrypting independently produced customer invoices.
 
