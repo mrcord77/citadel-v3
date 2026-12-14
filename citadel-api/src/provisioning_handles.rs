@@ -16,10 +16,16 @@ pub(super) struct Handle {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Configuration {
+    #[serde(default)]
+    revision: u64,
+    #[serde(skip)]
+    checkpoint: Option<std::path::PathBuf>,
     deployment_location: String,
     grants: Vec<Grant>,
     #[serde(default)]
     execution_admission: Option<ExecutionAdmission>,
+    #[serde(default)]
+    native_key_subtrees: BTreeMap<String, String>,
     #[serde(skip)]
     source: Option<(std::path::PathBuf, [u8; 32])>,
 }
@@ -128,11 +134,33 @@ impl Configuration {
         Ok(())
     }
 
-    fn permits_location(&self, home: &str, ring: &str) -> Result<bool, String> {
-        use sha2::{Digest, Sha256};
-        let Some(admission) = &self.execution_admission else {
-            return Ok(self.deployment_location == home);
+    fn check_checkpoint(&self, expected: &[u8; 32]) -> Result<(), String> {
+        let Some(path) = &self.checkpoint else {
+            return Ok(());
         };
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Checkpoint {
+            revision: u64,
+            sha256: String,
+        }
+        let bytes = policy_bytes(path)?;
+        if bytes.len() > 1024 {
+            return Err("key handle checkpoint too large".into());
+        }
+        let checkpoint: Checkpoint =
+            serde_json::from_slice(&bytes).map_err(|_| "invalid key handle checkpoint")?;
+        if self.revision == 0
+            || checkpoint.revision != self.revision
+            || checkpoint.sha256 != hex::encode(expected)
+        {
+            return Err("key handle policy checkpoint mismatch".into());
+        }
+        Ok(())
+    }
+
+    fn verify_execution_source(&self) -> Result<(), String> {
+        use sha2::{Digest, Sha256};
         let (path, expected) = self
             .source
             .as_ref()
@@ -141,8 +169,20 @@ impl Configuration {
         if actual != *expected {
             return Err("key handle execution policy changed".into());
         }
+        self.check_checkpoint(expected)
+    }
+
+    fn permits_location(&self, home: &str, ring: &str) -> Result<bool, String> {
+        let Some(admission) = &self.execution_admission else {
+            return Ok(self.deployment_location == home);
+        };
+        self.verify_execution_source()?;
+        Ok(self.permits_route(admission, home, ring))
+    }
+
+    fn permits_route(&self, admission: &ExecutionAdmission, home: &str, ring: &str) -> bool {
         let Some(route) = admission.routes.iter().find(|route| route.ring == ring) else {
-            return Ok(false);
+            return false;
         };
         let admitted = match admission.role {
             ExecutionRole::Primary => self.deployment_location == home,
@@ -155,7 +195,7 @@ impl Configuration {
             tracing::info!(home_location = home, execution_location = %self.deployment_location,
                 provider = SOFTWARE_EXECUTION_PROVIDER, "explicit cold fallback admission");
         }
-        Ok(admitted)
+        admitted
     }
 }
 
@@ -167,18 +207,27 @@ struct Grant {
     parent_key: String,
 }
 
-pub(super) fn configured() -> Result<Option<Configuration>, String> {
-    let Some(path) = std::env::var_os("CITADEL_KEY_HANDLE_POLICY") else {
-        return Ok(None);
-    };
-    use sha2::{Digest, Sha256};
-    let path = std::path::PathBuf::from(path);
-    let bytes = policy_bytes(&path)?;
-    let mut configuration: Configuration =
-        serde_json::from_slice(&bytes).map_err(|_| "invalid key handle policy")?;
+fn parse_configuration(bytes: &[u8]) -> Result<Configuration, String> {
+    let configuration: Configuration =
+        serde_json::from_slice(bytes).map_err(|_| "invalid key handle policy")?;
     configuration.validate_execution()?;
-    if configuration.execution_admission.is_some() {
-        configuration.source = Some((path, Sha256::digest(&bytes).into()));
+    if !configuration.native_key_subtrees.is_empty() {
+        let admission = configuration
+            .execution_admission
+            .as_ref()
+            .ok_or("native subtrees require execution admission")?;
+        if configuration.revision == 0
+            || configuration.native_key_subtrees.len() > 256
+            || configuration.native_key_subtrees.iter().any(|(id, ring)| {
+                id.len() != 32
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    || !admission.routes.iter().any(|route| &route.ring == ring)
+            })
+        {
+            return Err("invalid native subtree or undeclared execution ring".into());
+        }
     }
     if !identifier(&configuration.deployment_location) || configuration.grants.len() > 1000 {
         return Err("invalid key handle deployment location or grant count".into());
@@ -196,7 +245,131 @@ pub(super) fn configured() -> Result<Option<Configuration>, String> {
             return Err("invalid or duplicate key handle grant".into());
         }
     }
+    Ok(configuration)
+}
+
+pub(super) fn validate_candidate(path: &std::path::Path) -> Result<serde_json::Value, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = policy_bytes(path)?;
+    let configuration = parse_configuration(&bytes)?;
+    if configuration.revision == 0 || configuration.execution_admission.is_none() {
+        return Err(
+            "enrolled key handle policy requires positive revision and execution admission".into(),
+        );
+    }
+    Ok(
+        serde_json::json!({"revision": configuration.revision, "sha256":hex::encode(Sha256::digest(&bytes))}),
+    )
+}
+
+pub(super) fn configured(directory: &std::path::Path) -> Result<Option<Configuration>, String> {
+    use sha2::{Digest, Sha256};
+    let checkpoint =
+        std::env::var_os("CITADEL_KEY_HANDLE_POLICY_CHECKPOINT").map(std::path::PathBuf::from);
+    let Some(path) = std::env::var_os("CITADEL_KEY_HANDLE_POLICY") else {
+        return if checkpoint.is_some() {
+            Err("key handle checkpoint requires a policy".into())
+        } else {
+            Ok(None)
+        };
+    };
+    let path = std::path::PathBuf::from(path);
+    let bytes = policy_bytes(&path)?;
+    let mut configuration = parse_configuration(&bytes)?;
+    if !configuration.native_key_subtrees.is_empty() && checkpoint.is_none() {
+        return Err("native subtree admission requires a retained location checkpoint".into());
+    }
+    let expected: [u8; 32] = Sha256::digest(&bytes).into();
+    if configuration.execution_admission.is_some() {
+        configuration.source = Some((path.clone(), expected));
+    }
+    if let Some(anchor) = checkpoint {
+        if configuration.revision == 0
+            || configuration.execution_admission.is_none()
+            || !path.is_absolute()
+            || !anchor.is_absolute()
+        {
+            return Err("enrolled key handle policy requires explicit admission, revision and absolute paths".into());
+        }
+        let data = directory
+            .canonicalize()
+            .map_err(|_| "native store unavailable")?;
+        let policy = path
+            .canonicalize()
+            .map_err(|_| "key handle policy unavailable")?;
+        let retained = anchor
+            .canonicalize()
+            .map_err(|_| "key handle checkpoint unavailable")?;
+        if policy.starts_with(&data)
+            || retained == policy
+            || anchor.ancestors().any(|prefix| {
+                prefix
+                    .canonicalize()
+                    .is_ok_and(|resolved| resolved.starts_with(&data))
+            })
+        {
+            return Err(
+                "key handle policy and checkpoint require separate retention outside the store"
+                    .into(),
+            );
+        }
+        configuration.checkpoint = Some(anchor);
+        configuration.check_checkpoint(&expected)?;
+    }
     Ok(Some(configuration))
+}
+
+impl Store {
+    pub(crate) async fn check_native_execution(
+        &self,
+        keystore: &Keystore,
+        key: &KeyId,
+    ) -> Result<(), Response> {
+        let Some(policy) = self
+            .provisioning
+            .as_ref()
+            .filter(|p| !p.native_key_subtrees.is_empty())
+        else {
+            return Ok(());
+        };
+        let unavailable = || {
+            failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "native execution authority unavailable",
+            )
+        };
+        let admission = policy
+            .execution_admission
+            .as_ref()
+            .ok_or_else(unavailable)?;
+        policy
+            .verify_execution_source()
+            .map_err(|_| unavailable())?;
+        let mut current = Some(key.clone());
+        for _ in 0..10 {
+            let Some(id) = current.take() else {
+                return Ok(());
+            };
+            if let Some(ring) = policy.native_key_subtrees.get(id.as_str()) {
+                let home = ring.split('/').nth(5).ok_or_else(unavailable)?;
+                if !policy.permits_route(admission, home, ring) {
+                    return Err(failure(
+                        StatusCode::FORBIDDEN,
+                        "native execution location denied",
+                    ));
+                }
+            }
+            current = keystore
+                .get(&id)
+                .await
+                .map_err(|_| unavailable())?
+                .parent_id;
+        }
+        if current.is_some() {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn validate_handles(catalog: &Catalog) -> Result<(), String> {
@@ -223,16 +396,16 @@ pub(super) fn validate_handles(catalog: &Catalog) -> Result<(), String> {
     Ok(())
 }
 
-type HandlePath = (String, String, String, String, String);
+pub(super) type HandlePath = (String, String, String, String, String);
 
-struct TargetHandle {
-    name: String,
-    ring: String,
-    tenant: String,
-    parent: KeyId,
+pub(super) struct TargetHandle {
+    pub(super) name: String,
+    pub(super) ring: String,
+    pub(super) tenant: String,
+    pub(super) parent: KeyId,
 }
 
-async fn authorized(
+pub(super) async fn authorized(
     state: &Shared,
     auth: &AuthContext,
     path: HandlePath,
@@ -489,6 +662,75 @@ async fn get_handle(
     }
 }
 
+async fn execution_profile(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path(path): Path<HandlePath>,
+) -> Response {
+    if !auth.validity.allows(jiff::Timestamp::now()) {
+        return failure(StatusCode::UNAUTHORIZED, "request identity expired");
+    }
+    let (target, handle) = match resolve(&state, &auth, path.clone()).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let metadata = match state.keystore.get(&KeyId::new(&handle.key_id)).await {
+        Ok(value) if value.key_type == KeyType::Symmetric && value.state == KeyState::Active => {
+            value
+        }
+        _ => {
+            return failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "provisioned key unavailable",
+            )
+        }
+    };
+    let Some(version) = metadata.current_key_version() else {
+        return failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provisioned version unavailable",
+        );
+    };
+    let configuration = state
+        .collections
+        .provisioning
+        .as_ref()
+        .expect("authorized configuration");
+    let role =
+        configuration
+            .execution_admission
+            .as_ref()
+            .map_or("same-location-default", |admission| match admission.role {
+                ExecutionRole::Primary => "primary",
+                ExecutionRole::Fallback => "fallback",
+            });
+    let policy_sha256 = configuration
+        .source
+        .as_ref()
+        .map(|(_, digest)| hex::encode(digest));
+    let report = serde_json::json!({
+        "name":target.name,"key_id":handle.key_id,"key_version":version.version,"primary_revision":metadata.primary_revision,
+        "key_version_enabled":!version.disabled && !version.is_destroyed(),
+        "scope":"named-native-handle-execution","provider":SOFTWARE_EXECUTION_PROVIDER,
+        "provider_basis":"implementation-selected","purpose":"symmetric-encryption","algorithm":"aes256-gcm",
+        "logical_home_location":target.ring.split('/').nth(5),"asserted_execution_location":configuration.deployment_location,
+        "location_basis":"operator-asserted","execution_role":role,
+        "policy_revision":(configuration.revision != 0).then_some(configuration.revision),"policy_sha256":policy_sha256,
+        "checkpoint_enrolled":configuration.checkpoint.is_some(),
+        "physical_residency":"not-attested","root_custody":"not-assessed-by-this-report",
+        "external_holdings":"not-enumerated","readiness_basis":"public-metadata-snapshot"
+    });
+    // Preserve the original request validity while re-reading current identity,
+    // grant, parent and retained location-policy authority before reporting.
+    if !auth.validity.allows(jiff::Timestamp::now()) {
+        return failure(StatusCode::UNAUTHORIZED, "request identity expired");
+    }
+    if let Err(response) = authorized(&state, &auth, path).await {
+        return response;
+    }
+    Json(report).into_response()
+}
+
 async fn encrypt(
     State(state): State<Shared>,
     Extension(auth): Extension<AuthContext>,
@@ -518,6 +760,10 @@ async fn decrypt(
 pub(super) fn routes() -> Router<Shared> {
     Router::new()
         .route(HANDLE_PATH, get(get_handle).post(provision))
+        .route(
+            &format!("{HANDLE_PATH}/execution-profile"),
+            get(execution_profile),
+        )
         .route(&format!("{HANDLE_PATH}/encrypt"), post(encrypt))
         .route(&format!("{HANDLE_PATH}/decrypt"), post(decrypt))
 }
@@ -668,5 +914,53 @@ mod tests {
         reader.join().unwrap();
         std::fs::write(&regular, vec![0u8; 1024 * 1024 + 1]).unwrap();
         assert!(policy_bytes(&regular).is_err());
+    }
+
+    #[test]
+    fn retained_execution_authority_blocks_old_policy_bytes() {
+        use sha2::{Digest, Sha256};
+        let (directory, _, original) = execution_fixture("lab-a", "primary");
+        let mut value: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        value["revision"] = 1.into();
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let path = directory.path().join("policy.json");
+        let anchor = directory.path().join("current.json");
+        std::fs::write(&path, &bytes).unwrap();
+        let expected: [u8; 32] = Sha256::digest(&bytes).into();
+        let mut configuration = parse_configuration(&bytes).unwrap();
+        configuration.source = Some((path.clone(), expected));
+        configuration.checkpoint = Some(anchor.clone());
+        let checkpoint = serde_json::json!({"revision":1,"sha256":hex::encode(expected)});
+        std::fs::write(&anchor, serde_json::to_vec(&checkpoint).unwrap()).unwrap();
+        let ring = "tenants/t/projects/p/locations/lab-a/key-rings/r";
+        assert!(configuration.permits_location("lab-a", ring).unwrap());
+        let advanced = serde_json::json!({"revision":2,"sha256":"a".repeat(64)});
+        std::fs::write(&anchor, serde_json::to_vec(&advanced).unwrap()).unwrap();
+        assert!(configuration.permits_location("lab-a", ring).is_err());
+        // A restarted parser observing old matching policy bytes is also denied.
+        let mut restarted = parse_configuration(&bytes).unwrap();
+        restarted.source = Some((path, expected));
+        restarted.checkpoint = Some(anchor.clone());
+        assert!(restarted.permits_location("lab-a", ring).is_err());
+        std::fs::remove_file(anchor).unwrap();
+        assert!(restarted.permits_location("lab-a", ring).is_err());
+    }
+
+    #[test]
+    fn publication_validator_requires_explicit_revision_and_real_provider() {
+        let (directory, _, original) = execution_fixture("lab-a", "primary");
+        let path = directory.path().join("candidate.json");
+        assert!(validate_candidate(&path).is_err());
+        let mut value: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        value["revision"] = 7.into();
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(validate_candidate(&path).unwrap()["revision"], 7);
+        value["execution_admission"]["provider"] = "unmeasured-hardware".into();
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert!(validate_candidate(&path).is_err());
+        std::fs::write(&path, &original).unwrap();
+        assert!(parse_configuration(&original).is_ok());
+        assert!(validate_candidate(&path).is_err());
+        assert_eq!(required_scope("/api/v2/kms/tenants/t/projects/p/locations/l/key-rings/r/key-handles/h/execution-profile","GET"),Some(Scope::KeyHandle));
     }
 }

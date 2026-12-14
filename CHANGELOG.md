@@ -5,12 +5,20 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Added self-only native-key permission inspection with live credential and inherited policy checks, signed workload scope intersection and recorded functional controls.
+- Add bounded read-only operator reconciliation of authenticated native snapshots, declared retained archives, import parent versions and existing provider inventory. See docs/OPERATOR_DEPENDENCY_INVENTORY.md.
+
+- Add Read-authorized native signing-budget inventory and opt-in ring reporting, separating observed metadata from authenticated retained charges/ceilings without consuming a reservation. See docs/SIGNING_BUDGET_INVENTORY.md.
+
+- Extend opt-in resumable native provisioning to immutable software signing purposes with the existing operation status contract and explicit unsupported-profile rejection. Qualification pending; see docs/GENERAL_KEY_CREATION.md.
+
 - Native key creation now resumes both supported record suites and all four HMAC digest choices after caller loss or interruption. Existing default-suite archives remain readable. [Retry and recovery](docs/GENERAL_KEY_CREATION.md)
 - PostgreSQL catalog schema 3 records delivery leases and acknowledgements in the retained generation. Run the explicit catalog initializer during upgrade. [Migration and recovery](docs/POSTGRES_CATALOG.md)
-- A configured independent file checkpoint preserves bounded ML-DSA signing usage across stale key restores. [Signing budgets](docs/MLDSA_POLICY_ACCOUNTING.md)
+- A configured independent file checkpoint preserves bounded native signing usage across stale key restores. [Signing budgets](docs/MLDSA_POLICY_ACCOUNTING.md)
 - Operators can build an isolated software dependency profile while preserving the historical FIPS-feature lock. [Dependency profiles](docs/DEPENDENCY_PROFILES.md)
 
 - Corrected CNA request contracts and added provisioned functional contract checks, including traceable coverage of the default fuzz campaign's warning operations. [Scope and replay](docs/CONTRACT_FIXTURES.md)
+- Add operator-owned startup signing policies and no-clobber CLI initialization, with strict bounded loading shared by API and CLI; missing assigned definitions continue to deny signing. See docs/OPERATOR_SIGNING_POLICIES.md.
 
 - Native assertion issuance checks the selected signing version under the rotation lock. Historical verification uses the eligible version named in the assertion. [Signing versions](docs/CNA_VERSION_SEMANTICS.md)
 - An optional OpenBao Transit connection supports external software custody of the master wrapping key and an administrator verification endpoint. [External custody](docs/EXTERNAL_KMS_PROVIDER.md)

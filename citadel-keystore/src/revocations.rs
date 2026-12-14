@@ -32,6 +32,18 @@ pub struct History {
 }
 
 impl History {
+    /// Permanent whole-key exclusions remain authoritative when a native restore
+    /// deliberately omits the excluded key's mutable metadata. Per-version
+    /// destruction alone does not exclude a whole key or healthy sibling versions.
+    pub fn excludes_key_id(&self, id: &str) -> bool {
+        self.requests.contains(id)
+            || self.retirements.contains_key(id)
+            || matches!(
+                self.terminal.get(id),
+                Some(KeyState::Revoked | KeyState::Destroyed)
+            )
+    }
+
     pub fn deployment(&self) -> &str {
         &self.deployment
     }
@@ -158,7 +170,9 @@ struct Checkpoint {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     managed_aes_usage: BTreeMap<String, ManagedAesUsage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    mldsa_usage: BTreeMap<String, usage::RetainedUsage<{ u64::MAX }>>,
+    #[serde(alias = "mldsa_usage")]
+    // Read earlier checkpoints and fence older readers after enrollment.
+    signing_usage: BTreeMap<String, usage::RetainedUsage<{ u64::MAX }>>,
 }
 
 fn canonical_hex(value: &str, len: usize) -> bool {
@@ -217,12 +231,20 @@ impl Revocations {
     }
 
     fn lock(&self, write: bool) -> io::Result<File> {
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.checkpoint_dir.join("authority.lock"))?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        if write {
+            options.create(true).truncate(false).write(true);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        }
+        let file = options.open(self.checkpoint_dir.join("authority.lock"))?;
+        if !file.metadata()?.is_file() {
+            return Err(invalid("authority lock must be a regular file"));
+        }
         if write {
             file.lock()?;
         } else {
@@ -245,7 +267,7 @@ impl Revocations {
                 credential_policy_digests: BTreeMap::new(),
                 destroyed_versions: BTreeMap::new(),
                 managed_aes_usage: BTreeMap::new(),
-                mldsa_usage: BTreeMap::new(),
+                signing_usage: BTreeMap::new(),
             });
         }
         let cp: Checkpoint = serde_json::from_str(&raw)?;
@@ -266,7 +288,7 @@ impl Revocations {
                 .iter()
                 .any(|(id, versions)| !canonical_hex(id, 32) || versions.contains(&0))
             || cp
-                .mldsa_usage
+                .signing_usage
                 .iter()
                 .any(|(id, usage)| !canonical_hex(id, 32) || !usage.valid())
             || cp
@@ -547,7 +569,7 @@ impl Revocations {
                 revoked_credentials: BTreeSet::new(),
                 credential_policy_digests: BTreeMap::new(),
                 managed_aes_usage: BTreeMap::new(),
-                mldsa_usage: BTreeMap::new(),
+                signing_usage: BTreeMap::new(),
             },
             true,
         )
@@ -873,5 +895,55 @@ mod archive_version_overlay_tests {
         tombstone.versions.clear();
         history.retirements.insert(id.to_string(), tombstone);
         assert!(crate::backup::recover_standalone_keys(vec![key], Some(&history)).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod signing_checkpoint_format_tests {
+    use super::Checkpoint;
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn legacy_budget_survives_conversion_and_ambiguous_counters_are_rejected() {
+        let key = "a".repeat(32);
+        let counters = json!({ key: {"used": 2, "limit": 3} });
+        let mut old = json!({
+            "digest": "b".repeat(64), "deployment": "", "requested": [],
+            "next_digest": null, "mldsa_usage": counters
+        });
+        let migrated = to_value(from_value::<Checkpoint>(old.clone()).unwrap()).unwrap();
+        assert_eq!(migrated["signing_usage"], counters);
+        assert!(migrated.get("mldsa_usage").is_none());
+        old["signing_usage"] = json!({});
+        assert!(from_value::<Checkpoint>(old).is_err());
+    }
+}
+
+#[cfg(test)]
+mod key_id_exclusion_tests {
+    use super::*;
+
+    #[test]
+    fn whole_key_denials_survive_without_mutable_key_metadata() {
+        let mut history = History {
+            deployment: "test".into(),
+            terminal: BTreeMap::new(),
+            destroyed_versions: BTreeMap::new(),
+            requests: BTreeSet::new(),
+            retirements: BTreeMap::new(),
+        };
+        assert!(!history.excludes_key_id("absent"));
+        history.requests.insert("pending-revocation".into());
+        history.terminal.insert("revoked".into(), KeyState::Revoked);
+        history
+            .terminal
+            .insert("destroyed".into(), KeyState::Destroyed);
+        history
+            .destroyed_versions
+            .insert("one-version".into(), BTreeSet::from([1]));
+        for id in ["pending-revocation", "revoked", "destroyed"] {
+            assert!(history.excludes_key_id(id));
+        }
+        assert!(!history.excludes_key_id("one-version"));
     }
 }

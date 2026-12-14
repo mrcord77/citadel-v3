@@ -1,6 +1,14 @@
 # Stage 1 engineering branch
 
+The December 14 evidence covers interrupted native imports, signing-key restoration on a fresh guest, shared credentials, and the bounded PostgreSQL native profile. [December 14 test results](2026-12-14-stage1.md)
+
 Applications can use scoped credentials to protect stored records and can continue reading authorized historical records across a key rotation. The following results describe local development builds. The human review is scheduled after Stage 1 engineering.
+
+## December 10 release and follow-on work
+
+Master revision `330d9eb` includes resumable P-384 record and HMAC key creation, PostgreSQL delivery recovery, bounded ML-DSA signing recovery for enrolled file stores, and the optional software dependency profile. The release rehearsal restored the original message and refused a revoked reader across three VM boots. Its signed executable used the default source lock. The complete Linux schema campaign passed 7,870 generated cases across 86 operations. Provisioned credentials and real external wrapping were exercised separately. [Merged changes and CI](https://github.com/mrcord77/citadel-v3/pull/38)
+
+The follow-on branch extends signing-budget recovery to additional native algorithms and adds operator policy loading, shared PostgreSQL credentials, logical-location recovery, resumable signing creation and native software AES import. Qualification is recorded by feature and revision. The 24-hour endurance campaign, separate-host recovery and outside review have separate evidence requirements.
 
 ## Recent functional checks
 

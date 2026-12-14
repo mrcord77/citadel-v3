@@ -17,8 +17,55 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the optional adapter and ownership probe
         run: cargo build --locked -p citadel-api -p citadel-keystore -p citadel-cli --features postgres-backend --bins --example postgres_replay_probe
+      - name: Check PostgreSQL checkpoint filesystem fencing
+        run: cargo test --locked -p citadel-api --features postgres-backend checkpoint
+      - name: Verify operator signing limits and stale archive recovery
+        run: |
+          python3 scripts/security/signing_policy_operator.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-operator.json"
+          python3 scripts/security/signing_policy_restore.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-restore.json"
+          python3 scripts/security/signing_budget_inventory.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-budget-inventory.json"
+      - name: Recover customer AES invoices after master rekey and native archive restore
+        run: |
+          python3 -m pip install cryptography
+          python3 scripts/security/native_import_rekey.py target/debug/citadel-api target/debug/citadel target/debug/citadel-rekey-artifact "$RUNNER_TEMP/import-rekey.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-import-rekey-receipt
+          path: ${{ runner.temp }}/import-rekey.json
+      - name: Restore resumable signing operations into a fresh native directory
+        run: python3 scripts/security/signing_provisioning_recovery.py same-runner "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-directory-restore.json"
+      - name: Interrupt and resume native signing key creation
+        run: python3 scripts/security/signing_provisioning.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-provisioning.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signing-policy-receipts
+          path: ${{ runner.temp }}/signing-*.json
       - name: Prepare disposable database image
         run: docker pull postgres:16-alpine
+      - name: Verify shared tenant windows across API replicas
+        run: python3 scripts/security/tenant_windows.py --api target/debug/citadel-api --output "$RUNNER_TEMP/tenant-windows"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tenant-window-receipts
+          path: ${{ runner.temp }}/tenant-windows/report.json
+      - name: Exercise synchronized replay failover and shared credential admission
+        run: |
+          python3 scripts/security/postgres_failover.py target/debug/citadel-api "$RUNNER_TEMP/replay-failover.json"
+          python3 scripts/security/postgres_credentials.py --api target/debug/citadel-api --cli target/debug/citadel --output "$RUNNER_TEMP/credential-authority"
+      - name: Reopen a native archive under the retained location policy
+        run: |
+          python3 scripts/security/location_checkpoint.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/location-prepare.json" --prepare-package "$RUNNER_TEMP/location-package"
+          python3 scripts/security/location_checkpoint.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/location-restore.json" --reopen-package "$RUNNER_TEMP/location-package"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-check-receipts
+          path: |
+            ${{ runner.temp }}/location-*.json
+            ${{ runner.temp }}/replay-failover.json
+            ${{ runner.temp }}/credential-authority/report.json
       - name: Verify shared claims and retained replay history
         run: python3 scripts/security/postgres_replay_recovery.py target/debug/citadel-api target/debug/examples/postgres_replay_probe --output "$RUNNER_TEMP/postgres-replay.json"
       - name: Verify transactional catalog and outbox recovery
@@ -55,6 +102,7 @@ jobs:
           python3 -m unittest discover -s scripts/security -p test_integrated_workload_analysis.py -v
           python3 -m unittest discover -s scripts/security -p test_authority_read_comparison.py -v
           python3 -m unittest discover -s scripts/security -p test_writer_latency.py -v
+          python3 -m unittest discover -s scripts/security -p test_endurance_progression.py -v
 
       - name: Exercise nonextractable wrapping and credential keys on SoftHSM
         run: |
@@ -125,6 +173,55 @@ jobs:
 
       - name: Test workspace
         run: cargo test --workspace -- --test-threads=1
+
+      - name: Verify tenant permissions and retained policy after recovery
+        run: |
+          python3 scripts/security/tenant_operation_roles.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/permission-inspection.json" --permission-inspection
+          for check in tenant_operation_roles resource_policy_recovery resource_policy_checkpoint; do
+            receipt="$RUNNER_TEMP/$check.json"
+            python3 "scripts/security/$check.py" target/debug/citadel-api target/debug/citadel "$receipt" > /dev/null
+            # Preserve counts and binary identities. Raw fixture responses stay on the runner.
+            jq -ec --arg check "$check" 'select(.result == "PASS") | {check:$check,result,api_sha256,cases:(.cases // .authorization // .checks | length)} | select(.cases > 0)' "$receipt" >> "$RUNNER_TEMP/permission-results.jsonl"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-permission-results
+          path: |
+            ${{ runner.temp }}/permission-results.jsonl
+            ${{ runner.temp }}/permission-inspection.json
+          if-no-files-found: ignore
+
+      - name: Verify native customer import, owner binding and restart
+        run: |
+          python3 -m pip install cryptography 'jsonschema==4.25.1' 'PyYAML==6.0.3'
+          python3 -m unittest discover -s scripts/security -p 'test_native*import*.py'
+          cargo test --locked -p citadel-keystore native_import_customer_python_interop -- --ignored
+          cargo test --locked -p citadel-api native_import_http_owner_reopen_cancel_and_customer_publication -- --ignored
+
+      - name: Validate provisioned success cases against the public API contract
+        run: >-
+          python3 scripts/security/contract_fixtures.py target/debug/citadel-api target/debug/citadel
+          scripts/security/contract_warning_operations.json "$RUNNER_TEMP/provisioned-contracts"
+          --min-positive-operations 61
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: provisioned-contract-results
+          path: ${{ runner.temp }}/provisioned-contracts/receipt.json
+          if-no-files-found: ignore
+
+      - name: Interrupt native import and verify independent customer invoices
+        run: bash scripts/security/replay_native_import_process.sh "$RUNNER_TEMP/native-import" --locked
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-import-process-receipt
+          path: |
+            ${{ runner.temp }}/native-import/rehearsal/receipt.json
+            ${{ runner.temp }}/native-import/rehearsal/outcomes.json
+            ${{ runner.temp }}/native-import/build.exit
+            ${{ runner.temp }}/native-import/replay.exit
 
       - name: Verify production startup, domain access and restart behavior
         run: python3 scripts/security/restart_durability.py target/debug/citadel-api
@@ -221,6 +318,13 @@ jobs:
 
       - name: Verify retained backups preserve historical wrapping dependencies
         run: python3 scripts/security/retained_wrapping_dependencies.py target/debug/citadel-api target/debug/citadel --output "$RUNNER_TEMP/retained-wrapping-dependencies.json"
+      - name: Reconcile actual native snapshots and retained import references
+        run: python3 scripts/security/operator_inventory.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/operator-inventory.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: operator-inventory-receipt
+          path: ${{ runner.temp }}/operator-inventory.json
 
       - name: Verify documented default API routes
         run: |
@@ -241,7 +345,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y python3-jwt python3-cryptography
       - run: cargo build --locked -p citadel-api -p citadel-cli --features citadel-api/workload-tokens
-      - run: /usr/bin/python3 scripts/security/workload_tokens.py target/debug/citadel-api --tenant-admission
+      - run: /usr/bin/python3 scripts/security/workload_tokens.py target/debug/citadel-api --tenant-admission > "$RUNNER_TEMP/workload-token-permissions.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workload-token-permissions
+          path: ${{ runner.temp }}/workload-token-permissions.json
       - run: /usr/bin/python3 scripts/security/credential_validity.py target/debug/citadel-api target/debug/citadel --workloads --output "$RUNNER_TEMP/workload-validity.json"
 
   stress-tests:

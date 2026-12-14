@@ -39,6 +39,23 @@ impl Keystore {
         policy_id: Option<PolicyId>,
         parent_id: KeyId,
     ) -> Result<KeyId, GenerateError> {
+        self.generate_signing_key_with_identity(
+            GenerationIdentity {
+                id: KeyId::generate(),
+                name: name.into(),
+            },
+            policy_id,
+            parent_id,
+        )
+        .await
+    }
+
+    pub(super) async fn generate_signing_key_with_identity(
+        &self,
+        identity: GenerationIdentity,
+        policy_id: Option<PolicyId>,
+        parent_id: KeyId,
+    ) -> Result<KeyId, GenerateError> {
         self.check_custody_inventory().map_err(GenerateError)?;
         // Fail-closed master key check (same gate as generate())
         if !self.has_root_custody() {
@@ -82,7 +99,7 @@ impl Keystore {
             }
         }
 
-        let id = KeyId::generate();
+        let id = identity.id;
         let now = Timestamp::now();
 
         // P372: Delegate to citadel-signer — single ML-DSA algorithm surface.
@@ -120,7 +137,7 @@ impl Keystore {
 
         let meta = KeyMetadata {
             id: id.clone(),
-            name: name.into(),
+            name: identity.name,
             key_type: KeyType::Signing,
             state: KeyState::Pending,
             policy_id,
@@ -323,14 +340,7 @@ impl Keystore {
         self.check_execution_freshness(authorization)
             .await
             .map_err(SignError)?;
-        let limit = self
-            .effective_policy_for(&meta)
-            .and_then(|p| p.max_usage_count);
-        meta.usage_count = self
-            .storage
-            .reserve_mldsa_usage(key_id, meta.usage_count, limit)
-            .map_err(|e| SignError(e.to_string()))?
-            .ok_or_else(|| SignError("keystore denied: signing usage exhausted".into()))?;
+        meta.usage_count = self.next_signing_usage(&meta)?;
         meta.updated_at = Timestamp::now();
         self.storage
             .put(&meta)

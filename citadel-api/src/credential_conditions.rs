@@ -241,6 +241,9 @@ pub(super) fn supports_path(path: &str, method: &str) -> bool {
     if method != "POST" {
         return false;
     }
+    if super::permission_inspection::is_request(path, method) {
+        return true;
+    }
     let segments: Vec<_> = path.split('/').collect();
     matches!(
         segments.as_slice(),

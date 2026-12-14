@@ -30,6 +30,8 @@ pub enum BackupAction {
     },
     /// Restore a native recovery package into a fresh directory, or resume its interrupted restore.
     RestoreNative { path: PathBuf },
+    /// Report wrapping dependencies of one authenticated archive, including retained native imports.
+    WrappingInventory { path: PathBuf },
     /// Verify a backup file can be decrypted and parsed.
     Verify {
         /// Backup file to verify.
@@ -85,6 +87,22 @@ pub async fn run(ctx: &CliContext, action: BackupAction) -> i32 {
         BackupAction::Create { destination } => cmd_create(ctx, &destination).await,
         BackupAction::CreateNative { destination } => cmd_create_native(ctx, &destination),
         BackupAction::RestoreNative { path } => cmd_restore_native(ctx, &path),
+        BackupAction::WrappingInventory { path } => {
+            let result = load_master_key().and_then(|master| {
+                let data = std::fs::read(path).map_err(|error| error.to_string())?;
+                citadel_keystore::backup::wrapping_inventory(&data, &master)
+            });
+            match result {
+                Ok(inventory) => {
+                    println!("{inventory}");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("Error reading archive inventory: {error}");
+                    1
+                }
+            }
+        }
         BackupAction::Verify { path } => cmd_verify(&path).await,
         BackupAction::Restore {
             path,

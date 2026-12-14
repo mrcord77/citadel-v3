@@ -40,6 +40,10 @@ pub mod keystore;
 pub mod migration;
 pub mod policy;
 #[cfg(feature = "postgres-backend")]
+pub mod postgres_checkpoint_files;
+#[cfg(feature = "postgres-backend")]
+pub mod postgres_native;
+#[cfg(feature = "postgres-backend")]
 pub mod postgres_replay;
 pub mod record_inspection;
 pub mod rekey;
@@ -479,3 +483,5 @@ mod tests {
         assert!(rendered.contains("no keys") || rendered.is_empty() || rendered.contains("└"));
     }
 }
+
+pub mod signing_policy_config;

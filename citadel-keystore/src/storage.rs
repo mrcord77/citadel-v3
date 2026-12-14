@@ -32,6 +32,19 @@ pub fn acquire_store_writer(directory: &Path) -> Result<std::fs::File, String> {
     Ok(lease)
 }
 
+/// Read-only view of the backend's independently retained signing accounting.
+/// Unknown custom adapters must not be described as rollback-protected or metadata-only.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum SigningUsageAuthority {
+    NotReported,
+    MetadataOnly,
+    RetainedAuthority {
+        charged: Option<u64>,
+        ceiling: Option<u64>,
+    },
+}
+
 /// Backend for persisting key metadata.
 ///
 /// Implement this for your infrastructure:
@@ -40,7 +53,20 @@ pub fn acquire_store_writer(directory: &Path) -> Result<std::fs::File, String> {
 /// - Your database (production)
 /// - HSM wrapper (compliance)
 pub trait StorageBackend: Send + Sync {
+    fn signing_usage_inventory(&self, _id: &KeyId) -> Result<SigningUsageAuthority, KeystoreError> {
+        Ok(SigningUsageAuthority::NotReported)
+    }
+
     /// Reserve a signature charge. Custom and unretained backends preserve metadata-only accounting.
+    fn reserve_signing_usage(
+        &self,
+        id: &KeyId,
+        observed: u64,
+        limit: Option<u64>,
+    ) -> Result<Option<u64>, KeystoreError> {
+        self.reserve_mldsa_usage(id, observed, limit)
+    }
+    /// Existing custom storage implementations may override this reservation hook.
     fn reserve_mldsa_usage(
         &self,
         _id: &KeyId,
@@ -123,6 +149,16 @@ pub trait StorageBackend: Send + Sync {
     }
 
     fn put(&self, meta: &KeyMetadata) -> Result<(), KeystoreError>;
+    /// Compare the exact observed record before publication. The compatibility
+    /// default retains single-writer backend semantics; transactional backends
+    /// must override this to fence independently running writers.
+    fn compare_and_put(
+        &self,
+        _expected: &KeyMetadata,
+        replacement: &KeyMetadata,
+    ) -> Result<(), KeystoreError> {
+        self.put(replacement)
+    }
     fn delete(&self, id: &KeyId) -> Result<(), KeystoreError>;
     fn list(&self) -> Result<Vec<KeyMetadata>, KeystoreError>;
     fn list_by_state(&self, state: KeyState) -> Result<Vec<KeyMetadata>, KeystoreError>;
@@ -414,6 +450,15 @@ impl FileBackend {
     }
 
     fn open(dir: PathBuf, revocations: Option<Revocations>) -> Result<Self, KeystoreError> {
+        match std::fs::symlink_metadata(dir.join(".postgres-native-binding")) {
+            Ok(_) => {
+                return Err(KeystoreError::StorageError(
+                    "enrolled PostgreSQL native store cannot use FileBackend".into(),
+                ))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(KeystoreError::StorageError(error.to_string())),
+        }
         std::fs::create_dir_all(&dir)
             .map_err(|e| KeystoreError::StorageError(format!("create dir: {}", e)))?;
 
@@ -528,7 +573,30 @@ impl FileBackend {
 }
 
 impl StorageBackend for FileBackend {
+    fn signing_usage_inventory(&self, id: &KeyId) -> Result<SigningUsageAuthority, KeystoreError> {
+        match &self.revocations {
+            Some(authority) => {
+                let retained = authority
+                    .read_signing_usage(id.as_str())
+                    .map_err(journal_error)?;
+                Ok(SigningUsageAuthority::RetainedAuthority {
+                    charged: retained.map(|v| v.0),
+                    ceiling: retained.map(|v| v.1),
+                })
+            }
+            None => Ok(SigningUsageAuthority::MetadataOnly),
+        }
+    }
+
     fn reserve_mldsa_usage(
+        &self,
+        id: &KeyId,
+        observed: u64,
+        limit: Option<u64>,
+    ) -> Result<Option<u64>, KeystoreError> {
+        self.reserve_signing_usage(id, observed, limit)
+    }
+    fn reserve_signing_usage(
         &self,
         id: &KeyId,
         observed: u64,
@@ -536,7 +604,7 @@ impl StorageBackend for FileBackend {
     ) -> Result<Option<u64>, KeystoreError> {
         match &self.revocations {
             Some(authority) => authority
-                .reserve_mldsa_usage(id.as_str(), observed, limit)
+                .reserve_signing_usage(id.as_str(), observed, limit)
                 .map_err(journal_error),
             None => Ok(observed
                 .checked_add(1)

@@ -4,9 +4,12 @@ Citadel is a self-hosted post-quantum encryption and key management service. App
 
 Development on the Stage 1 branch includes additional key management and recovery work. [Stage 1 functionality and test results](docs/releases/stage1-local.md)
 
-The optional PostgreSQL profile coordinates replay claims and resource metadata across local API processes. Resource mutations retain idempotent results and delivery events in the same transaction. Each replica uses its configured native key store. [Transactional metadata and outbox](docs/POSTGRES_CATALOG.md)
+Select PostgreSQL separately for replay, catalog updates, shared credentials, or a bounded native key service. The native profile lets two API replicas use the same key hierarchy to decrypt a stored invoice and coordinate rotation. The file-backed service supports the broader set of key operations. [PostgreSQL native profile and supported routes](docs/POSTGRES_NATIVE_ADMISSION.md) · [Transactional metadata and outbox](docs/POSTGRES_CATALOG.md)
 
 The opt-in [patched software dependency profile](docs/DEPENDENCY_PROFILES.md) exports a separate locked build while preserving the historical FIPS source resolution and ML-KEM decision.
+
+The opt-in [shared credential authority](docs/POSTGRES_CREDENTIALS.md) adds PostgreSQL transactions and a retained rollback floor for credentials. Native key state remains in its selected store.
+
 
 ## Quick start
 
@@ -29,6 +32,8 @@ For repeatable reads, encrypt through `POST /api/v1/keys/{key_id}/records/{recor
 General native DEK creation can retain one identity across lost responses and process restarts with an opt-in Idempotency-Key. [Creation retries](docs/GENERAL_KEY_CREATION.md)
 
 Managed AES-256-GCM keys encrypt application bytes with a fresh service nonce and authenticated domain, key, version and caller AAD. Their invocation budget is retained outside recoverable key metadata. [Managed symmetric encryption](docs/MANAGED_SYMMETRIC.md)
+
+Named workload handles can admit configured logical execution locations and retain policy revisions across restores. Their execution inventory separates the native AES implementation from operator location assertions. [Logical location policy and inventory](docs/LOCATION_POLICY.md)
 
 Separate HMAC keys authenticate application messages with independent permissions for creating and verifying tags. [MAC operations](docs/HMAC_KEYS.md)
 

@@ -26,6 +26,10 @@ path = "src/lib.rs"
 name = "postgres_replay_probe"
 required-features = ["postgres-backend"]
 
+[[example]]
+name = "postgres_native_probe"
+required-features = ["postgres-backend"]
+
 [dependencies]
 aws-lc-rs = { version = "=1.17.1", default-features = false, features = ["aws-lc-sys", "alloc"] }
 tempfile = "3"
@@ -36,6 +40,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rand_core = { version = "0.6", features = ["getrandom"] }
 hex = "0.4"
+base64 = "0.23"
 sha2 = "0.10"
 hmac = "0.12"
 subtle = "2.6"

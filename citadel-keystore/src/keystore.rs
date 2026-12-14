@@ -486,12 +486,15 @@ impl Keystore {
         Ok(())
     }
 
-    async fn lock_mutation(&self, key: &KeyId) -> tokio::sync::MutexGuard<'_, ()> {
+    fn mutation_stripe(&self, key: &KeyId) -> usize {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();
         key.hash(&mut hash);
-        let index = hash.finish() as usize % self.mutation_locks.len();
-        self.mutation_locks[index].lock().await
+        hash.finish() as usize % self.mutation_locks.len()
+    }
+
+    async fn lock_mutation(&self, key: &KeyId) -> tokio::sync::MutexGuard<'_, ()> {
+        self.mutation_locks[self.mutation_stripe(key)].lock().await
     }
 
     /// Create a new keystore with in-memory replay store (default).
@@ -1727,9 +1730,12 @@ impl Keystore {
     pub async fn activate(&self, id: &KeyId) -> Result<(), LifecycleError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(LifecycleError)?;
+        let observed = meta.clone();
         self.transition(&mut meta, KeyState::Active)?;
         meta.activated_at = Some(Timestamp::now());
-        self.storage.put(&meta).map_err(LifecycleError)?;
+        self.storage
+            .compare_and_put(&observed, &meta)
+            .map_err(LifecycleError)?;
         self.audit.record(AuditEvent::key_event(
             id,
             meta.key_type,
@@ -1751,6 +1757,7 @@ impl Keystore {
     ) -> Result<u64, KeystoreError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await?;
+        let observed = meta.clone();
         if meta.state != KeyState::Active {
             return Err(KeystoreError::NotActive(id.clone()));
         }
@@ -1798,7 +1805,7 @@ impl Keystore {
         meta.current_version = version;
         meta.primary_revision = revision;
         meta.updated_at = Timestamp::now();
-        self.storage.put(&meta)?;
+        self.storage.compare_and_put(&observed, &meta)?;
         self.audit.record(AuditEvent::key_event(
             id,
             meta.key_type,
@@ -1824,6 +1831,7 @@ impl Keystore {
     ) -> Result<u64, KeystoreError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await?;
+        let observed = meta.clone();
         if meta.state != KeyState::Active {
             return Err(KeystoreError::NotActive(id.clone()));
         }
@@ -1873,7 +1881,7 @@ impl Keystore {
         selected.disabled = disabled;
         meta.primary_revision = revision;
         meta.updated_at = Timestamp::now();
-        self.storage.put(&meta)?;
+        self.storage.compare_and_put(&observed, &meta)?;
         self.audit.record(AuditEvent::key_event(
             id,
             meta.key_type,
@@ -1922,6 +1930,7 @@ impl Keystore {
         expected_revision: Option<u64>,
         schedule: Option<&mut ScheduledRotation>,
     ) -> Result<(u32, u64), RotateError> {
+        let observed = meta.clone();
         if meta.state != KeyState::Active {
             return Err(RotateError(KeystoreError::NotActive(id.clone())));
         }
@@ -2082,7 +2091,9 @@ impl Keystore {
             completed.result_revision = Some(primary_revision);
             meta.rotation_schedule = Some(completed.clone());
         }
-        self.storage.put(&meta).map_err(RotateError)?; // ← single atomic write
+        self.storage
+            .compare_and_put(&observed, &meta)
+            .map_err(RotateError)?; // ← single atomic write
 
         self.audit.record(AuditEvent::key_event(
             id,
@@ -2197,6 +2208,86 @@ impl Keystore {
             .as_ref()
             .and_then(|pid| self.policies.get(pid.as_str()))
             .map(|base| PolicyAdapter::adapt(base, level))
+    }
+
+    /// Read observed metadata and the authenticated retained budget separately.
+    /// This is inventory, not an authorization decision or a signature reservation.
+    pub async fn signing_budget_inventory(
+        &self,
+        id: &KeyId,
+    ) -> Result<serde_json::Value, KeystoreError> {
+        let meta = self.get(id).await?;
+        if !matches!(
+            meta.key_type,
+            KeyType::Signing
+                | KeyType::MlDsa87
+                | KeyType::EcdsaP256
+                | KeyType::EcdsaP384
+                | KeyType::EcdsaSecp256k1
+                | KeyType::RsaPss3072Sha256
+                | KeyType::RsaPkcs13072Sha256
+                | KeyType::Ed25519
+                | KeyType::SlhDsaSha2128s
+        ) {
+            return Err(KeystoreError::PolicyViolation(
+                "signing budget requires a signing key".into(),
+            ));
+        }
+        let policy = self.effective_policy_for(&meta);
+        let policy_status = if meta.policy_id.is_none() {
+            "unassigned"
+        } else if policy.is_none() {
+            "unavailable"
+        } else if policy
+            .as_ref()
+            .is_some_and(|p| !p.applies_to.contains(&meta.key_type))
+        {
+            "inapplicable"
+        } else {
+            "available"
+        };
+        let policy_limit = policy
+            .as_ref()
+            .filter(|p| p.applies_to.contains(&meta.key_type))
+            .and_then(|p| p.max_usage_count);
+        let authority = self.storage.signing_usage_inventory(id)?;
+        let (charge, retained_limit) = match &authority {
+            crate::storage::SigningUsageAuthority::RetainedAuthority { charged, ceiling } => {
+                (*charged, *ceiling)
+            }
+            _ => (None, None),
+        };
+        let effective_ceiling = match (policy_limit, retained_limit) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let known = !matches!(
+            authority,
+            crate::storage::SigningUsageAuthority::NotReported
+        );
+        let effective_ceiling = known.then_some(effective_ceiling).flatten();
+        let projected_charge = known.then(|| meta.usage_count.max(charge.unwrap_or(0)));
+        Ok(
+            serde_json::json!({"key_id":id.as_str(),"observed_count":meta.usage_count,
+            "counter_scope":"key-wide-native-signatures-all-versions","policy_id":meta.policy_id,
+            "policy_status":policy_status,"policy_limit":policy_limit,"authority":authority,
+            "stock_application_cap":null,"stock_cap_scope":"no-automatic-application-quota",
+            "counter_numeric_max":u64::MAX,"retained_budget_allocated":charge.is_some(),"effective_charge_count":projected_charge,
+            "effective_ceiling":effective_ceiling,"remaining_reservations":effective_ceiling.zip(projected_charge).map(|(limit,count)|limit.saturating_sub(count)),
+            "budget_exhausted":effective_ceiling.zip(projected_charge).map(|(limit,count)|count>=limit),
+            "counter_increment_possible":projected_charge.map(|count|count<u64::MAX),
+            "eligibility_or_authorization_decision":false}),
+        )
+    }
+
+    fn next_signing_usage(&self, meta: &KeyMetadata) -> Result<u64, SignError> {
+        let limit = self
+            .effective_policy_for(meta)
+            .and_then(|p| p.max_usage_count);
+        self.storage
+            .reserve_signing_usage(&meta.id, meta.usage_count, limit)
+            .map_err(|e| SignError(e.to_string()))?
+            .ok_or_else(|| SignError("keystore denied: signing usage exhausted".into()))
     }
 
     fn enforce_signing_policy(&self, meta: &KeyMetadata) -> Result<(), SignError> {
@@ -2495,6 +2586,8 @@ mod retirement;
 #[path = "rsa_oaep.rs"]
 pub mod rsa_oaep;
 
+#[path = "native_import.rs"]
+pub mod native_import;
 #[path = "reserved_generation.rs"]
 pub mod reserved_generation;
 #[path = "rsa_sign.rs"]

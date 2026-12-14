@@ -44,7 +44,8 @@ class Trial:
             files += [p for p in (self.root/directory).rglob('*') if p.is_file() and not p.name.endswith('.lock')]
         return {p.relative_to(self.root).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.exists()}
     def denied(self,label,path,body,token,expected=(403,)):
-        before=self.snapshot();self.call('POST',path,body,token,expected);after=self.snapshot()
+        before=self.snapshot();response=self.call('POST',path,body,token,expected);after=self.snapshot()
+        assert not isinstance(response,dict) or not {'plaintext','plaintext_hex'}.intersection(response),label
         assert before==after,(label,'denied request changed protected state')
         return dict(label=label,result='DENIED_UNCHANGED',status=self.checks[-1]['status'],before_sha256=hashlib.sha256(json.dumps(before,sort_keys=True).encode()).hexdigest(),after_sha256=hashlib.sha256(json.dumps(after,sort_keys=True).encode()).hexdigest())
     def refused_start(self,config,policy):

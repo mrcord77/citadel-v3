@@ -48,3 +48,17 @@ For the low-concurrency baseline, use one client per service and disable the man
 python3 scripts/security/analyze_integrated_workload.py comparison.json \
   --pilot "$BASELINE" --confirmation "$FIRST_RUN" --confirmation "$SECOND_RUN"
 ```
+
+## Stored-record capacity pilot
+
+The hosted pilot uses the last promoted master 330d9eb and a candidate release build. Each of three separate runners uses a fixed plaintext size of 1 KiB, 64 KiB or 256 KiB. It runs 128 verified reads per batch with 1, 8, 32, 64 and 128 configured clients. Each runner measures the baseline against itself before comparing the two binaries. Each comparison has two pairs, with the first binary alternated. The order seed is 20261214. Every successful measured read must reproduce every original byte. A changed record ID must receive HTTP 400 with no plaintext, and the correctly bound read must still work.
+
+The CSV files retain per-request latency, p50/p95/p99, verified throughput, server CPU, process peak RSS in KiB, and storage bytes written during each measured batch. Peak RSS covers the process lifetime. Storage bytes include the kernel's accounting and do not count fsync calls. These short pairs characterize hosted workloads. The independently preregistered 12-pair release gate still applies only to its original 1 KiB configuration. The pilot uses an unaudited software deployment on a shared runner and supplies no production latency or availability guarantee.
+
+The first 1 KiB identical-binary pilot reached HTTP 503 at the 32-client tier and stopped before measuring the candidate. The follow-up also records unavailable responses and transport failures under load through each cohort. It still requires matching plaintext for every successful read, checks the wrong-record refusal and successful sequential reread, and marks the availability check failed if either arm lost a read. Throughput counts verified successful reads. Latency quantiles describe those successful reads. A cohort with missing reads cannot establish that the latency gate passed.
+
+The reader-count experiment provisions either one scoped record reader or 16 distinct scoped readers in the same tenant. Round-robin request assignment is fixed across the two binary arms. The single-reader experiment measures the documented 16-active-request credential limit. The 16-reader availability check requires zero unavailable attempts on both binaries. CPU hardware and the resulting distribution of work on the hosted runner still limit this test. Raw status labels distinguish explicit per-credential or global admission responses from unclassified failures.
+
+### Prospective 16-reader confirmation
+
+Use the workflow's `confirmation` campaign for the 1 KiB stored-record endpoint. It compares pinned master 330d9eb against itself first, then against the candidate on the same hosted machine. Both binaries use 16 distinct, tenant-scoped readers, 8 and 32 configured clients, 128 measured requests per batch, 12 pairs, and seed 20261215. A failed plaintext, identity or authorization control stops the run. At both client counts, the tenth sorted paired p95 ratio must be at most 1.10 and the third sorted paired throughput ratio must be at least 0.95. At 32 clients the median of the candidate-arm batch p95 values must also be at most 250 ms. The same-binary control must pass first. A failed control makes the relative comparison inconclusive on that host. Retain the run and identify the failing condition before scheduling another.

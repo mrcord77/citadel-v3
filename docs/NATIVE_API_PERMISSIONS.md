@@ -30,9 +30,10 @@ does not narrow existing credentials. Older binaries do not understand the new
 scope values: rollback requires compatible credential records. No stored record or
 ciphertext format changes are introduced.
 
-This is a partial G40/G50 contract. Tenant/project/ring/key/version IAM policies,
-conditional inheritance, policy revisions and test-permissions operations remain
-open. These API-key scopes are not a claim of full resource IAM parity.
+An operator can also apply inherited denials to named resources and retain the
+policy revision across a store restore. The supported conditions and recovery
+procedure are documented in [Resource policy](RESOURCE_POLICY.md). Full
+resource IAM remains open. The self-only native-key [permission inspection](PERMISSION_INSPECTION.md) reports current credential, domain and inherited-policy grants. Other resource types retain their separate qualification gates.
 
 ## Bounded live permission qualification
 
@@ -139,3 +140,5 @@ for membership, denial responses and restart behavior. Authentication and
 resource permissions still apply to each credential separately.
 
 The opt-in [SLH-DSA software profile](SLH_DSA_SOFTWARE.md) uses the existing Sign permission and payload-bound, execution-time checked capability on sign-message. Manage and domain constraints still govern creation and lifecycle; Read governs public export. It adds no permission bypass and accepts neither prehash nor caller context.
+
+The resumable native signing provisioning extension retains Manage/domain/parent and current inherited-policy checks for both creation/resume and operation status. Its immutable signing type is part of the reserved request. Selected signing policies must be present and applicable, and unsupported parameters or a feature-disabled provider are refused before reserving. The eight-profile Linux restore exercised withdrawn keys and revoked creators after an interruption. See [General key creation](GENERAL_KEY_CREATION.md#resumable-native-signing-provisioning).

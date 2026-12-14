@@ -101,9 +101,9 @@ pub(super) fn validate_catalog(catalog: &Value, inventory: &[KeyMetadata]) -> Re
     if object.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "schema_version" | "resources" | "handles" | "creations"
+            "schema_version" | "resources" | "handles" | "creations" | "imports"
         )
-    }) || !matches!(catalog["schema_version"].as_u64(), Some(1..=4))
+    }) || !matches!(catalog["schema_version"].as_u64(), Some(1..=5))
     {
         return Err("unsupported native resource catalog".into());
     }
@@ -121,10 +121,18 @@ pub(super) fn validate_catalog(catalog: &Value, inventory: &[KeyMetadata]) -> Re
             .as_object()
             .ok_or("invalid native key creation reservations")?,
     };
-    if !creations.is_empty() && catalog["schema_version"].as_u64() != Some(4) {
+    if !creations.is_empty() && !matches!(catalog["schema_version"].as_u64(), Some(4..=5)) {
         return Err("native key creation reservations require schema4".into());
     }
+    let imports = match catalog.get("imports") {
+        None => &empty,
+        Some(value) => value.as_object().ok_or("invalid native import jobs")?,
+    };
+    if !imports.is_empty() && catalog["schema_version"].as_u64() != Some(5) {
+        return Err("native import jobs require schema 5".into());
+    }
     if resources.len() > 10_000
+        || imports.len() > 10_000
         || handles.len() > 10_000
         || creations.len() > 10_000
         || serde_json::to_vec(catalog)
@@ -268,6 +276,40 @@ pub(super) fn validate_catalog(catalog: &Value, inventory: &[KeyMetadata]) -> Re
             None if !entry.ready => {}
             _ => {
                 return Err("native creation identity is absent or differs from its request".into())
+            }
+        }
+    }
+    for (index, value) in imports {
+        use crate::keystore::native_import::catalog::{Job, Phase};
+        let job: Job =
+            serde_json::from_value(value.clone()).map_err(|_| "invalid archived import job")?;
+        let path = parts(&job.ring)?;
+        let scope = &job.scope;
+        let prefix = format!("{}/native-import-jobs/", job.ring);
+        if !job.consistent()
+            || path.len() != 8
+            || path[1] != scope.domain_id
+            || !resources.contains_key(&job.ring)
+            || !index.strip_prefix(&prefix).is_some_and(identifier)
+            || !creation_keys.insert(scope.key_id.clone())
+            || !creation_keys.insert(scope.job_id.clone())
+            || keys.contains_key(scope.job_id.as_str())
+            || !keys
+                .get(scope.parent_id.as_str())
+                .is_some_and(|key| key.key_type == KeyType::KeyEncrypting)
+            || domain(&keys, &scope.parent_id)? != scope.domain_id
+        {
+            return Err("archived import has an invalid scope or conflicting identity".into());
+        }
+        match (keys.get(scope.key_id.as_str()), job.phase) {
+            (Some(key), Phase::Completed | Phase::Publishing)
+                if key.key_type == KeyType::Symmetric
+                    && key.name == job.intent.name
+                    && key.parent_id.as_ref().map(KeyId::as_str)
+                        == Some(scope.parent_id.as_str()) => {}
+            (None, phase) if phase != Phase::Completed => {}
+            _ => {
+                return Err("archived import publication and native key inventory disagree".into())
             }
         }
     }

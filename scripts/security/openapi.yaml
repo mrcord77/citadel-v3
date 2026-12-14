@@ -33,6 +33,31 @@ components:
       scheme: bearer
 
   schemas:
+    PermissionInspection:
+      type: object
+      additionalProperties: false
+      required: [permissions]
+      properties:
+        permissions:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          items:
+            type: string
+            enum: [read, manage, data-encrypt, data-decrypt, sign, asymmetric-decrypt, mac-sign, mac-verify, record-read, record-write]
+    PermissionInspectionResult:
+      type: object
+      additionalProperties: false
+      required: [permissions, basis]
+      properties:
+        basis: {type: string, enum: [current-credential-domain-resource-policy]}
+        permissions:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          items:
+            type: string
+            enum: [read, manage, data-encrypt, data-decrypt, sign, asymmetric-decrypt, mac-sign, mac-verify, record-read, record-write]
     RawGcmBlob:
       type: object
       additionalProperties: false
@@ -232,9 +257,82 @@ components:
         request_id:
           type: [string, 'null']
 
+    SigningBudgetInventory:
+      type: object
+      additionalProperties: false
+      required: [key_id, observed_count, counter_scope, policy_id, policy_status, policy_limit, authority, stock_application_cap, stock_cap_scope, counter_numeric_max, retained_budget_allocated, effective_charge_count, effective_ceiling, remaining_reservations, budget_exhausted, counter_increment_possible, eligibility_or_authorization_decision]
+      properties:
+        key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        observed_count: {type: integer, minimum: 0}
+        counter_scope: {const: key-wide-native-signatures-all-versions}
+        policy_id: {type: [string, 'null']}
+        policy_status: {enum: [unassigned, available, unavailable, inapplicable]}
+        policy_limit: {type: [integer, 'null'], minimum: 0}
+        stock_application_cap: {type: 'null'}
+        stock_cap_scope: {const: no-automatic-application-quota}
+        counter_numeric_max: {const: 18446744073709551615}
+        retained_budget_allocated: {type: boolean}
+        effective_charge_count: {type: [integer, 'null'], minimum: 0}
+        effective_ceiling: {type: [integer, 'null'], minimum: 0}
+        remaining_reservations: {type: [integer, 'null'], minimum: 0}
+        budget_exhausted: {type: [boolean, 'null']}
+        counter_increment_possible: {type: [boolean, 'null']}
+        eligibility_or_authorization_decision: {const: false}
+        authority:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [mode]
+              properties:
+                mode: {enum: [not_reported, metadata_only]}
+            - type: object
+              additionalProperties: false
+              required: [mode, charged, ceiling]
+              properties:
+                mode: {const: retained_authority}
+                charged: {type: [integer, 'null'], minimum: 0}
+                ceiling: {type: [integer, 'null'], minimum: 1}
     KeyType:
       type: string
-      enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, MlDsa87, Mac, Symmetric, RawAes128Gcm, RawAes256Gcm, EcdsaP256, EcdsaP384, EcdsaSecp256k1, RsaPss3072Sha256, RsaPkcs13072Sha256, Ed25519, SlhDsaSha2128s, RsaOaep3072Sha256]
+      description: Canonical key types and public input aliases accepted by key creation. SLH-DSA requires the optional signing profile.
+      enum:
+        - Root
+        - Domain
+        - KeyEncrypting
+        - DataEncrypting
+        - HybridIdentity
+        - Signing
+        - MlDsa87
+        - Mac
+        - Symmetric
+        - RawAes128Gcm
+        - RawAes256Gcm
+        - EcdsaP256
+        - EcdsaP384
+        - EcdsaSecp256k1
+        - RsaPss3072Sha256
+        - RsaPkcs13072Sha256
+        - Ed25519
+        - SlhDsaSha2128s
+        - RsaOaep3072Sha256
+        - kek
+        - dek
+        - hybrid-id
+        - sign
+        - ml-dsa-87
+        - mac
+        - hmac
+        - aes
+        - raw-aes128-gcm
+        - raw-aes256-gcm
+        - ec-sign-ed25519
+        - ec-sign-p256-sha256
+        - ec-sign-p384-sha384
+        - ec-sign-secp256k1-sha256
+        - rsa-sign-pss-3072-sha256
+        - rsa-sign-pkcs1-3072-sha256
+        - rsa-decrypt-oaep-3072-sha256
+        - slh-dsa-sha2-128s
 
     KeyState:
       type: string
@@ -256,7 +354,7 @@ components:
               algorithm: {type: string}
           then:
             properties:
-              key_type: {const: Mac}
+              key_type: {enum: [Mac, mac, hmac]}
       properties:
         algorithm:
           type: [string, 'null']
@@ -574,6 +672,292 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v2/kms/keys/{id}/test-permissions:
+    post:
+      operationId: inspectNativeKeyPermissions
+      summary: Inspect the authenticated caller's current native-key permission grants
+      description: |
+        Rechecks current credential, domain and inherited resource policy.
+        Returns a sorted requested subset. A missing or denied resource returns an
+        empty subset. Purpose, key state, version, budget, custody and application
+        record checks remain actual-operation requirements.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, pattern: '^[0-9a-f]{32}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PermissionInspection'}
+      responses:
+        '200':
+          description: Current requested permission subset for the authenticated caller
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PermissionInspectionResult'}
+        '400': {description: Invalid or unsupported permission inspection}
+        '401': {description: 'Missing, invalid, expired or revoked credential'}
+        '403': {description: Credential conditions changed or conditional route refused}
+        '413': {description: Request body exceeds the configured limit}
+        '429': {description: Request rate budget exhausted}
+        '503': {description: Required authority or request capacity unavailable}
+        '504': {description: Cooperative request deadline expired}
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/native-import-jobs/{operation}:
+    get:
+      summary: Read a native AES import job
+      description: Native software AES-256-GCM import only. Requires the single-writer
+        file catalog, current Manage and KeyHandle scopes, CreateSymmetricKey authorization,
+        an existing ring, configured location/grant policy and an enrolled parent
+        retention inventory. Issuer is the exact authenticated credential ID. Jobs
+        expire within seven days. No raw key material is accepted. The catalog, native
+        store and independent retention/audit authorities must be restored together.
+      parameters: &native_import_002
+      - name: tenant
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[a-z0-9][a-z0-9_-]*$
+      - name: project
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[a-z0-9][a-z0-9_-]*$
+      - name: location
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[a-z0-9][a-z0-9_-]*$
+      - name: ring
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[a-z0-9][a-z0-9_-]*$
+      - name: operation
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: ^[a-z0-9][a-z0-9_-]*$
+      responses: &native_import_003
+        '200': &native_import_response_200
+          description: Durably retained job view; key result only after required audit
+            and native publication.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - job_id
+                - phase
+                - expired
+                - cancellation_supported
+                - descriptor
+                - descriptor_sha256
+                - descriptor_utf8
+                - result
+                properties:
+                  job_id:
+                    type: string
+                    pattern: ^[0-9a-f]{32}$
+                  phase:
+                    enum:
+                    - reserved
+                    - prepared
+                    - staged
+                    - publishing
+                    - completed
+                    - cancelled
+                  expired:
+                    type: boolean
+                  cancellation_supported:
+                    type: boolean
+                  descriptor:
+                    type:
+                    - object
+                    - 'null'
+                  descriptor_sha256:
+                    type:
+                    - string
+                    - 'null'
+                    pattern: ^[0-9a-f]{64}$
+                  descriptor_utf8:
+                    type:
+                    - string
+                    - 'null'
+                    description: Exact descriptor bytes as a UTF-8 string. Encode
+                      this string, not the parsed descriptor object, for customer
+                      approval and wrapping.
+                  result:
+                    oneOf:
+                    - &native_import_001
+                      type: object
+                      additionalProperties: false
+                      required:
+                      - key_id
+                      - version
+                      properties:
+                        key_id:
+                          type: string
+                          pattern: ^[0-9a-f]{32}$
+                        version:
+                          const: 1
+                    - type: 'null'
+                allOf:
+                - if:
+                    properties:
+                      phase:
+                        const: completed
+                  then:
+                    properties:
+                      result: *native_import_001
+                  else:
+                    properties:
+                      result:
+                        type: 'null'
+        '400': &native_import_response_400
+          description: Request denied or unavailable.
+        '401': &native_import_response_401
+          description: Request denied or unavailable.
+        '403': &native_import_response_403
+          description: Request denied or unavailable.
+        '404': &native_import_response_404
+          description: Request denied or unavailable.
+        '409': &native_import_response_409
+          description: Conflicting intent, ciphertext, expiry, or non-cancellable
+            publication.
+        '413': &native_import_response_413
+          description: Request denied or unavailable.
+        '503': &native_import_response_503
+          description: Required custody, retention, audit, policy, or storage unavailable;
+            retry the same operation.
+        '507': &native_import_response_507
+          description: Request denied or unavailable.
+    post:
+      summary: Prepare or resume a native AES import job
+      description: Native software AES-256-GCM import only. Requires the single-writer
+        file catalog, current Manage and KeyHandle scopes, CreateSymmetricKey authorization,
+        an existing ring, configured location/grant policy and an enrolled parent
+        retention inventory. Issuer is the exact authenticated credential ID. Jobs
+        expire within seven days. No raw key material is accepted. The catalog, native
+        store and independent retention/audit authorities must be restored together.
+        The operation path is immutable and owner-bound. A fresh internal job/key
+        identity is reserved before generating a recipient. Exact intent retries return
+        the retained descriptor.
+      parameters: *native_import_002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - name
+              - expires_unix
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                expires_unix:
+                  type: integer
+                  format: int64
+      responses: &native_import_write
+        '200': *native_import_response_200
+        '400': *native_import_response_400
+        '401': *native_import_response_401
+        '403': *native_import_response_403
+        '404': *native_import_response_404
+        '409': *native_import_response_409
+        '413': *native_import_response_413
+        '503': *native_import_response_503
+        '507': *native_import_response_507
+        '415':
+          description: Missing or unsupported JSON media type.
+          content:
+            text/plain:
+              schema: {type: string}
+        '422':
+          description: The JSON value cannot be decoded into the import request.
+          content:
+            text/plain:
+              schema: {type: string}
+    delete:
+      summary: Cancel before native publication begins
+      description: Native software AES-256-GCM import only. Requires the single-writer
+        file catalog, current Manage and KeyHandle scopes, CreateSymmetricKey authorization,
+        an existing ring, configured location/grant policy and an enrolled parent
+        retention inventory. Issuer is the exact authenticated credential ID. Jobs
+        expire within seven days. No raw key material is accepted. The catalog, native
+        store and independent retention/audit authorities must be restored together.
+        Publishing is a durable commit decision and cannot be cancelled. Completed
+        keys use ordinary native lifecycle operations. Cancellation retains the reservation
+        and clears encrypted recipient/stage material. Backup-aware retention release
+        is a separate operator action.
+      parameters: *native_import_002
+      responses: *native_import_003
+  ? /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/native-import-jobs/{operation}/submit
+  : post:
+      summary: Submit or resume a wrapped native AES import
+      description: Native software AES-256-GCM import only. Requires the single-writer
+        file catalog, current Manage and KeyHandle scopes, CreateSymmetricKey authorization,
+        an existing ring, configured location/grant policy and an enrolled parent
+        retention inventory. Issuer is the exact authenticated credential ID. Jobs
+        expire within seven days. No raw key material is accepted. The catalog, native
+        store and independent retention/audit authorities must be restored together.
+        Exact accepted packets resume the retained stage. A different packet is rejected.
+        Required audit precedes active metadata. Completed retries verify the original
+        stored material; missing or changed material is never regenerated.
+      parameters: *native_import_002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - packet
+              properties:
+                packet:
+                  type: object
+                  additionalProperties: false
+                  required:
+                  - format
+                  - job_id
+                  - descriptor_sha256
+                  - wrapped
+                  properties:
+                    format:
+                      const: citadel-native-aes-import-fixture-v1
+                    job_id:
+                      type: string
+                      pattern: ^[0-9a-f]{32}$
+                    descriptor_sha256:
+                      type: string
+                      pattern: ^[0-9a-f]{64}$
+                    wrapped:
+                      type: string
+                      minLength: 568
+                      maxLength: 568
+      responses: *native_import_write
   /api/v2/kms/external-connection/verify:
     post:
       summary: Verify the deployment's pinned external software custody connection
@@ -611,6 +995,8 @@ paths:
         '503': {description: External custody or a required authority service unavailable}
         '504': {$ref: '#/components/responses/RequestDeadline504'}
 
+  /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/execution-profile:
+    $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1{tenant}~1projects~1{project}~1locations~1{location}~1key-rings~1{ring}~1key-handles~1{handle}~1execution-profile'
   /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}:
     $ref: 'kms_collections_openapi.yaml#/paths/~1api~1v2~1kms~1tenants~1{tenant}~1projects~1{project}~1locations~1{location}~1key-rings~1{ring}~1key-handles~1{handle}'
   /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/key-handles/{handle}/encrypt:
@@ -1424,7 +1810,7 @@ paths:
           $ref: '#/components/responses/AuthError401'
     post:
       summary: Generate a new key
-      description: Headerless requests retain legacy behavior. An optional Idempotency-Key qualifies native X25519/ML-KEM-768 and P-384/ML-KEM-1024 DataEncrypting keys and native HMAC keys under an active native KEK with single-writer file metadata. Matching retries by the same current credential return one pending/retained identity. Name, parent, suite, HMAC algorithm or policy conflicts return 409; missing completed material is not regenerated. Other key types, experimental dual-provider suites and distributed provisioning are not covered by this opt-in profile. Current manage/domain/parent authorization and required audit still apply. Native catalog-attached backup is required to retain the operation ledger.
+      description: Headerless requests retain legacy behavior. An optional Idempotency-Key qualifies native X25519/ML-KEM-768 and P-384/ML-KEM-1024 DataEncrypting keys, native HMAC keys and supported software signing keys under an active native KEK with single-writer file metadata. Matching retries by the same current credential return one pending/retained identity. Name, parent, suite, HMAC algorithm, immutable signing purpose or policy conflicts return 409; missing completed material is not regenerated. Signing refuses record/wrapping suite and MAC algorithm parameters; selected signing policy must be registered and applicable. Feature-disabled SLH, remaining key types, experimental dual-provider suites and distributed provisioning are not covered by this opt-in profile. Current manage/domain/parent authorization and required audit still apply. Native catalog-attached backup is required to retain the operation ledger.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -1796,6 +2182,26 @@ paths:
         '503': { description: "Storage, audit, credential or revocation authority unavailable, revision exhaustion or admission capacity exhausted" }
         '504': { $ref: '#/components/responses/RequestDeadline504' }
 
+  /api/v2/kms/keys/{id}/signing-budget:
+    get:
+      summary: Inspect observed and independently retained signing charges
+      description: Requires Read and current owning-domain access. This read never reserves a charge or creates an authority lock. Counts are key-wide across native signing versions. Unknown custom backends report not_reported; unenrolled file stores report metadata_only. Missing configured authority fails closed. Stock application cap is null because no automatic product signing quota is selected without policy. This inventory is not an authorization, key eligibility, cryptographic security-limit or cross-request snapshot claim.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: string, pattern: '^[0-9a-f]{32}$'}
+      responses:
+        '200':
+          description: Separately labeled observed metadata and authenticated retained accounting
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SigningBudgetInventory'}
+        '400': {description: Key does not have a native signing purpose}
+        '401': {description: Credential unavailable}
+        '403': {description: Read permission denied}
+        '404': {description: Key or owning domain unavailable}
+        '503': {description: Signing budget authority unavailable or busy}
   /api/v2/kms/keys/{id}/primary:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }
@@ -1902,7 +2308,7 @@ paths:
                 additionalProperties: false
                 required: [versions, next_page_token]
                 properties:
-                  next_page_token: { type: string, nullable: true }
+                  next_page_token: { type: [string, 'null'] }
                   versions:
                     type: array
                     maxItems: 100

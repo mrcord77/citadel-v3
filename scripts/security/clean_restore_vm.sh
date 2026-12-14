@@ -18,12 +18,15 @@ if [[ -f "$source_root/.git" ]]; then
         export GIT_DIR=$(wslpath "$git_location") GIT_WORK_TREE="$source_root"
     fi
 fi
+guest_timeout=${CITADEL_VM_TIMEOUT_SECONDS:-300}
+[[ "$guest_timeout" =~ ^[0-9]+$ ]] && (( guest_timeout >= 300 && guest_timeout <= 1800 )) || { echo "VM timeout must be 300..1800 seconds" >&2; exit 2; }
 accel=${CITADEL_VM_ACCEL:-kvm}
 case "$accel" in kvm) cpu=host;; tcg) cpu=max;; *) exit 2;; esac
 for file in "$api" "$cli" "$inputs/inputs/kernel" "$inputs/inputs/provider-initrd.gz" \
-            "$inputs/inputs/virtio_blk.ko" "$inputs/tools/busybox" "$inputs/tools/qemu-system-x86_64"; do
+            "$inputs/tools/busybox" "$inputs/tools/qemu-system-x86_64"; do
     test -r "$file"
 done
+[[ -r "$inputs/inputs/virtio_blk.ko" || -r "$inputs/inputs/guest-load-modules.sh" ]] || { echo "A block module or explicit portable module loader is required" >&2; exit 2; }
 mkdir -p "$results/overlay/bin"
 g="$results/overlay"
 cp "$api" "$g/bin/citadel-api"
@@ -51,11 +54,17 @@ if [[ ${CITADEL_VM_MLDSA_POLICY:-0} == 1 || ${CITADEL_VM_CNA_VERSION:-0} == 1 ]]
         cp -L "$lib" "$g$lib"
     done
 fi
+if [[ ${CITADEL_VM_SIGNING_OPERATOR:-0} == 1 ]]; then
+    cp "$here/signing_policy_operator.py" "$here/ed25519_signing.py" "$g/"
+fi
 if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
     cp "$here/g40_live_authorization.py" "$g/"
 fi
 if [[ ${CITADEL_VM_LOCATION:-0} == 1 ]]; then
     cp "$here/location_admission.py" "$g/"
+fi
+if [[ ${CITADEL_VM_LOCATION_CHECKPOINT:-0} == 1 ]]; then
+    cp "$here/location_checkpoint.py" "$here/location_admission.py" "$here/publish_resource_policy.py" "$g/"
 fi
 if [[ ${CITADEL_VM_RING_MONITOR:-0} == 1 ]]; then
     mkdir -p "$g/monitor/scripts/security" "$g/monitor/examples"
@@ -93,6 +102,9 @@ if [[ ${CITADEL_VM_GENERAL_CREATION_P384:-0} == 1 ]]; then
 fi
 if [[ ${CITADEL_VM_GENERAL_CREATION:-0} == 1 ]]; then
     cp "$here/general_key_creation.py" "$here/general_key_creation_recovery.py" "$g/"
+fi
+if [[ ${CITADEL_VM_SIGNING_CREATION:-0} == 1 ]]; then
+    cp "$here/signing_provisioning.py" "$here/signing_provisioning_recovery.py" "$here/signing_creation_transport.py" "$g/"
 fi
 if [[ ${CITADEL_VM_ECDSA:-0} == 1 ]]; then
     cp "$here/ecdsa_signing.py" "$g/"
@@ -162,7 +174,8 @@ if [[ ${CITADEL_VM_RAW_GCM:-0} == 1 ]]; then
         cp -L "$lib" "$g$lib"
     done
 fi
-cp "$inputs/inputs/virtio_blk.ko" "$g/"
+if [[ -r "$inputs/inputs/virtio_blk.ko" ]]; then cp "$inputs/inputs/virtio_blk.ko" "$g/"; fi
+if [[ -r "$inputs/inputs/guest-load-modules.sh" ]]; then cp "$inputs/inputs/guest-load-modules.sh" "$g/"; fi
 cp /usr/bin/openssl "$g/bin/"
 ldd "$api" "$cli" /usr/bin/openssl | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
     mkdir -p "$g$(dirname "$lib")"
@@ -214,7 +227,11 @@ mount -t tmpfs -o mode=1777 tmpfs /tmp
 ip link set lo up
 export PYTHONDONTWRITEBYTECODE=1
 echo GUEST_BOOT=$(cat /proc/sys/kernel/random/boot_id)
-insmod /virtio_blk.ko || poweroff -f
+if [ -x /guest-load-modules.sh ]; then
+    /guest-load-modules.sh || poweroff -f
+else
+    insmod /virtio_blk.ko || poweroff -f
+fi
 for n in $(seq 1 100); do [ -b /dev/vda ] && break; sleep .1; done
 mkdir -p /package
 phase=$(cat /phase)
@@ -307,6 +324,11 @@ if phase == 'prepare':
                 record = json.loads(Path(output).read_text())
                 assert record['result'] == 'PASS' and record['openssl_signature_verified']
                 print('ECDSA_RETIREMENT_GUEST_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/signing_policy_operator.py').exists():
+        run('python3', '/signing_policy_operator.py', '/bin/citadel-api', '/bin/citadel', '/source/signing-operator.json')
+        record = json.loads(Path('/source/signing-operator.json').read_text())
+        assert record['result'] == 'PASS'
+        print('SIGNING_OPERATOR_SHA256 ' + hashlib.sha256(Path('/source/signing-operator.json').read_bytes()).hexdigest(), flush=True)
     if Path('/mldsa_policy_vm.py').exists():
         run('python3', '/mldsa_policy_vm.py', '/tmp/mldsa-policy.json')
         print('MLDSA_POLICY ' + json.dumps(json.loads(Path('/tmp/mldsa-policy.json').read_text()), separators=(',', ':')), flush=True)
@@ -408,13 +430,23 @@ if phase == 'prepare':
     if Path('/create-with-policy').exists():
         run('python3', '/create_with_policy.py', '/bin/citadel-api', '/bin/citadel', '/tmp/create-with-policy.json')
         print('CREATE_WITH_POLICY ' + json.dumps(json.loads(Path('/tmp/create-with-policy.json').read_text()), separators=(',', ':')), flush=True)
+    if Path('/signing_provisioning_recovery.py').exists():
+        run('python3', '/signing_provisioning_recovery.py', 'prepare', '/bin/citadel-api', '/bin/citadel', '/source/signing-create.json', '--source', '/source/signing-create.work', '--package', '/package/signing-create')
+        body=Path('/source/signing-create.json').read_bytes()
+        assert json.loads(body)['result']=='PASS'
+        print('SIGNING_CREATION_PREPARE_SHA256 '+hashlib.sha256(body).hexdigest(),flush=True)
     if Path('/general_key_creation.py').exists():
         suite_args = ['--record-suite','p384-mlkem1024'] if Path('/general-create-p384').exists() else []
         run('python3','/general_key_creation.py','/bin/citadel-api','/bin/citadel','/source/general-create.json','--package','/package/general-create-recovery',*suite_args)
         record=json.loads(Path('/source/general-create.json').read_text())
         assert record['result']=='PASS'
         print('GENERAL_CREATION_GUEST_RESULT '+json.dumps(record,separators=(',',':')),flush=True)
-    if Path('/location_admission.py').exists():
+    if Path('/location_checkpoint.py').exists():
+        run('python3', '/location_checkpoint.py', '/bin/citadel-api', '/bin/citadel', '/source/location-checkpoint.json', '--prepare-package', '/package/location-checkpoint')
+        record = json.loads(Path('/source/location-checkpoint.json').read_text())
+        assert record['result'] == 'PASS'
+        print('LOCATION_CHECKPOINT_SHA256 ' + hashlib.sha256(Path('/source/location-checkpoint.json').read_bytes()).hexdigest(), flush=True)
+    if Path('/location_admission.py').exists() and not Path('/location_checkpoint.py').exists():
         run('python3', '/location_admission.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-primary.json', '--prepare-package', '/package/location')
         record = json.loads(Path('/tmp/location-primary.json').read_text())
         assert record['result'] == 'PASS'
@@ -506,7 +538,12 @@ else:
         record = json.loads(Path('/tmp/rsa-sign-restore.json').read_text())
         assert record['result'] == 'PASS' and record['source_disk_absent']
         print('RSA_SIGN_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
-    if Path('/location_admission.py').exists():
+    if Path('/location_checkpoint.py').exists():
+        run('python3', '/location_checkpoint.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-checkpoint-restore.json', '--restore-package', '/package/location-checkpoint')
+        record = json.loads(Path('/tmp/location-checkpoint-restore.json').read_text())
+        assert record['result'] == 'PASS' and record['distinct_boots'] and record['source_disk_absent']
+        print('LOCATION_CHECKPOINT_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
+    if Path('/location_admission.py').exists() and not Path('/location_checkpoint.py').exists():
         run('python3', '/location_admission.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-fallback.json', '--restore-package', '/package/location', '--require-distinct-boot')
         record = json.loads(Path('/tmp/location-fallback.json').read_text())
         assert record['result'] == 'PASS' and record['distinct_boots'] and record['source_disk_absent']
@@ -528,6 +565,17 @@ else:
         assert record['result'] == 'PASS' and record['source_disk_absent']
         print('RAW_GCM_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     run('python3', '/clean_restore_guest.py', 'restore')
+    if Path('/signing_provisioning_recovery.py').exists():
+        run('python3', '/signing_provisioning_recovery.py', 'restore', '/bin/citadel-api', '/bin/citadel', '/tmp/signing-create-restored.json', '--package', '/package/signing-create', '--root', '/tmp/signing-create-restored', '--require-source-detached')
+        body=Path('/tmp/signing-create-restored.json').read_bytes()
+        record=json.loads(body)
+        assert record['result']=='PASS' and record['source_disk_absent']
+        import base64
+        encoded=base64.b64encode(body).decode('ascii')
+        chunks=[encoded[i:i+120] for i in range(0,len(encoded),120)]
+        for index,chunk in enumerate(chunks):
+            print(f'SIGNING_CREATION_RESTORE_CHUNK {index}/{len(chunks)} {chunk}',flush=True)
+        print('SIGNING_CREATION_RESTORE_SHA256 '+hashlib.sha256(body).hexdigest(),flush=True)
     if Path('/general_key_creation_recovery.py').exists():
         run('python3','/general_key_creation_recovery.py')
     if Path('/destruction_wall_clock.py').exists():
@@ -578,7 +626,7 @@ for phase in "${phases[@]}"; do
         "${disks[@]}" -kernel "$inputs/inputs/kernel" -initrd "$results/$phase.initrd.gz" \
         -append 'console=ttyS0 rdinit=/init panic=1 quiet' >"$results/$phase.serial.log" 2>&1 &
     pid=$!
-    deadline=$((SECONDS + 300))
+    deadline=$((SECONDS + guest_timeout))
     cut=0
     while kill -0 "$pid" 2>/dev/null; do
         if (( rekey )) && [[ "$phase" == prepare ]] && grep -q '^REKEY_CUT_READY' "$results/$phase.serial.log"; then
@@ -610,6 +658,11 @@ for phase in "${phases[@]}"; do
         grep -q "^RELEASE_GUEST_VERIFIED phase=$phase source=$RELEASE_COMMIT signature=true executed_bytes_match=true" "$results/$phase.serial.log"
     fi
 done
+if [[ ${CITADEL_VM_SIGNING_OPERATOR:-0} == 1 ]]; then
+    debugfs -R 'cat /signing-operator.json' "$results/source.raw" > "$results/signing-operator.json"
+    actual=$(sha256sum "$results/signing-operator.json" | cut -d ' ' -f1)
+    grep -Eq "^SIGNING_OPERATOR_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
+fi
 if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
     debugfs -R 'cat /g40.json' "$results/source.raw" > "$results/g40.json"
     actual=$(sha256sum "$results/g40.json" | cut -d ' ' -f1)
@@ -628,6 +681,12 @@ fi
 if [[ ${CITADEL_VM_RSA_SIGN:-0} == 1 ]]; then
     grep '^RSA_SIGN_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^RSA_SIGN_GUEST_RESULT //' > "$results/rsa-sign.json"
     grep '^RSA_SIGN_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^RSA_SIGN_RESTORE_RESULT //' > "$results/rsa-sign-restore.json"
+fi
+if [[ ${CITADEL_VM_LOCATION_CHECKPOINT:-0} == 1 ]]; then
+    debugfs -R 'cat /location-checkpoint.json' "$results/source.raw" > "$results/location-checkpoint.json"
+    actual=$(sha256sum "$results/location-checkpoint.json" | cut -d ' ' -f1)
+    grep -Eq "^LOCATION_CHECKPOINT_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
+    grep '^LOCATION_CHECKPOINT_RESTORE_RESULT ' "$results/restore.serial.log" | sed 's/^LOCATION_CHECKPOINT_RESTORE_RESULT //' > "$results/location-checkpoint-restore.json"
 fi
 if [[ ${CITADEL_VM_LOCATION:-0} == 1 ]]; then
     grep '^LOCATION_PRIMARY_RESULT ' "$results/prepare.serial.log" | sed 's/^LOCATION_PRIMARY_RESULT //' > "$results/location-primary.json"
@@ -697,6 +756,12 @@ fi
 if [[ ${CITADEL_VM_CREATE_WITH_POLICY:-0} == 1 ]]; then
     grep '^CREATE_WITH_POLICY ' "$results/prepare.serial.log" | sed 's/^CREATE_WITH_POLICY //' > "$results/create-with-policy.json"
 fi
+if [[ ${CITADEL_VM_SIGNING_CREATION:-0} == 1 ]]; then
+    debugfs -R 'cat /signing-create.json' "$results/source.raw" > "$results/signing-create.json"
+    actual=$(sha256sum "$results/signing-create.json" | cut -d ' ' -f1)
+    grep -Eq "^SIGNING_CREATION_PREPARE_SHA256 ${actual}[[:space:]]*$" "$results/prepare.serial.log"
+    python3 "$here/signing_creation_receipt.py" "$results/restore.serial.log" "$results/signing-create-restored.json"
+fi
 if [[ ${CITADEL_VM_GENERAL_CREATION:-0} == 1 ]]; then
     grep '^GENERAL_CREATION_GUEST_RESULT ' "$results/prepare.serial.log" | sed 's/^GENERAL_CREATION_GUEST_RESULT //' > "$results/general-creation.json"
     grep '^GENERAL_CREATION_RECOVERY_RESULT ' "$results/restore.serial.log" | sed 's/^GENERAL_CREATION_RECOVERY_RESULT //' > "$results/general-creation-recovery.json"
@@ -738,7 +803,7 @@ fi
     cd "$results"
     find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     sha256sum *.serial.log *.host-exit *.raw environment.txt
-    for receipt in slh.json slh-restore.json dotnet-client.json java-client.json policy-checkpoint.json policy-checkpoint-restore.json location-primary.json location-fallback.json rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
+    for receipt in signing-create.json signing-create-restored.json slh.json slh-restore.json dotnet-client.json java-client.json policy-checkpoint.json policy-checkpoint-restore.json location-primary.json location-fallback.json rsa-sign.json rsa-sign-restore.json create-with-policy.json general-creation.json general-creation-recovery.json g40.json public-integrity.json resource-policy.json role-matrix.json conditional-rekey.json destruction-clock.json file-lifecycle.json native-retirement.json ecdsa.json ecdsa-restore.json ed25519.json ecdsa-retirement.jsonl key-handles.json audit-checkpoint.json audit-publication.json rsa-oaep.json rsa-two-boot.json raw-gcm.json raw-gcm-restore.json recurring-rotation.json; do
         if [[ -f $receipt ]]; then sha256sum "$receipt"; fi
     done
 ) >"$results/SHA256SUMS"

@@ -136,7 +136,7 @@ def build(args):
     suffix='.exe' if os.name=='nt' else ''
     artifacts={}
     for name in ('citadel-api','citadel'):
-        name+=suffix;shutil.copyfile(target/'debug'/name,output/name);artifacts[name]=file_sha(output/name)
+        name+=suffix;shutil.copy2(target/'debug'/name,output/name);artifacts[name]=file_sha(output/name)
     result=dict(result='PASS',profile=receipt['profile'],source_revision=receipt['source_revision'],receipt_sha256=args.receipt_sha256,lock_sha256=receipt['lock_sha256'],command=command,artifacts=artifacts,certification_claim=False)
     (output/'build-receipt.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result))
 

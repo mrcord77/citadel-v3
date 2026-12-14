@@ -1,4 +1,4 @@
-//! Independently retained, monotonic AES invocation and ML-DSA signing counts.
+//! Independently retained, monotonic AES invocation and native signing counts.
 use super::*;
 
 const HARD_LIMIT: u64 = 1u64 << 32;
@@ -37,7 +37,38 @@ impl<const MAXIMUM: u64> RetainedUsage<MAXIMUM> {
 }
 
 impl Revocations {
-    pub(crate) fn reserve_mldsa_usage(
+    /// Authenticate a snapshot without creating a lock, allocating a counter,
+    /// reconciling history or writing a checkpoint. Contention is a retryable read error.
+    pub(crate) fn read_signing_usage(&self, id: &str) -> io::Result<Option<(u64, u64)>> {
+        if !canonical_hex(id, 32) {
+            return Err(invalid("invalid signing key ID"));
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        }
+        let guard = options.open(self.checkpoint_dir.join("authority.lock"))?;
+        if !guard.metadata()?.is_file() {
+            return Err(invalid("authority lock must be a regular file"));
+        }
+        guard.try_lock_shared().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => {
+                io::Error::new(io::ErrorKind::WouldBlock, "signing usage authority busy")
+            }
+            fs::TryLockError::Error(error) => error,
+        })?;
+        let checkpoint = self.checkpoint()?;
+        self.checked(&checkpoint)?;
+        Ok(checkpoint
+            .signing_usage
+            .get(id)
+            .map(|usage| (usage.used, usage.limit)))
+    }
+
+    pub(crate) fn reserve_signing_usage(
         &self,
         id: &str,
         observed: u64,
@@ -56,14 +87,14 @@ impl Revocations {
             cp.deployment = history.deployment.clone();
         }
         // An unbounded key with no retained limit keeps its existing metadata accounting.
-        if limit.is_none() && !cp.mldsa_usage.contains_key(id) {
+        if limit.is_none() && !cp.signing_usage.contains_key(id) {
             return Ok(observed.checked_add(1));
         }
         if limit == Some(0) {
             return Ok(None);
         }
         let result = cp
-            .mldsa_usage
+            .signing_usage
             .entry(id.to_owned())
             .or_default()
             .reserve(observed, limit.unwrap_or(u64::MAX))?;
@@ -166,7 +197,7 @@ mod tests {
         let mut results: Vec<_> = (0..12)
             .map(|_| {
                 let client = authority.clone();
-                std::thread::spawn(move || client.reserve_mldsa_usage(id, 0, Some(5)).unwrap())
+                std::thread::spawn(move || client.reserve_signing_usage(id, 0, Some(5)).unwrap())
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -174,7 +205,7 @@ mod tests {
             .collect();
         results.sort_unstable();
         assert_eq!(results, vec![1, 2, 3, 4, 5]);
-        assert_eq!(authority.reserve_mldsa_usage(id, 0, None).unwrap(), None);
+        assert_eq!(authority.reserve_signing_usage(id, 0, None).unwrap(), None);
         assert_eq!(
             authority.reserve_managed_aes_usage(id, 0, 1).unwrap(),
             Some(1)
@@ -198,5 +229,35 @@ mod tests {
         reserved.sort();
         assert_eq!(reserved, (1..=17).collect::<Vec<_>>());
         assert_eq!(retained.reserve_managed_aes_usage(id, 0, 17).unwrap(), None);
+    }
+    #[test]
+    fn signing_budget_reads_are_exact_nonmutating_and_never_recreate_authority() {
+        let (root, authority, _) = authority();
+        let id = "ab".repeat(16);
+        assert_eq!(authority.read_signing_usage(&id).unwrap(), None);
+        assert_eq!(
+            authority.reserve_signing_usage(&id, 0, Some(2)).unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            authority.reserve_signing_usage(&id, 1, Some(2)).unwrap(),
+            Some(2)
+        );
+        let checkpoint = authority.checkpoint_dir.join("checkpoint.sha256");
+        let journal = authority.journal_dir.join("revocations.json");
+        let before = (fs::read(&checkpoint).unwrap(), fs::read(&journal).unwrap());
+        for _ in 0..8 {
+            assert_eq!(authority.read_signing_usage(&id).unwrap(), Some((2, 2)));
+        }
+        assert_eq!(
+            (fs::read(&checkpoint).unwrap(), fs::read(&journal).unwrap()),
+            before
+        );
+        let lock = authority.checkpoint_dir.join("authority.lock");
+        fs::remove_file(&lock).unwrap();
+        assert!(authority.read_signing_usage(&id).is_err());
+        assert!(authority.snapshot().is_err());
+        assert!(!lock.exists());
+        assert!(root.path().exists());
     }
 }

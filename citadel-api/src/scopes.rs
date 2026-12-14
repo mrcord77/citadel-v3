@@ -85,6 +85,9 @@ pub(super) fn has_scope(granted: &[Scope], required: &Scope) -> bool {
 }
 
 pub(super) fn required_scope(path: &str, method: &str) -> Option<Scope> {
+    if super::permission_inspection::is_request(path, method) {
+        return Some(Scope::Read);
+    }
     if path == "/api/v2/kms/external-connection/verify" {
         return Some(Scope::Admin);
     }
@@ -116,6 +119,9 @@ pub(super) fn required_scope(path: &str, method: &str) -> Option<Scope> {
         return Some(Scope::Manage);
     }
     if path.starts_with("/api/v2/kms/tenants") {
+        if path.split('/').nth(12) == Some("native-import-jobs") {
+            return Some(Scope::Manage);
+        }
         if path.split('/').nth(12) == Some("key-handles") {
             return Some(Scope::KeyHandle);
         }

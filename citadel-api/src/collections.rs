@@ -1,6 +1,12 @@
 //! Versioned metadata collections. A tenant is explicitly bound to an existing Domain key.
 use super::*;
 
+pub(super) fn validate_key_handle_policy(
+    path: &std::path::Path,
+) -> Result<serde_json::Value, String> {
+    provisioning::validate_candidate(path)
+}
+
 pub(super) const KEY_CREATION_STATUS_PATH: &str = "/api/v2/kms/key-creation-operations/:operation";
 
 use axum::extract::{OriginalUri, Query};
@@ -8,6 +14,8 @@ use axum::http::HeaderMap;
 use sha2::Digest;
 #[path = "general_key_creation.rs"]
 mod key_creation;
+#[path = "native_import_jobs.rs"]
+mod native_import;
 #[cfg(feature = "postgres-backend")]
 #[path = "catalog_postgres.rs"]
 mod postgres;
@@ -39,6 +47,8 @@ pub(super) struct Resource {
 #[serde(deny_unknown_fields)]
 struct Catalog {
     schema_version: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    imports: BTreeMap<String, native_import::Job>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     handles: BTreeMap<String, provisioning::Handle>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -129,6 +139,13 @@ impl Store {
                 .filter(|(_, h)| ids.contains(&h.key_id))
                 .map(|(name, _)| name.clone()),
         );
+        names.extend(
+            catalog
+                .imports
+                .values()
+                .filter(|j| ids.contains(&j.scope.key_id))
+                .map(|j| format!("{}/keys/{}", j.ring, j.scope.key_id)),
+        );
         if requires_binding && names.is_empty() {
             return Err(failure(
                 StatusCode::FORBIDDEN,
@@ -182,7 +199,7 @@ impl Store {
 
     pub fn open(directory: &FsPath) -> Result<Self, String> {
         let lease = citadel_keystore::storage::acquire_store_writer(directory)?;
-        let provisioning = provisioning::configured()?;
+        let provisioning = provisioning::configured(directory)?;
         let policy = super::resource_policy::Policy::configured(directory)?;
         let path = directory.join("resource-collections.json");
         let mode = match std::env::var("CITADEL_METADATA_STORE") {
@@ -228,6 +245,7 @@ impl Store {
         let catalog = match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Catalog {
                 schema_version: 1,
+                imports: BTreeMap::new(),
                 handles: BTreeMap::new(),
                 creations: BTreeMap::new(),
                 resources: BTreeMap::new(),
@@ -425,7 +443,7 @@ fn labels_valid(labels: &BTreeMap<String, String>) -> bool {
 }
 
 fn validate_catalog(catalog: &Catalog) -> Result<(), String> {
-    if !matches!(catalog.schema_version, 1..=4)
+    if !matches!(catalog.schema_version, 1..=5)
         || catalog.resources.len() > MAX_RESOURCES
         || catalog.handles.len() > MAX_RESOURCES
     {
@@ -433,6 +451,7 @@ fn validate_catalog(catalog: &Catalog) -> Result<(), String> {
     }
     provisioning::validate_handles(catalog)?;
     key_creation::validate(catalog)?;
+    native_import::validate(catalog)?;
     let mut bound_keys = BTreeSet::new();
     for (name, resource) in &catalog.resources {
         let target =
@@ -965,8 +984,9 @@ async fn list(
 }
 
 pub(super) fn routes() -> Router<Shared> {
-    let mut router =
-        provisioning::routes().route(KEY_CREATION_STATUS_PATH, get(key_creation::status));
+    let mut router = provisioning::routes()
+        .merge(native_import::routes())
+        .route(KEY_CREATION_STATUS_PATH, get(key_creation::status));
     for (collection, item) in [
         ("/api/v2/kms/tenants", "tenant"),
         ("/api/v2/kms/tenants/:tenant/projects", "project"),

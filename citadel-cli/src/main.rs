@@ -60,6 +60,19 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Initialize an operator-owned signing policy file (does not open a key store).
+    InitSigningPolicy {
+        path: PathBuf,
+        #[arg(long)]
+        id: String,
+        /// JSON spelling of the immutable signing key type, e.g. Signing or Ed25519.
+        #[arg(long)]
+        key_type: String,
+        #[arg(long)]
+        max_signatures: u64,
+        #[arg(long)]
+        max_age_seconds: Option<u64>,
+    },
     /// Run deployment health checks. Exits 0=all pass, 1=failure, 2=warnings.
     Doctor,
 
@@ -136,6 +149,35 @@ async fn main() {
         .init();
 
     let cli = Cli::parse();
+    if let Commands::InitSigningPolicy {
+        path,
+        id,
+        key_type,
+        max_signatures,
+        max_age_seconds,
+    } = &cli.command
+    {
+        let result = serde_json::from_value(serde_json::Value::String(key_type.clone()))
+            .map_err(|e| format!("key type: {e}"))
+            .and_then(|kind| {
+                citadel_keystore::signing_policy_config::initialize(
+                    path,
+                    citadel_keystore::signing_policy_config::SigningPolicy {
+                        id: id.clone(),
+                        name: id.clone(),
+                        applies_to: vec![kind],
+                        max_signatures: *max_signatures,
+                        max_age_seconds: *max_age_seconds,
+                    },
+                )
+            });
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        println!("Created {}", path.display());
+        return;
+    }
     let ctx = CliContext::new(cli.data_dir, cli.output.as_deref().unwrap_or("text"));
     if !matches!(
         &cli.command,
@@ -258,6 +300,7 @@ async fn main() {
         })
     });
     let exit_code = match cli.command {
+        Commands::InitSigningPolicy { .. } => unreachable!(),
         Commands::Doctor => doctor::run(&ctx).await,
         Commands::Key { action } => key::run(&ctx, action).await,
         Commands::Migrate { action } => migrate::run(&ctx, action).await,

@@ -67,7 +67,7 @@ def atomic_publish(path, body, group, initialize=False):
         temporary.unlink(missing_ok=True)
 
 
-def publish(mode, api, candidate, destination, checkpoint, data_dir, reader_group=None):
+def publish(mode, api, candidate, destination, checkpoint, data_dir, reader_group=None, policy_kind="resource"):
     if mode not in ("init", "advance") or (reader_group is not None and mode != "init"):
         raise ValueError("select the reader group during initialization")
     store = data_dir.resolve(strict=True)
@@ -81,7 +81,10 @@ def publish(mode, api, candidate, destination, checkpoint, data_dir, reader_grou
         if directory.stat().st_mode & 0o022:
             raise ValueError("operator publication directory writable by group or others")
     body, _ = read_file(candidate, 1024 * 1024)
-    verified = subprocess.run([str(api), "--validate-resource-policy", str(candidate)],
+    if policy_kind not in ("resource", "key-handle"):
+        raise ValueError("unknown native policy kind")
+    flag = "--validate-resource-policy" if policy_kind == "resource" else "--validate-key-handle-policy"
+    verified = subprocess.run([str(api), flag, str(candidate)],
                               capture_output=True, check=True, timeout=15)
     current = observation(verified.stdout)
     if current["sha256"] != hashlib.sha256(body).hexdigest():
@@ -122,9 +125,10 @@ def main():
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--data-dir", required=True, type=Path)
     parser.add_argument("--reader-group")
+    parser.add_argument("--policy-kind", choices=("resource", "key-handle"), default="resource")
     args = parser.parse_args()
     try:
-        print(json.dumps(publish(args.mode, args.api.resolve(strict=True), args.candidate, args.policy, args.checkpoint, args.data_dir, args.reader_group)))
+        print(json.dumps(publish(args.mode, args.api.resolve(strict=True), args.candidate, args.policy, args.checkpoint, args.data_dir, args.reader_group, args.policy_kind)))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Resource policy publication failed: {error}\n")
 

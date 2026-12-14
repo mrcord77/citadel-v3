@@ -108,6 +108,7 @@ impl Database {
         let namespace = database.namespace.clone();
         let empty = serde_json::to_vec(&Catalog {
             schema_version: 1,
+            imports: BTreeMap::new(),
             handles: BTreeMap::new(),
             creations: BTreeMap::new(),
             resources: BTreeMap::new(),

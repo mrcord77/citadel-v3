@@ -1,0 +1,59 @@
+name: Native PostgreSQL promotion
+on:
+  push:
+    branches: [stage1/native-postgres-promotion]
+  pull_request:
+    paths:
+      - '.github/workflows/postgres-native-promotion.yml'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'citadel-api/**'
+      - 'citadel-cli/**'
+      - 'citadel-core/**'
+      - 'citadel-envelope/**'
+      - 'citadel-keystore/**'
+      - 'scripts/security/postgres*.py'
+      - 'scripts/security/replica_revocation.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-promotion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.96.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-admission-software
+      - name: Record actual source and tools
+        run: |
+          mkdir -p evidence/replay evidence/bin
+          git rev-parse HEAD > evidence/source.txt
+          rustc -Vv > evidence/rustc.txt
+          cargo -V > evidence/cargo.txt
+          uname -a > evidence/kernel.txt
+          cp scripts/security/postgres_native_failover.py scripts/security/postgres_failover.py scripts/security/postgres_replication_services.py scripts/security/postgres_native_api.py scripts/security/replica_revocation.py evidence/replay/
+      - name: Build exact optional native API and CLI
+        run: |
+          set -euo pipefail
+          cargo build --locked -j2 -p citadel-api --features postgres-backend --bin citadel-api 2>&1 | tee evidence/api-build.log
+          cargo build --locked -j2 -p citadel-cli --bin citadel 2>&1 | tee evidence/cli-build.log
+          cp target/debug/citadel-api target/debug/citadel evidence/bin/
+          sha256sum evidence/bin/citadel-api evidence/bin/citadel > evidence/bin/SHA256SUMS
+      - name: Prepare disposable PostgreSQL image
+        run: docker pull postgres:16-alpine
+      - name: Rehearse native HTTP promotion and isolated stale clone controls
+        run: python3 scripts/security/postgres_native_failover.py target/debug/citadel-api target/debug/citadel evidence/native-promotion
+      - name: Preserve original replay promotion behavior
+        run: python3 scripts/security/postgres_failover.py target/debug/citadel-api evidence/replay-promotion.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-promotion-${{ github.sha }}
+          path: evidence
+          retention-days: 30
