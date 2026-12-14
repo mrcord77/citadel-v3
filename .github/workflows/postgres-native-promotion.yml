@@ -2,6 +2,18 @@ name: Native PostgreSQL promotion
 on:
   push:
     branches: [stage1/native-postgres-promotion]
+  pull_request:
+    paths:
+      - '.github/workflows/postgres-native-promotion.yml'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'citadel-api/**'
+      - 'citadel-cli/**'
+      - 'citadel-core/**'
+      - 'citadel-envelope/**'
+      - 'citadel-keystore/**'
+      - 'scripts/security/postgres*.py'
+      - 'scripts/security/replica_revocation.py'
   workflow_dispatch:
 permissions:
   contents: read
