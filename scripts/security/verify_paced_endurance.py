@@ -86,7 +86,10 @@ def verify(trial, seconds, seed, api_sha256, cli_sha256):
         require(len(restores) == 1 and restores[0]["restore_returncode"] == 0 and
                 [(r["status"], r["exact"]) for r in restores[0]["checks"]] == [(200, True)] * 2 + [(401, False)] * 2,
                 f"{role} restored plaintext or withdrawal mismatch")
-        reports[role] = dict(requests=count, exact_reads=reads, denials=denials, max_gap_seconds=gap_seconds)
+        recovery_seconds = (restores[0]["guest_end_ns"] - restores[0]["guest_start_ns"]) / 10**9
+        require(recovery_seconds > 0, f"{role} restore clock invalid")
+        reports[role] = dict(requests=count, exact_reads=reads, denials=denials, max_gap_seconds=gap_seconds,
+                             restore_and_readback_seconds=recovery_seconds)
     return dict(result="PASS", seconds=seconds, seed=seed, api_sha256=api_sha256, cli_sha256=cli_sha256,
                 services=reports)
 
