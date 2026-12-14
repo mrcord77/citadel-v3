@@ -17,6 +17,9 @@ def run(api,cli,root):
     def offline(directory,*args):
         p=subprocess.run([cli,'backup',*args],env=dict(env,CITADEL_DATA_DIR=str(directory)),capture_output=True,timeout=90);assert p.returncode==0,(args,p.stderr)
     offline(data,'init-revocations')
+    bootstrap_env=dict(env);bootstrap_env.pop('CITADEL_API_KEYS_PATH')
+    with server(api,data,bootstrap_env):pass
+    (data/'api-keys.json').rename(root/'credentials.json')
     def call(method,path,body=None,token=None,codes=(200,)):
         status,value=request(port,method,path,admin if token is None else token,body)
         http.append(dict(method=method,path=path,status=status));assert status in codes,(http[-1],value,codes)
