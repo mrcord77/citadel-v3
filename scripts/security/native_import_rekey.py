@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 
 from clean_restore_guest import backup_command, create, environment, prepare
 from native_aes_import_fixture import wrap
@@ -60,6 +62,19 @@ def exercise(api, cli, helper, directory):
             key = prepared["descriptor"]["key_id"]
             blob = invoice(key, domain, secrets.token_bytes(12))
             jobs.append((path, packet, key, blob, prepared["descriptor_sha256"]))
+        for endpoint in (jobs[0][0], jobs[0][0] + "/submit"):
+            for media, expected in (("text/plain", 415), ("application/json", 422)):
+                req = urllib.request.Request(f"http://127.0.0.1:{port}{endpoint}", data=b"[]",
+                                             headers={"Authorization": "Bearer " + admin, "Content-Type": media})
+                try:
+                    with urllib.request.urlopen(req, timeout=10):
+                        raise AssertionError("malformed import request was accepted")
+                except urllib.error.HTTPError as error:
+                    with error:
+                        assert error.code == expected and error.headers.get_content_type() == "text/plain"
+                        assert error.read()
+                observations.append(dict(method="POST", path=endpoint, media_type=media, status=expected))
+        assert call(port, "GET", jobs[0][0])["descriptor_sha256"] == jobs[0][4]
         result = call(port, "POST", jobs[0][0]+"/submit", {"packet": jobs[0][1]})
         assert result["result"]["key_id"] == jobs[0][2]
 

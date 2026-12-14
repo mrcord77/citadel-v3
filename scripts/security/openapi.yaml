@@ -717,7 +717,7 @@ paths:
           maxLength: 63
           pattern: ^[a-z0-9][a-z0-9_-]*$
       responses: &native_import_003
-        '200':
+        '200': &native_import_response_200
           description: Durably retained job view; key result only after required audit
             and native publication.
           content:
@@ -793,23 +793,23 @@ paths:
                     properties:
                       result:
                         type: 'null'
-        '400':
+        '400': &native_import_response_400
           description: Request denied or unavailable.
-        '401':
+        '401': &native_import_response_401
           description: Request denied or unavailable.
-        '403':
+        '403': &native_import_response_403
           description: Request denied or unavailable.
-        '404':
+        '404': &native_import_response_404
           description: Request denied or unavailable.
-        '409':
+        '409': &native_import_response_409
           description: Conflicting intent, ciphertext, expiry, or non-cancellable
             publication.
-        '413':
+        '413': &native_import_response_413
           description: Request denied or unavailable.
-        '503':
+        '503': &native_import_response_503
           description: Required custody, retention, audit, policy, or storage unavailable;
             retry the same operation.
-        '507':
+        '507': &native_import_response_507
           description: Request denied or unavailable.
     post:
       summary: Prepare or resume a native AES import job
@@ -841,7 +841,26 @@ paths:
                 expires_unix:
                   type: integer
                   format: int64
-      responses: *native_import_003
+      responses: &native_import_write
+        '200': *native_import_response_200
+        '400': *native_import_response_400
+        '401': *native_import_response_401
+        '403': *native_import_response_403
+        '404': *native_import_response_404
+        '409': *native_import_response_409
+        '413': *native_import_response_413
+        '503': *native_import_response_503
+        '507': *native_import_response_507
+        '415':
+          description: Missing or unsupported JSON media type.
+          content:
+            text/plain:
+              schema: {type: string}
+        '422':
+          description: The JSON value cannot be decoded into the import request.
+          content:
+            text/plain:
+              schema: {type: string}
     delete:
       summary: Cancel before native publication begins
       description: Native software AES-256-GCM import only. Requires the single-writer
@@ -900,7 +919,7 @@ paths:
                       type: string
                       minLength: 568
                       maxLength: 568
-      responses: *native_import_003
+      responses: *native_import_write
   /api/v2/kms/external-connection/verify:
     post:
       summary: Verify the deployment's pinned external software custody connection
