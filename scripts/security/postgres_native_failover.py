@@ -213,7 +213,7 @@ def run(api, cli, output):
             with server_process(str(api), first, stale_env) as (port, _):
                 exact(port, first_blob, reader)
                 install(lagging, "native_key_authorities", lagging_native)
-                call(port, "GET", "/api/auth/whoami", reader)
+                call(port, "GET", "/api/auth/whoami")
                 call(port, "POST", endpoint, reader, dict(aad, blob=first_blob), 503)
                 call(port, "GET", "/health", expected=503)
                 install(lagging, "native_key_authorities", current_native)
