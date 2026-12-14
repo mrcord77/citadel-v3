@@ -5,6 +5,7 @@ import csv
 import contextlib
 import hashlib
 import hmac
+import http.client
 import json
 import math
 import os
@@ -111,7 +112,7 @@ def verify_redis_recovery(binary, source, env, token, records, recreate):
         verify_unread(port, records[1])
 
 
-def measure(binary, source, env, token, records, concurrency, redis=None):
+def measure(binary, source, env, token, records, concurrency, redis=None, capacity_pilot=False):
     with tempfile.TemporaryDirectory(dir=source.parent) as temp:
         data = Path(temp) / "data"
         shutil.copytree(source, data)
@@ -121,17 +122,25 @@ def measure(binary, source, env, token, records, concurrency, redis=None):
         if "CITADEL_REVOCATION_DIR" in env:
             env = dict(env, CITADEL_API_KEYS_PATH=str(data / "api-keys.json"))
         with server_process(binary, data, env) as (port, proc):
-            def decrypt(record):
+            def decrypt(record, observe_refusals=False):
                 route, expected, payload = record
                 start = time.perf_counter_ns()
-                status, body = request(port, "POST", route, token, payload)
+                try:
+                    status, body = request(port, "POST", route, token, payload)
+                except (OSError, http.client.HTTPException) as error:
+                    if not observe_refusals:
+                        raise
+                    return (time.perf_counter_ns() - start) / 1e6, type(error).__name__
                 elapsed = time.perf_counter_ns() - start
-                if status != 200 or body.get("plaintext", "").encode() != expected:
+                if observe_refusals and status in (429, 503, 504) and (
+                        body is None or isinstance(body, dict) and not {"plaintext", "plaintext_hex"} & body.keys()):
+                    return elapsed / 1e6, str(status)
+                if status != 200 or not isinstance(body, dict) or body.get("plaintext", "").encode() != expected:
                     raise RuntimeError(f"decrypt failed status or plaintext verification: {status}")
-                return elapsed / 1e6
+                return elapsed / 1e6, "200"
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
-                list(pool.map(decrypt, records[:16]))
+                warmup = list(pool.map(lambda row: decrypt(row, capacity_pilot), records[:16]))
                 cpu = cpu_seconds(proc.pid)
                 io_path = Path(f"/proc/{proc.pid}/io")
                 def written_bytes():
@@ -139,7 +148,7 @@ def measure(binary, source, env, token, records, concurrency, redis=None):
                                     if line.startswith("write_bytes:")))
                 writes_before = written_bytes()
                 start = time.perf_counter()
-                timings = list(pool.map(decrypt, records[16:]))
+                attempts = list(pool.map(lambda row: decrypt(row, capacity_pilot), records[16:]))
                 duration = time.perf_counter() - start
                 cpu_used = cpu_seconds(proc.pid) - cpu
                 writes = written_bytes() - writes_before
@@ -159,10 +168,12 @@ def measure(binary, source, env, token, records, concurrency, redis=None):
                     raise RuntimeError(f"duplicate decrypt returned unexpected response: {status}")
                 if int(redis("DBSIZE")) - initial_size != len(records):
                     raise RuntimeError("durable replay claims differ from the number of unique decryptions")
-    ordered = sorted(timings)
-    return timings, (statistics.median(ordered), ordered[math.ceil(.95 * len(ordered)) - 1],
-                     len(ordered) / duration, 1000 * cpu_used / len(ordered),
-                     ordered[math.ceil(.99 * len(ordered)) - 1], peak_kib, writes)
+    ordered = sorted(latency for latency, status in attempts if status == "200")
+    def percentile(q):
+        return ordered[math.ceil(q * len(ordered)) - 1] if ordered else None
+    metrics = (statistics.median(ordered) if ordered else None, percentile(.95), len(ordered) / duration,
+               1000 * cpu_used / len(ordered) if ordered else None, percentile(.99), peak_kib, writes)
+    return attempts, metrics, warmup
 
 
 def summarize(output):
@@ -180,7 +191,10 @@ def summarize(output):
         pairs = sorted(arms["current"])
         if set(pairs) != set(arms["candidate"]) or not pairs:
             raise ValueError("incomplete paired observations")
-        summary = {a: {m: statistics.median(float(row[m]) for row in observations.values())
+        def batch_median(observations, metric):
+            values = [row[metric] for row in observations.values()]
+            return statistics.median(map(float, values)) if all(v != "" for v in values) else None
+        summary = {a: {m: batch_median(observations, m)
                        for m in metrics} for a, observations in arms.items()}
         if len(pairs) == 12:
             def ratios(metric):
@@ -211,6 +225,7 @@ def main():
     parser.add_argument("--pairs", type=int, default=6)
     parser.add_argument("--requests", type=int, default=128)
     parser.add_argument("--payload-bytes", type=int, choices=(1024, 65536, 262144), default=1024)
+    parser.add_argument("--capacity-pilot", action="store_true", help="record unavailable reads across the grid; requires two stored-record pairs")
     parser.add_argument("--history-cli", type=Path, help="initialize retained history and use file-backed shared credentials")
     parser.add_argument("--data-parent", type=Path, help="existing temporary data and file-replay storage parent")
     parser.add_argument("--journal-parent", type=Path)
@@ -222,6 +237,8 @@ def main():
                         help="require both frozen concurrency gates to qualify; otherwise exit 2")
     parser.add_argument("--stored-records", action="store_true", help="measure repeatable application record reads")
     args = parser.parse_args()
+    if args.capacity_pilot and (not args.stored_records or args.pairs != 2 or args.check_budget):
+        parser.error("availability diagnostics require two stored-record pairs outside the release budget")
     if args.stored_records and args.compose_redis:
         parser.error("the Redis replay recovery workload exercises single-use messages")
     if len(set(args.concurrency)) != len(args.concurrency):
@@ -266,7 +283,9 @@ def main():
         (args.out / "environment.json").write_text(json.dumps(metadata, indent=2))
         records = fixtures(binaries["current"], source, env, token, args.requests + 16, args.stored_records, args.payload_bytes)
         r, b = csv.writer(raw), csv.writer(batches)
-        r.writerow(["concurrency", "pair", "order", "arm", "request", "latency_ms"])
+        r.writerow(["concurrency", "pair", "order", "arm", "request", "latency_ms", "status"])
+        refused = 0
+        warmup_refused = 0
         b.writerow(["concurrency", "pair", "order", "arm", "p50_ms", "p95_ms", "verified_decrypts_s", "server_cpu_ms_per_decrypt",
                     "p99_ms", "server_peak_rss_kib", "server_write_bytes"])
         for concurrency in args.concurrency:
@@ -275,15 +294,21 @@ def main():
             for pair, order in enumerate(orders):
                 arms = ["current", "candidate"] if order % 2 == 0 else ["candidate", "current"]
                 for index, arm in enumerate(arms):
-                    times, metrics = measure(binaries[arm], source, env, token, records, concurrency, redis)
-                    r.writerows((concurrency, pair, index, arm, i, t) for i, t in enumerate(times))
+                    attempts, metrics, warmup = measure(binaries[arm], source, env, token, records, concurrency, redis, args.capacity_pilot)
+                    refused += sum(status != "200" for _, status in attempts)
+                    warmup_refused += sum(status != "200" for _, status in warmup)
+                    r.writerows((concurrency, pair, index, arm, i, t, status) for i, (t, status) in enumerate(attempts))
                     b.writerow((concurrency, pair, index, arm, *metrics))
                     raw.flush()
                     batches.flush()
         if redis:
             verify_redis_recovery(binaries["candidate"], source, env, token, records, recreate)
     summary = summarize(args.out)
-    print(f"Verified {len(args.concurrency) * args.pairs * 2 * args.requests} measured plaintext responses")
+    total = len(args.concurrency) * args.pairs * 2 * args.requests
+    print(f"Verified {total - refused} of {total} measured plaintext responses")
+    if args.capacity_pilot:
+        counts = dict(attempts=total, verified=total-refused, unavailable=refused, warmup_unavailable=warmup_refused)
+        (args.out / "availability.json").write_text(json.dumps(counts, indent=2) + "\n")
     if args.check_budget and any(row["budget"]["verdict"] != "meets budget" for row in summary.values()):
         raise SystemExit(2)
 
