@@ -1,4 +1,4 @@
-# PostgreSQL native record admission: experimental library milestone
+# PostgreSQL native record admission and bounded HTTP profile
 
 This branch implements an explicit `PostgresNativeStore` backend for the native
 Root/Domain/KEK/DEK hierarchy. The core library gate passed on `9bec6ea` in hosted run `49307963963`.
@@ -66,7 +66,7 @@ need native-row insertion, deletion or enrollment/canary update privileges.
 The synthetic probe uses two independent Keystore/StateEnforcer contexts and
 fresh OS processes with actual cryptographic input/output, not mocked SQL or
 constant success responses. Its fixed public test master is exclusively for the
-disposable test. The driver is intended to check:
+disposable test. The qualified library driver checks:
 
 - exact original stored-record plaintext through the other context/process;
 - exactly one winner for concurrent revision-bound rotation and observed-record
@@ -103,7 +103,9 @@ The HTTP campaign checks cross-replica generation/activation, exact original
 stored records, conflicting rotations, historical ciphertext, independent key and
 credential withdrawal, restart, unsupported-operation refusal and native-only
 checkpoint/substitution failures while the credential endpoint remains usable.
-The library gate separately covers stale DB rollback, outages and canonical CAS.
+The API campaign also isolates an older native row snapshot while keeping current
+credentials usable, and checks native readiness and required audit failure.
+The library gate separately covers complete stale DB rollback, outages and canonical CAS.
 
 There is no credential/key single-transaction authorization boundary or native
 file migration in this milestone. No HSM/FIPS, HQC, signing,

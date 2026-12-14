@@ -1312,6 +1312,13 @@ async fn health(State(state): State<Shared>) -> impl IntoResponse {
         )
             .into_response();
     }
+    if state.native_postgres && state.keystore.list_keys().await.is_err() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"status":"native key authority unavailable"})),
+        )
+            .into_response();
+    }
     let mut body = serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),

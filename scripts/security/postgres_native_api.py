@@ -156,6 +156,7 @@ def run(api, cli, output):
             def control_exact(port):
                 check("unrelated control invoice recovered", call(port, "POST", "/api/v1/records/native-control/decrypt", survivor["api_key"], control_record)["plaintext"] == original)
 
+            stale_native = service.sql("SELECT revision::text || ' : ' || encode(payload,'hex') FROM citadel_state.native_key_authorities").split(" : ")
             call(ports[0], "DELETE", "/api/auth/keys/" + reader["key_id"])
             call(ports[1], "POST", endpoint, reader["api_key"], record, 401)
             call(ports[1], "POST", f"/api/keys/{key}/revoke", payload={})
@@ -171,8 +172,18 @@ def run(api, cli, output):
             service.sql("UPDATE citadel_state.native_key_authorities SET payload=decode('" + json.dumps(altered).encode().hex() + "','hex')")
             call(ports[0], "GET", "/api/auth/whoami")
             status, body = request(ports[0], "POST", "/api/v1/records/native-control/decrypt", survivor["api_key"], control_record)
+            report["native_substitution_status"] = status
             check("native substitution withholds original plaintext", status >= 400 and (not isinstance(body, dict) or "plaintext" not in body))
+            call(ports[0], "GET", "/health", expected=503)
             service.sql("UPDATE citadel_state.native_key_authorities SET payload=decode('" + raw + "','hex')")
+            control_exact(ports[1])
+            current_native = service.sql("SELECT revision::text || ' : ' || encode(payload,'hex') FROM citadel_state.native_key_authorities").split(" : ")
+            service.sql("UPDATE citadel_state.native_key_authorities SET revision=" + stale_native[0] + ",payload=decode('" + stale_native[1] + "','hex')")
+            call(ports[0], "GET", "/api/auth/whoami")
+            status, body = request(ports[0], "POST", endpoint, survivor["api_key"], record)
+            report["stale_native_status"] = status
+            check("stale native snapshot cannot return revoked plaintext", status >= 400 and (not isinstance(body, dict) or "plaintext" not in body))
+            service.sql("UPDATE citadel_state.native_key_authorities SET revision=" + current_native[0] + ",payload=decode('" + current_native[1] + "','hex')")
             control_exact(ports[1])
             native_floor = Path(env["CITADEL_POSTGRES_NATIVE_CHECKPOINT"])
             held = native_floor.with_suffix(".held")
@@ -180,7 +191,9 @@ def run(api, cli, output):
             try:
                 call(ports[1], "GET", "/api/auth/whoami")
                 status, body = request(ports[1], "POST", "/api/v1/records/native-control/decrypt", survivor["api_key"], control_record)
+                report["missing_native_floor_status"] = status
                 check("missing native floor withholds plaintext", status >= 400 and (not isinstance(body, dict) or "plaintext" not in body))
+                call(ports[1], "GET", "/health", expected=503)
             finally:
                 held.rename(native_floor)
             control_exact(ports[0])
@@ -188,6 +201,19 @@ def run(api, cli, output):
             control_exact(port)
             call(port, "POST", endpoint, reader["api_key"], record, 401)
             call(port, "POST", endpoint, survivor["api_key"], record, 400)
+            # Trigger a required audit append failure, then prove another replica
+            # continues to recover the same untouched control record.
+            audit = second / "citadel-audit.jsonl"
+            held_audit = second / "citadel-audit.held"
+            audit.rename(held_audit)
+            audit.mkdir()
+            try:
+                call(port, "POST", "/api/v1/records/native-control/decrypt", survivor["api_key"], control_record, 503)
+            finally:
+                audit.rmdir()
+                held_audit.rename(audit)
+        with server_process(str(api), first, configurations[0]) as (port, _):
+            control_exact(port)
         report["result"] = "PASS"
     except Exception as error:
         report["error"] = str(error).replace(password, "[password]")
