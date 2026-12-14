@@ -1,0 +1,39 @@
+name: Historical FIPS feature runtime
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/historical-profile.yml'
+      - 'scripts/dependency_profiles.py'
+      - 'citadel-envelope/tests/awslc_fips_mode.rs'
+permissions:
+  contents: read
+jobs:
+  historical-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check the historical dependency graph, runtime mode and invoice behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/historical"
+          mkdir "$out"
+          src="$RUNNER_TEMP/export"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/build-target"
+          python3 scripts/dependency_profiles.py prepare --profile historical-fips --revision "$GITHUB_SHA" --output "$src" > "$out/source.json"
+          python3 scripts/dependency_profiles.py build --source "$src" --receipt-sha256 "$(jq -er .receipt_sha256 "$out/source.json")" --target "$CARGO_TARGET_DIR" --output "$out/build" --timeout 2400
+          (cd "$src" && cargo test --locked -j2 -p citadel-envelope --features fips --test awslc_fips_mode -- --nocapture) 2>&1 | tee "$out/runtime.log"
+          python3 scripts/security/record_quickstart.py --binary "$out/build/citadel-api" | tee "$out/invoice.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: historical-profile-runtime
+          path: |
+            ${{ runner.temp }}/historical/source.json
+            ${{ runner.temp }}/historical/build/build-receipt.json
+            ${{ runner.temp }}/historical/build/build.log
+            ${{ runner.temp }}/historical/runtime.log
+            ${{ runner.temp }}/historical/invoice.log
