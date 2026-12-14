@@ -367,7 +367,7 @@ impl PostgresNativeStore {
         replacement: KeyMetadata,
     ) -> Result<(), KeystoreError> {
         let db = Arc::clone(self);
-        self.transaction(move |tx,snapshot| {
+        let committed = self.transaction(move |tx,snapshot| {
             db.validate_record(&replacement)?;
             if replacement.state == KeyState::Destroyed || replacement.policy_id.is_some() || !replacement.destruction_schedules.is_empty() || replacement.rotation_schedule.is_some() {
                 return Err(failure());
@@ -377,7 +377,8 @@ impl PostgresNativeStore {
                 Some(expected)=>{
                     let current=snapshot.keys.get(expected.id.as_str()).cloned().ok_or_else(failure)?;
                     let current=Self::effective(&history,current)?;
-                    if !same(&current,&expected)? || replacement.id!=expected.id || replacement.key_type!=expected.key_type || replacement.parent_id!=expected.parent_id || replacement.created_at!=expected.created_at {return Err(failure());}
+                    if !same(&current,&expected)? {return Ok(false);}
+                    if replacement.id!=expected.id || replacement.key_type!=expected.key_type || replacement.parent_id!=expected.parent_id || replacement.created_at!=expected.created_at {return Err(failure());}
                 }
                 None=>if snapshot.keys.contains_key(replacement.id.as_str()) || replacement.state!=KeyState::Pending || replacement.current_version!=1 || replacement.versions.len()!=1 {return Err(failure());},
             }
@@ -389,8 +390,14 @@ impl PostgresNativeStore {
             if bytes.len()>MAX_BYTES {return Err(failure());}
             let next=snapshot.generation.checked_add(1).ok_or_else(failure)?;
             let changed=tx.execute("UPDATE citadel_state.native_key_authorities SET revision=$2,payload=$3 WHERE namespace=$1 AND revision=$4",&[&&db.namespace[..],&next,&bytes,&snapshot.generation]).map_err(|_|failure())?;
-            if changed!=1 {return Err(failure());}snapshot.generation=next;Ok(())
-        }).map_err(storage)
+            if changed!=1 {return Err(failure());}snapshot.generation=next;Ok(true)
+        }).map_err(storage)?;
+        if !committed {
+            return Err(KeystoreError::PolicyViolation(
+                "native record changed since observation".into(),
+            ));
+        }
+        Ok(())
     }
     fn check_binding(&self, directory: &FsPath) -> Result<(), KeystoreError> {
         let path = directory.join(MARKER);

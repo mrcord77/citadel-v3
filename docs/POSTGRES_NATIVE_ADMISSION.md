@@ -1,10 +1,10 @@
 # PostgreSQL native record admission: experimental library milestone
 
 This branch implements an explicit `PostgresNativeStore` backend for the native
-Root/Domain/KEK/DEK hierarchy. **Hosted compilation and functional qualification
-are pending.** Rustfmt parsing is not a correctness result. The HTTP server does
-not select this backend yet; existing file/default and other custody profiles
-are unchanged. G45 is not complete.
+Root/Domain/KEK/DEK hierarchy. The core library gate passed on `9bec6ea` in hosted run `49307963963`.
+The current branch adds an explicit bounded HTTP selector and two-process HTTP
+functional campaign. That campaign must pass before this selector is qualified.
+G45 remains open until its HTTP and integration gates pass.
 
 The backend is an authoritative PostgreSQL native record store, not a replicated
 copy of a file directory. Each mutation locks the namespace row, compares the
@@ -90,8 +90,23 @@ Only its completed receipts can qualify these claims.
 
 ## Deliberate limits
 
-No HTTP opt-in, credential/key single-transaction authorization boundary or
-native file migration is exposed in this milestone. No HSM/FIPS, HQC, signing,
+The opt-in HTTP profile uses `CITADEL_NATIVE_STORE=postgres` with the
+`postgres-backend` build, the software master, PostgreSQL credentials/replay and
+separately retained native/credential/revocation checkpoints. Explicit enrollment
+uses `citadel-api --init-postgres-native` for each stopped replica after replay
+and revocation initialization. It accepts an empty native directory, and startup
+requires the existing enrollment. Every key access refreshes its local enforcer
+registration from the current shared native hierarchy. A middleware allowlist
+rejects unsupported routes before handlers can create local operation ledgers.
+
+The HTTP campaign checks cross-replica generation/activation, exact original
+stored records, conflicting rotations, historical ciphertext, independent key and
+credential withdrawal, restart, unsupported-operation refusal and native-only
+checkpoint/substitution failures while the credential endpoint remains usable.
+The library gate separately covers stale DB rollback, outages and canonical CAS.
+
+There is no credential/key single-transaction authorization boundary or native
+file migration in this milestone. No HSM/FIPS, HQC, signing,
 MAC, managed/raw AES, custom policy, scheduling, destruction, retirement,
 metadata deletion or multi-key rewrap profile is qualified. Unsupported writes
 refuse rather than falling back to files. Per-process enforcer registration and
