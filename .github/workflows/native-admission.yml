@@ -36,8 +36,11 @@ jobs:
           rustc -Vv > evidence/rustc.txt
           cargo -V > evidence/cargo.txt
           uname -a > evidence/kernel.txt
-          mkdir -p evidence/replay
-          cp scripts/security/postgres_native_api.py scripts/security/postgres_native_recovery.py scripts/security/postgres_credential_services.py scripts/security/replica_revocation.py scripts/security/postgres_credentials.py scripts/security/postgres_catalog_recovery.py scripts/security/catalog_checkpoint_withdrawal.py scripts/security/catalog_delivery_recovery.py scripts/security/catalog_outbox_consumer.py evidence/replay/
+          python3 --version > evidence/python.txt
+          docker --version > evidence/docker.txt
+          mkdir -p evidence/replay/scripts/security evidence/replay/examples
+          cp scripts/security/postgres_native_api.py scripts/security/postgres_native_recovery.py scripts/security/postgres_credential_services.py scripts/security/replica_revocation.py scripts/security/postgres_credentials.py scripts/security/postgres_catalog_recovery.py scripts/security/catalog_checkpoint_withdrawal.py scripts/security/catalog_delivery_recovery.py evidence/replay/scripts/security/
+          cp examples/catalog_outbox_consumer.py evidence/replay/examples/
       - name: Check formatting and compile the actual probe
         run: |
           set -euo pipefail
