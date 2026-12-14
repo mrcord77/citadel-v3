@@ -1,0 +1,52 @@
+﻿name: Frozen G50 provisioned contract diagnostic
+on:
+  push:
+    branches: [diagnostic/g50-d09-warning-coverage]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify product source and schemas are unchanged
+        run: |
+          git diff --exit-code d09b74878fb31dbbdeb7c635581d066ca9d8916b HEAD -- '*.rs' Cargo.lock Cargo.toml 'citadel-*/Cargo.toml' scripts/security/openapi.yaml scripts/security/kms_collections_openapi.yaml scripts/security/kms_metadata_postgres_openapi.yaml scripts/security/contract_fixtures.py scripts/security/contract_warning_operations.json
+      - name: Install existing observer dependencies
+        run: python -m pip install 'jsonschema==4.25.1' 'PyYAML==6.0.3' 'openapi-spec-validator==0.7.2' cryptography
+      - name: Download the exact selected signed artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/g50-results"
+          gh run download 49321950191 -R mrcord77/citadel-v3 -n software-candidate-fixture -D "$RUNNER_TEMP/download"
+          python diagnostics/g50/verify_artifact.py "$RUNNER_TEMP/download/patched-candidate.tar.gz" "$RUNNER_TEMP/selected" diagnostics/g50/release-fixture.pub "$RUNNER_TEMP/g50-results/artifact.json"
+      - name: Preserve and rerun the original 62-operation baseline
+        run: |
+          set +e
+          python scripts/security/contract_fixtures.py "$RUNNER_TEMP/selected/candidate/bin/citadel-api" "$RUNNER_TEMP/selected/candidate/bin/citadel" scripts/security/contract_warning_operations.json "$RUNNER_TEMP/g50-results/baseline" --min-positive-operations 61 > "$RUNNER_TEMP/baseline-private.log" 2>&1
+          result=$?
+          printf '%s\n' "$result" > "$RUNNER_TEMP/g50-results/baseline.exit"
+          exit "$result"
+      - name: Observe all 78 current warned operations with real configured fixtures
+        run: |
+          set +e
+          python scripts/security/contract_warning_diagnostic.py "$RUNNER_TEMP/selected/candidate/bin/citadel-api" "$RUNNER_TEMP/selected/candidate/bin/citadel" diagnostics/g50/current-warning-operations.json "$RUNNER_TEMP/g50-results/current" --min-positive-operations 77 > "$RUNNER_TEMP/current-private.log" 2>&1
+          result=$?
+          printf '%s\n' "$result" > "$RUNNER_TEMP/g50-results/current.exit"
+          exit "$result"
+      - name: Verify positive coverage, default refusal, schema results and binary identity
+        run: python diagnostics/g50/verify_results.py "$RUNNER_TEMP/g50-results" "$RUNNER_TEMP/selected/candidate/bin"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: g50-frozen-d09-contract-observations
+          path: ${{ runner.temp }}/g50-results
+          if-no-files-found: error

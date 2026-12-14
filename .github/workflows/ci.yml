@@ -2,6 +2,7 @@ name: ci
 
 on:
   push:
+    branches-ignore: [diagnostic/g50-d09-warning-coverage]
   pull_request:
 
 env:
