@@ -142,6 +142,16 @@ def run(api, root):
         omitted.pop("CITADEL_TENANT_WINDOWS_JSON")
         result = subprocess.run([str(api)], env=omitted, capture_output=True, timeout=15)
         check("enrolled replica refuses omitted windows configuration", result.returncode != 0)
+        binding = first / "tenant-windows.binding.json"
+        saved = first / "tenant-windows.binding.saved"
+        binding.rename(saved)
+        try:
+            binding.symlink_to(first / "missing-binding-target")
+            result = subprocess.run([str(api)], env=omitted, capture_output=True, timeout=15)
+            check("broken enrollment symlink cannot disable tenant windows", result.returncode != 0)
+        finally:
+            binding.unlink()
+            saved.rename(binding)
         changed = json.loads(env["CITADEL_TENANT_WINDOWS_JSON"])
         changed[1]["max_requests"] = 999
         conflict = dict(envs[0], CITADEL_TENANT_WINDOWS_JSON=json.dumps(changed), CITADEL_PORT="0")

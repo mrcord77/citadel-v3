@@ -75,11 +75,13 @@ fn parse(json: &str) -> Result<BTreeMap<String, Tenant>, &'static str> {
 impl TenantWindows {
     pub(super) fn configured(directory: &str) -> Result<Self, String> {
         let json = configured_json()?;
-        if json.is_none()
-            && std::path::Path::new(directory)
-                .join("tenant-windows.binding.json")
-                .exists()
-        {
+        let binding = std::path::Path::new(directory).join("tenant-windows.binding.json");
+        let enrolled = match std::fs::symlink_metadata(binding) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => return Err("tenant window binding unavailable".into()),
+        };
+        if json.is_none() && enrolled {
             return Err("enrolled store requires shared tenant window configuration".into());
         }
         #[cfg(feature = "postgres-backend")]
