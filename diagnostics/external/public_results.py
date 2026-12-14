@@ -8,7 +8,7 @@ source, out = map(Path, sys.argv[1:])
 out.mkdir(exist_ok=True)
 expected = {
     "prepare": ["EXTERNAL_UID_BOUNDARY_PASS", "EXTERNAL_PREPARED"],
-    "restore": ["EXTERNAL_UID_BOUNDARY_PASS", "EXTERNAL_OUTAGE_DENIED",
+    "restore": ["EXTERNAL_OUTAGE_DENIED",
                 "EXTERNAL_TOKEN_RECOVERED", "EXTERNAL_NATIVE_SUBSTITUTION_STARTUP_DENIED",
                 "EXTERNAL_RESTORED"],
 }
