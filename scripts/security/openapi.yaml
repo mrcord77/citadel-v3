@@ -660,7 +660,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/PermissionInspectionResult'}
         '400': {description: Invalid or unsupported permission inspection}
-        '401': {description: Missing, invalid, expired or revoked credential}
+        '401': {description: 'Missing, invalid, expired or revoked credential'}
         '403': {description: Credential conditions changed or conditional route refused}
         '413': {description: Request body exceeds the configured limit}
         '429': {description: Request rate budget exhausted}
