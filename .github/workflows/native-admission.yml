@@ -1,0 +1,68 @@
+name: Native transactional admission
+on:
+  push:
+    branches: [stage1/postgres-native-admission]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-admission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.96.1
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-admission-software
+      - name: Record actual source and tools
+        run: |
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/source.txt
+          rustc -Vv > evidence/rustc.txt
+          cargo -V > evidence/cargo.txt
+          uname -a > evidence/kernel.txt
+          mkdir -p evidence/replay
+          cp scripts/security/postgres_native_api.py scripts/security/postgres_native_recovery.py scripts/security/postgres_credential_services.py scripts/security/replica_revocation.py evidence/replay/
+      - name: Check formatting and compile the actual probe
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo build --locked -j2 -p citadel-keystore --features postgres-backend --example postgres_native_probe 2>&1 | tee evidence/build.log
+          mkdir -p evidence/bin
+          cp target/debug/examples/postgres_native_probe evidence/bin/
+          sha256sum evidence/bin/postgres_native_probe > evidence/bin/SHA256SUMS
+      - name: Run library regression and strict lint
+        run: |
+          set -euo pipefail
+          cargo test --locked -j2 -p citadel-keystore --features postgres-backend 2>&1 | tee evidence/keystore-tests.log
+          cargo clippy --locked -j2 -p citadel-keystore --features postgres-backend --examples -- -D warnings 2>&1 | tee evidence/clippy.log
+      - name: Build the bounded opt-in API and run API regressions
+        run: |
+          set -euo pipefail
+          cargo build --locked -j2 -p citadel-api --features postgres-backend --bin citadel-api 2>&1 | tee evidence/api-build.log
+          cargo build --locked -j2 -p citadel-cli --bin citadel 2>&1 | tee evidence/cli-build.log
+          cargo test --locked -j2 -p citadel-api --features postgres-backend 2>&1 | tee evidence/api-tests.log
+          cargo clippy --locked -j2 -p citadel-api --features postgres-backend -- -D warnings 2>&1 | tee evidence/api-clippy.log
+          cp target/debug/citadel-api target/debug/citadel evidence/bin/
+          sha256sum evidence/bin/citadel-api evidence/bin/citadel >> evidence/bin/SHA256SUMS
+      - name: Prepare disposable actual PostgreSQL service
+        run: docker pull postgres:16-alpine
+      - name: Verify encrypted native records and conditional lifecycle publication
+        run: |
+          python3 scripts/security/postgres_native_recovery.py --probe target/debug/examples/postgres_native_probe --output evidence/native-state
+      - name: Verify shared native keys through two actual API processes
+        run: |
+          python3 scripts/security/postgres_native_api.py --api target/debug/citadel-api --cli target/debug/citadel --output evidence/native-api
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-admission-${{ github.sha }}
+          path: evidence
+          retention-days: 30

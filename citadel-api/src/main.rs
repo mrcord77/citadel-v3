@@ -29,6 +29,7 @@
 //!   admin key. After that, manage keys via POST /api/auth/keys.
 
 mod domain_authorization;
+mod native_postgres;
 use domain_authorization::{authorize_domain_access, require_global_admin, Operation};
 mod algorithm_contracts;
 mod credential_admission;
@@ -639,6 +640,7 @@ mod device_root;
 mod external_connections;
 
 struct AppState {
+    native_postgres: bool,
     rotation_scheduler: rotation_schedule::Scheduler,
     collections: collections::Store,
     #[cfg(target_os = "linux")]
@@ -1312,6 +1314,13 @@ async fn health(State(state): State<Shared>) -> impl IntoResponse {
         )
             .into_response();
     }
+    if state.native_postgres && state.keystore.list_keys().await.is_err() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"status":"native key authority unavailable"})),
+        )
+            .into_response();
+    }
     let mut body = serde_json::json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
@@ -1484,6 +1493,25 @@ async fn generate_key(
     headers: axum::http::HeaderMap,
     Json(req): Json<GenerateKeyReq>,
 ) -> impl IntoResponse {
+    if state.native_postgres
+        && (headers.contains_key("idempotency-key")
+            || req.policy_id.is_some()
+            || !matches!(
+                parse_key_type(&req.key_type),
+                Some(
+                    KeyType::Root
+                        | KeyType::Domain
+                        | KeyType::KeyEncrypting
+                        | KeyType::DataEncrypting
+                )
+            )
+            || matches!(
+                req.record_suite.or(req.wrapping_suite),
+                Some(citadel_keystore::types::RecordSuite::DualProvider)
+            ))
+    {
+        return (StatusCode::CONFLICT, Json(serde_json::json!({"error":"key creation unavailable in the native PostgreSQL profile"}))).into_response();
+    }
     if headers.contains_key("idempotency-key") {
         return collections::generate_idempotent(&state, &auth, &headers, req).await;
     }
@@ -2123,7 +2151,16 @@ fn create_keystore(data_dir: &str, device: Option<Arc<DeviceRootProvider>>) -> K
     let keys_dir = format!("{}/keys", data_dir);
     let audit_path = format!("{}/citadel-audit.jsonl", data_dir);
     std::fs::create_dir_all(&keys_dir).expect("failed to create data directory");
-    let storage = Arc::new(FileBackend::new(&keys_dir).expect("failed to init file storage"));
+    let storage: Arc<dyn StorageBackend> =
+        if native_postgres::validate().expect("invalid native storage profile") {
+            assert!(
+                device.is_none() && pilot_config.is_none(),
+                "native PostgreSQL requires software custody"
+            );
+            native_postgres::open(std::path::Path::new(&keys_dir))
+        } else {
+            Arc::new(FileBackend::new(&keys_dir).expect("failed to init file storage"))
+        };
     let audit: Arc<dyn AuditSinkSync> = Arc::new(
         audit_recovery::open(
             &audit_path,
@@ -2460,6 +2497,11 @@ async fn build_app_for_store_with_policies(
     rate_burst: u32,
     additional_policies: Vec<KeyPolicy>,
 ) -> Router {
+    let native_postgres = native_postgres::validate().expect("invalid native storage profile");
+    assert!(
+        !native_postgres || additional_policies.is_empty(),
+        "native PostgreSQL custom policies unavailable"
+    );
     #[cfg(not(target_os = "linux"))]
     assert!(
         std::env::var_os("CITADEL_REQUIRE_CUSTODY_APPROVAL").is_none(),
@@ -2657,6 +2699,7 @@ async fn build_app_for_store_with_policies(
         .await
         .expect("invalid scheduled rotation configuration or persisted schedules");
     let state: Shared = Arc::new(AppState {
+        native_postgres,
         rotation_scheduler,
         collections,
         #[cfg(target_os = "linux")]
@@ -2906,6 +2949,10 @@ async fn build_app_for_store_with_policies(
         .route("/api/auth/keys", get(list_api_keys).post(create_api_key))
         .route("/api/auth/keys/:id", delete(revoke_api_key))
         .route("/api/auth/whoami", get(whoami))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            native_postgres::guard,
+        ))
         .layer(middleware::from_fn(request_body_middleware))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -2957,6 +3004,17 @@ async fn main() {
                 eprintln!("Key handle policy validation failed: {error}");
                 std::process::exit(1);
             }
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--init-postgres-native") {
+        if args.len() != 1 {
+            eprintln!("Usage: citadel-api --init-postgres-native");
+            std::process::exit(2);
+        }
+        if let Err(error) = native_postgres::initialize() {
+            eprintln!("[FATAL] Native PostgreSQL initialization failed: {error}");
+            std::process::exit(1);
         }
         return;
     }

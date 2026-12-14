@@ -103,6 +103,7 @@ pub(super) async fn authorize_domain_access(
             .into_response());
     }
     if let Some(id) = target_key_id {
+        super::native_postgres::refresh(state, id).await?;
         if let Err(response) = super::resource_policy::check_key(state, auth, id).await {
             if matches!(operation, Operation::Decrypt) {
                 return Err((

@@ -40,6 +40,8 @@ pub mod keystore;
 pub mod migration;
 pub mod policy;
 #[cfg(feature = "postgres-backend")]
+pub mod postgres_native;
+#[cfg(feature = "postgres-backend")]
 pub mod postgres_replay;
 pub mod record_inspection;
 pub mod rekey;

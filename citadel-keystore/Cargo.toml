@@ -26,6 +26,10 @@ path = "src/lib.rs"
 name = "postgres_replay_probe"
 required-features = ["postgres-backend"]
 
+[[example]]
+name = "postgres_native_probe"
+required-features = ["postgres-backend"]
+
 [dependencies]
 aws-lc-rs = { version = "=1.17.1", default-features = false, features = ["aws-lc-sys", "alloc"] }
 tempfile = "3"

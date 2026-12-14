@@ -1730,9 +1730,12 @@ impl Keystore {
     pub async fn activate(&self, id: &KeyId) -> Result<(), LifecycleError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await.map_err(LifecycleError)?;
+        let observed = meta.clone();
         self.transition(&mut meta, KeyState::Active)?;
         meta.activated_at = Some(Timestamp::now());
-        self.storage.put(&meta).map_err(LifecycleError)?;
+        self.storage
+            .compare_and_put(&observed, &meta)
+            .map_err(LifecycleError)?;
         self.audit.record(AuditEvent::key_event(
             id,
             meta.key_type,
@@ -1754,6 +1757,7 @@ impl Keystore {
     ) -> Result<u64, KeystoreError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await?;
+        let observed = meta.clone();
         if meta.state != KeyState::Active {
             return Err(KeystoreError::NotActive(id.clone()));
         }
@@ -1801,7 +1805,7 @@ impl Keystore {
         meta.current_version = version;
         meta.primary_revision = revision;
         meta.updated_at = Timestamp::now();
-        self.storage.put(&meta)?;
+        self.storage.compare_and_put(&observed, &meta)?;
         self.audit.record(AuditEvent::key_event(
             id,
             meta.key_type,
@@ -1827,6 +1831,7 @@ impl Keystore {
     ) -> Result<u64, KeystoreError> {
         let _guard = self.lock_mutation(id).await;
         let mut meta = self.get(id).await?;
+        let observed = meta.clone();
         if meta.state != KeyState::Active {
             return Err(KeystoreError::NotActive(id.clone()));
         }
@@ -1876,7 +1881,7 @@ impl Keystore {
         selected.disabled = disabled;
         meta.primary_revision = revision;
         meta.updated_at = Timestamp::now();
-        self.storage.put(&meta)?;
+        self.storage.compare_and_put(&observed, &meta)?;
         self.audit.record(AuditEvent::key_event(
             id,
             meta.key_type,
@@ -1925,6 +1930,7 @@ impl Keystore {
         expected_revision: Option<u64>,
         schedule: Option<&mut ScheduledRotation>,
     ) -> Result<(u32, u64), RotateError> {
+        let observed = meta.clone();
         if meta.state != KeyState::Active {
             return Err(RotateError(KeystoreError::NotActive(id.clone())));
         }
@@ -2085,7 +2091,9 @@ impl Keystore {
             completed.result_revision = Some(primary_revision);
             meta.rotation_schedule = Some(completed.clone());
         }
-        self.storage.put(&meta).map_err(RotateError)?; // ← single atomic write
+        self.storage
+            .compare_and_put(&observed, &meta)
+            .map_err(RotateError)?; // ← single atomic write
 
         self.audit.record(AuditEvent::key_event(
             id,
