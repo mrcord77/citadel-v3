@@ -136,7 +136,7 @@ Audit sinks retain their existing contract: cryptographic result delivery uses
 required audit append, while lifecycle publication and per-replica audit are not
 one database transaction. A database/floor/audit failure can follow a committed
 state change and must not be interpreted as proof that no change occurred.
-No independent-host/database failover or physical durability claim is made.
+Independent-host failover and physical durability require separate qualification.
 
 ## Native promotion rehearsal
 
@@ -162,6 +162,24 @@ diagnostic fixture and never rejoins the active pair.
 python3 scripts/security/postgres_native_failover.py \
   target/debug/citadel-api target/debug/citadel /new/native-promotion-evidence
 ```
+
+The complete rehearsal passed all 91 native HTTP assertions at `5ec4eea` in
+[hosted run 49320476089](https://github.com/mrcord77/citadel-v3/actions/runs/49320476089).
+The original replay promotion regression also passed its 21 checks. Both
+campaigns removed every disposable database container and network. The exact
+acknowledged native payload at generation 15 survived promotion. The subsequent
+conditional rotation advanced the current native state to generation 16, while
+the isolated old physical clone retained generation 9 and was refused. Restoring
+the exact current native row recovered the original historical messages.
+
+The API SHA-256 was `72c753c7a51c6348a19e2af9db6607c6ac7d5e49bf564e552957824eda7c1fdf`
+and the CLI SHA-256 was `fa364ae4b811221fe72596d97eab3b23428d2c3fc8e590d7799370296eab7a61`.
+The native receipt SHA-256 is `c97d36558bdb5a56ed7e6ac2b7e8eda61d8756f6f10dcce5861e208ba352cb10`.
+The earlier integrated run stopped at a fixture scope error because it tried
+Read-required credential inspection with a record-read-only identity. That
+failed report remains retained. The corrected complete run used the existing
+Read-capable administrator for credential inspection and kept the scoped
+survivor for exact message recovery and the native denial controls.
 
 This rehearsal covers manual database promotion and local retained authorities
 on one hosted machine. Independent hardware, automatic failover, retained
