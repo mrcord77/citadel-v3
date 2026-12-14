@@ -59,8 +59,9 @@ def compose_redis(env, temp):
         invoke("down", "--volumes")
 
 
-def fixtures(binary, data, env, token, count, stored=False, payload_bytes=1024):
+def fixtures(binary, data, env, token, count, stored=False, payload_bytes=1024, reader_count=0):
     records = []
+    readers = []
     with server(binary, data, env) as port:
         parent = None
         for kind in ("Root", "Domain", "KeyEncrypting", "DataEncrypting"):
@@ -71,8 +72,16 @@ def fixtures(binary, data, env, token, count, stored=False, payload_bytes=1024):
             if status != 201:
                 raise RuntimeError(f"create {kind}: {status}")
             parent = body["key_id"]
+            if kind == "Domain":
+                domain = parent
             if request(port, "POST", f"/api/keys/{parent}/activate", token, {})[0] != 200:
                 raise RuntimeError(f"activate {kind} failed")
+        for i in range(reader_count):
+            status, reader = request(port, "POST", "/api/auth/keys", token,
+                                     {"name": f"capacity-reader-{i}", "scopes": ["record-read"], "allowed_domains": [domain]})
+            if status != 201:
+                raise RuntimeError(f"could not provision scoped reader: {status}")
+            readers.append(reader["api_key"])
         for i in range(count):
             plain = f"{i:08x}" + "x" * (payload_bytes - 10) + "\u03bb"
             assert len(plain.encode()) == payload_bytes
@@ -83,7 +92,7 @@ def fixtures(binary, data, env, token, count, stored=False, payload_bytes=1024):
                 raise RuntimeError(f"fixture encryption failed: {status}")
             read_route = f"/api/v1/records/{i}/decrypt" if stored else "/api/decrypt"
             records.append((read_route, plain.encode(), {"blob": blob, "context": "comparison", "aad": "api"}))
-    return records
+    return records, readers or [token]
 
 
 def cpu_seconds(pid):
@@ -112,7 +121,8 @@ def verify_redis_recovery(binary, source, env, token, records, recreate):
         verify_unread(port, records[1])
 
 
-def measure(binary, source, env, token, records, concurrency, redis=None, capacity_pilot=False):
+def measure(binary, source, env, token, records, concurrency, redis=None, capacity_pilot=False, readers=None):
+    readers = readers or [token]
     with tempfile.TemporaryDirectory(dir=source.parent) as temp:
         data = Path(temp) / "data"
         shutil.copytree(source, data)
@@ -122,11 +132,11 @@ def measure(binary, source, env, token, records, concurrency, redis=None, capaci
         if "CITADEL_REVOCATION_DIR" in env:
             env = dict(env, CITADEL_API_KEYS_PATH=str(data / "api-keys.json"))
         with server_process(binary, data, env) as (port, proc):
-            def decrypt(record, observe_refusals=False):
+            def decrypt(record, reader, observe_refusals=False):
                 route, expected, payload = record
                 start = time.perf_counter_ns()
                 try:
-                    status, body = request(port, "POST", route, token, payload)
+                    status, body = request(port, "POST", route, reader, payload)
                 except (OSError, http.client.HTTPException) as error:
                     if not observe_refusals:
                         raise
@@ -134,13 +144,19 @@ def measure(binary, source, env, token, records, concurrency, redis=None, capaci
                 elapsed = time.perf_counter_ns() - start
                 if observe_refusals and status in (429, 503, 504) and (
                         body is None or isinstance(body, dict) and not {"plaintext", "plaintext_hex"} & body.keys()):
-                    return elapsed / 1e6, str(status)
+                    reasons = {"active request capacity exhausted for this API key": "credential-limit",
+                               "request capacity exhausted": "service-limit"}
+                    reason = reasons.get(body.get("error") if body else None, "unclassified")
+                    return elapsed / 1e6, f"{status}:{reason}"
                 if status != 200 or not isinstance(body, dict) or body.get("plaintext", "").encode() != expected:
                     raise RuntimeError(f"decrypt failed status or plaintext verification: {status}")
                 return elapsed / 1e6, "200"
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
-                warmup = list(pool.map(lambda row: decrypt(row, capacity_pilot), records[:16]))
+                def measured(item):
+                    i, record = item
+                    return decrypt(record, readers[i % len(readers)], capacity_pilot)
+                warmup = list(pool.map(measured, enumerate(records[:16])))
                 cpu = cpu_seconds(proc.pid)
                 io_path = Path(f"/proc/{proc.pid}/io")
                 def written_bytes():
@@ -148,19 +164,19 @@ def measure(binary, source, env, token, records, concurrency, redis=None, capaci
                                     if line.startswith("write_bytes:")))
                 writes_before = written_bytes()
                 start = time.perf_counter()
-                attempts = list(pool.map(lambda row: decrypt(row, capacity_pilot), records[16:]))
+                attempts = list(pool.map(measured, enumerate(records[16:])))
                 duration = time.perf_counter() - start
                 cpu_used = cpu_seconds(proc.pid) - cpu
                 writes = written_bytes() - writes_before
                 peak_kib = int(next(line.split()[1] for line in Path(f"/proc/{proc.pid}/status").read_text().splitlines()
                                     if line.startswith("VmHWM:")))
             if records[-1][0] != "/api/decrypt":
-                decrypt(records[-1])
+                decrypt(records[-1], readers[-1])
                 _, _, payload = records[-1]
-                status, body = request(port, "POST", "/api/v1/records/other/decrypt", token, payload)
+                status, body = request(port, "POST", "/api/v1/records/other/decrypt", readers[-1], payload)
                 if status != 400 or "plaintext" in body:
                     raise RuntimeError(f"wrong record ID returned unexpected status or plaintext: {status}")
-                decrypt(records[-1])
+                decrypt(records[-1], readers[-1])
             elif redis:
                 # Outside the timing interval, verify the chosen backend actually recorded the operations.
                 status, body = request(port, "POST", records[-1][0], token, records[-1][2])
@@ -226,6 +242,7 @@ def main():
     parser.add_argument("--requests", type=int, default=128)
     parser.add_argument("--payload-bytes", type=int, choices=(1024, 65536, 262144), default=1024)
     parser.add_argument("--capacity-pilot", action="store_true", help="record unavailable reads across the grid; requires two stored-record pairs")
+    parser.add_argument("--reader-count", type=int, choices=(1, 16), help="provision scoped readers and distribute requests round-robin")
     parser.add_argument("--history-cli", type=Path, help="initialize retained history and use file-backed shared credentials")
     parser.add_argument("--data-parent", type=Path, help="existing temporary data and file-replay storage parent")
     parser.add_argument("--journal-parent", type=Path)
@@ -237,6 +254,8 @@ def main():
                         help="require both frozen concurrency gates to qualify; otherwise exit 2")
     parser.add_argument("--stored-records", action="store_true", help="measure repeatable application record reads")
     args = parser.parse_args()
+    if args.reader_count and not args.capacity_pilot:
+        parser.error("explicit reader counts belong to the stored-record capacity pilot")
     if args.capacity_pilot and (not args.stored_records or args.pairs != 2 or args.check_budget):
         parser.error("availability diagnostics require two stored-record pairs outside the release budget")
     if args.stored_records and args.compose_redis:
@@ -257,6 +276,8 @@ def main():
                 "pairs": args.pairs, "requests_per_batch": args.requests, "concurrency": args.concurrency,
                 "independent_history": bool(args.history_cli), "payload_bytes": args.payload_bytes, "warmup_requests": 16, "replay_store": "file", "order_seed": args.seed}
     token, master = secrets.token_hex(20), secrets.token_bytes(32)
+    metadata["reader_identity"] = "scoped-record-read" if args.reader_count else "bootstrap"
+    metadata["reader_count"] = args.reader_count or 1
     env = {k: v for k, v in os.environ.items() if not k.startswith("CITADEL_")}
     env.update(CITADEL_MASTER_KEY=master.hex(), CITADEL_API_KEY_HASH=hmac.new(master, token.encode(), hashlib.sha256).hexdigest(),
                CITADEL_ENV="production", CITADEL_REPLAY_STORE="file",
@@ -281,7 +302,7 @@ def main():
             env.update(CITADEL_REPLAY_STORE="redis", CITADEL_REDIS_URL=url)
             metadata.update(replay_store="redis", redis_image=image, appendonly="yes", appendfsync="always")
         (args.out / "environment.json").write_text(json.dumps(metadata, indent=2))
-        records = fixtures(binaries["current"], source, env, token, args.requests + 16, args.stored_records, args.payload_bytes)
+        records, readers = fixtures(binaries["current"], source, env, token, args.requests + 16, args.stored_records, args.payload_bytes, args.reader_count or 0)
         r, b = csv.writer(raw), csv.writer(batches)
         r.writerow(["concurrency", "pair", "order", "arm", "request", "latency_ms", "status"])
         refused = 0
@@ -294,7 +315,7 @@ def main():
             for pair, order in enumerate(orders):
                 arms = ["current", "candidate"] if order % 2 == 0 else ["candidate", "current"]
                 for index, arm in enumerate(arms):
-                    attempts, metrics, warmup = measure(binaries[arm], source, env, token, records, concurrency, redis, args.capacity_pilot)
+                    attempts, metrics, warmup = measure(binaries[arm], source, env, token, records, concurrency, redis, args.capacity_pilot, readers)
                     refused += sum(status != "200" for _, status in attempts)
                     warmup_refused += sum(status != "200" for _, status in warmup)
                     r.writerows((concurrency, pair, index, arm, i, t, status) for i, (t, status) in enumerate(attempts))

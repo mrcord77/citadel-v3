@@ -40,14 +40,17 @@ jobs:
           uname -a > "$out/kernel.txt"
           printf '%s\n' "$GITHUB_SHA" > "$out/candidate-commit"
           build="$RUNNER_TEMP/target/release"
-          for comparison in identical candidate; do
-            other="$RUNNER_TEMP/baseline-api"
-            if [[ "$comparison" == candidate ]]; then other="$build/citadel-api"; fi
-            python3 scripts/security/compare_api_decrypt.py "$RUNNER_TEMP/baseline-api" "$other" "$out/$comparison" \
-              --capacity-pilot --stored-records --history-cli "$build/citadel" --payload-bytes "$PAYLOAD_BYTES" \
-              --concurrency 1 8 32 64 128 --pairs 2 --requests 128 --seed 20261214
+          for reader_count in 1 16; do
+            for comparison in identical candidate; do
+              other="$RUNNER_TEMP/baseline-api"
+              if [[ "$comparison" == candidate ]]; then other="$build/citadel-api"; fi
+              python3 scripts/security/compare_api_decrypt.py "$RUNNER_TEMP/baseline-api" "$other" "$out/$reader_count-$comparison" \
+                --capacity-pilot --stored-records --history-cli "$build/citadel" --payload-bytes "$PAYLOAD_BYTES" \
+                --reader-count "$reader_count" --concurrency 1 8 32 64 128 --pairs 2 --requests 128 --seed 20261214
+            done
           done
-          jq -es 'all(.[]; .unavailable == 0 and .warmup_unavailable == 0)' "$out"/*/availability.json
+          # The one-reader arm measures intentional per-credential backpressure.
+          jq -es 'length == 2 and all(.[]; .unavailable == 0 and .warmup_unavailable == 0)' "$out"/16-*/availability.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
