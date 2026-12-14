@@ -1,6 +1,11 @@
 name: Stored record capacity pilot
 on:
   workflow_dispatch:
+    inputs:
+      campaign:
+        type: choice
+        default: pilot
+        options: [pilot, confirmation]
   push:
     paths:
       - '.github/workflows/stored-record-capacity.yml'
@@ -13,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        bytes: [1024, 65536, 262144]
+        bytes: ${{ fromJSON(inputs.campaign == 'confirmation' && '[1024]' || '[1024,65536,262144]') }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -29,6 +34,7 @@ jobs:
           cp "$CARGO_TARGET_DIR/release/citadel-api" "$RUNNER_TEMP/baseline-api"
           cargo build --release --locked -j2 -p citadel-api -p citadel-cli
       - name: Verify plaintext and record identity across five concurrency levels
+        if: inputs.campaign != 'confirmation'
         shell: bash
         env:
           PAYLOAD_BYTES: ${{ matrix.bytes }}
@@ -51,6 +57,25 @@ jobs:
           done
           # The one-reader arm measures intentional per-credential backpressure.
           jq -es 'length == 2 and all(.[]; .unavailable == 0 and .warmup_unavailable == 0)' "$out"/16-*/availability.json
+      - name: Qualify the 16-reader control before comparing the candidate
+        if: inputs.campaign == 'confirmation'
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/observations"
+          mkdir "$out"
+          lscpu > "$out/cpu.txt"
+          uname -a > "$out/kernel.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$out/candidate-commit"
+          build="$RUNNER_TEMP/target/release"
+          for comparison in identical candidate; do
+            other="$RUNNER_TEMP/baseline-api"
+            if [[ "$comparison" == candidate ]]; then other="$build/citadel-api"; fi
+            python3 scripts/security/compare_api_decrypt.py "$RUNNER_TEMP/baseline-api" "$other" "$out/$comparison" \
+              --stored-records --history-cli "$build/citadel" --reader-count 16 --concurrency 8 32 \
+              --pairs 12 --requests 128 --payload-bytes 1024 --seed 20261215 --check-budget
+            jq -e '.["32"].candidate.p95_ms <= 250' "$out/$comparison/summary.json"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

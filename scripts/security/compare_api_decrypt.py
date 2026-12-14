@@ -254,8 +254,9 @@ def main():
                         help="require both frozen concurrency gates to qualify; otherwise exit 2")
     parser.add_argument("--stored-records", action="store_true", help="measure repeatable application record reads")
     args = parser.parse_args()
-    if args.reader_count and not args.capacity_pilot:
-        parser.error("explicit reader counts belong to the stored-record capacity pilot")
+    if args.reader_count and not (args.capacity_pilot or
+                                  args.check_budget and args.stored_records and args.reader_count == 16):
+        parser.error("scoped readers require the capacity pilot or the 16-reader stored-record budget")
     if args.capacity_pilot and (not args.stored_records or args.pairs != 2 or args.check_budget):
         parser.error("availability diagnostics require two stored-record pairs outside the release budget")
     if args.stored_records and args.compose_redis:
