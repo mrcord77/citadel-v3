@@ -85,3 +85,23 @@ Run `python3 scripts/security/postgres_failover.py /path/to/citadel-api fresh-re
 
 
 A separate opt-in [transactional credential authority](POSTGRES_CREDENTIALS.md) now shares credential state with its own mandatory retained floor. It does not change this catalog adapter or supply shared native key/lifecycle transactions.
+
+## Checkpoint withdrawal fencing follow-up
+
+The catalog now shares native and credential checkpoint filesystem guards. A
+runtime open requires the existing regular lease. The held file descriptor must
+still match its named inode after SQL completes. Retained floor reads are bounded
+and reject symlinks on Unix. A cached read also rechecks its retained floor before
+returning. Linux publication exchanges existing paths and cannot recreate a floor
+withdrawn while the database mutation was in flight. Explicit initial enrollment
+refuses to overwrite an existing floor.
+
+The retained-checkpoint campaign adds a missing-lease read control and actual
+in-flight PATCH controls for floor withdrawal, lease withdrawal and lease-inode
+replacement. An SQL trigger delays changed test labels, excluding delivery-only
+generation updates. Every interrupted publication must return 503 after exactly
+one operation receipt and one outbox event commit. Returning the original retained
+file and retrying the same operation ID must return the original exact response
+without adding another receipt or event. The authorized invoice remains exact,
+and the revoked outbox worker continues to receive 401. A fresh completed receipt
+is required to qualify this follow-up.
