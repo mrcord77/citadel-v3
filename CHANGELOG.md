@@ -5,6 +5,8 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Added self-only native-key permission inspection with live credential and inherited policy checks, signed workload scope intersection and recorded functional controls.
+
 - Add Read-authorized native signing-budget inventory and opt-in ring reporting, separating observed metadata from authenticated retained charges/ceilings without consuming a reservation. See docs/SIGNING_BUDGET_INVENTORY.md.
 
 - Extend opt-in resumable native provisioning to immutable software signing purposes with the existing operation status contract and explicit unsupported-profile rejection. Qualification pending; see docs/GENERAL_KEY_CREATION.md.

@@ -168,6 +168,7 @@ jobs:
 
       - name: Verify tenant permissions and retained policy after recovery
         run: |
+          python3 scripts/security/tenant_operation_roles.py target/debug/citadel-api target/debug/citadel "$RUNNER_TEMP/permission-inspection.json" --permission-inspection
           for check in tenant_operation_roles resource_policy_recovery resource_policy_checkpoint; do
             receipt="$RUNNER_TEMP/$check.json"
             python3 "scripts/security/$check.py" target/debug/citadel-api target/debug/citadel "$receipt" > /dev/null
@@ -178,7 +179,9 @@ jobs:
         if: always()
         with:
           name: native-permission-results
-          path: ${{ runner.temp }}/permission-results.jsonl
+          path: |
+            ${{ runner.temp }}/permission-results.jsonl
+            ${{ runner.temp }}/permission-inspection.json
           if-no-files-found: ignore
 
       - name: Verify native customer import, owner binding and restart
@@ -327,7 +330,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y python3-jwt python3-cryptography
       - run: cargo build --locked -p citadel-api -p citadel-cli --features citadel-api/workload-tokens
-      - run: /usr/bin/python3 scripts/security/workload_tokens.py target/debug/citadel-api --tenant-admission
+      - run: /usr/bin/python3 scripts/security/workload_tokens.py target/debug/citadel-api --tenant-admission > "$RUNNER_TEMP/workload-token-permissions.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workload-token-permissions
+          path: ${{ runner.temp }}/workload-token-permissions.json
       - run: /usr/bin/python3 scripts/security/credential_validity.py target/debug/citadel-api target/debug/citadel --workloads --output "$RUNNER_TEMP/workload-validity.json"
 
   stress-tests:

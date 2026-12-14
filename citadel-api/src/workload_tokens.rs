@@ -162,8 +162,11 @@ impl Verifier {
     ) -> Option<ApiKeyEntry> {
         let segments: Vec<_> = path.split('/').collect();
         let scope = match (method, segments.as_slice()) {
-            ("POST", ["", "api", "v1", "records", _, "decrypt"]) => Scope::RecordRead,
-            ("POST", ["", "api", "v1", "keys", _, "records", _, "encrypt"]) => Scope::RecordWrite,
+            ("POST", ["", "api", "v1", "records", _, "decrypt"]) => Some(Scope::RecordRead),
+            ("POST", ["", "api", "v1", "keys", _, "records", _, "encrypt"]) => {
+                Some(Scope::RecordWrite)
+            }
+            _ if super::permission_inspection::is_request(path, method) => None,
             _ => return None,
         };
         if token.len() > 8192 || token.bytes().filter(|b| *b == b'.').count() != 2 {
@@ -190,10 +193,12 @@ impl Verifier {
             || claims.iat > now
             || claims.exp <= now
             || claims.exp.checked_sub(claims.iat)? > 300
-            || !claims
-                .scope
-                .split_ascii_whitespace()
-                .any(|s| s == scope.as_str())
+            || scope.as_ref().is_some_and(|scope| {
+                !claims
+                    .scope
+                    .split_ascii_whitespace()
+                    .any(|s| s == scope.as_str())
+            })
         {
             return None;
         }
@@ -205,7 +210,9 @@ impl Verifier {
             entry.id == binding.credential_id && entry.usable_at(jiff::Timestamp::now())
         })?;
         if entry.allowed_domains.as_ref()?.is_empty()
-            || !entry.scopes.contains(&scope)
+            || scope
+                .as_ref()
+                .is_some_and(|scope| !entry.scopes.contains(scope))
             || entry
                 .scopes
                 .iter()
@@ -214,7 +221,21 @@ impl Verifier {
             return None;
         }
         let mut identity = entry.clone();
-        identity.scopes = vec![scope];
+        identity.scopes = entry
+            .scopes
+            .iter()
+            .filter(|candidate| {
+                scope.as_ref().is_none_or(|scope| *candidate == scope)
+                    && claims
+                        .scope
+                        .split_ascii_whitespace()
+                        .any(|s| s == candidate.as_str())
+            })
+            .cloned()
+            .collect();
+        if identity.scopes.is_empty() {
+            return None;
+        }
         identity
             .validity
             .cap_expiry(jiff::Timestamp::from_second(claims.exp.try_into().ok()?).ok()?);

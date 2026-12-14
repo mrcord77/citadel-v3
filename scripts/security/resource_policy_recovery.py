@@ -110,11 +110,19 @@ def exercise(api, cli, root):
         call('POST', enc(native[0]), plaintext, other, 403)
         call('POST', enc(native[2]), plaintext, worker, 403)
         check('Configured profile rejects unbound native aliases', True)
+        inspection = lambda kid: f'/api/v2/kms/keys/{kid}/test-permissions'
+        permissions = dict(permissions=['data-encrypt','data-decrypt'])
+        check('Permission preflight reports the same allowed native scope grants',
+              call('POST',inspection(native[0]),permissions,worker)['permissions']==['data-decrypt','data-encrypt'])
         publish(2, [grant, deny])
         call('GET', '/api/v2/kms/' + rings[0], token=worker, expected=403)
         call('POST', enc(native[0]), plaintext, worker, 403)
         call('POST', dec(native[0]), dict(blob=blob, aad_hex=aad.hex()), worker, 400)
         check('Ancestor denial defeats an explicit child allow at actual encryption and decryption', True)
+        check('Permission preflight retains ancestor deny precedence',
+              call('POST',inspection(native[0]),permissions,worker)['permissions']==[])
+        check('Permission preflight preserves allowed peer grants',
+              call('POST',inspection(native[0]),permissions,peer)['permissions']==['data-decrypt','data-encrypt'])
         call('POST', enc(native[0]), plaintext, peer)
         call('POST', enc(native[1]), plaintext, worker)
         check('Different verified principal and sibling project remain usable', True)
@@ -126,6 +134,7 @@ def exercise(api, cli, root):
         publish(3, [rule(f'tenants/{tenants[0]}', '*'), grant])
         call('POST', enc(native[0]), plaintext, admin, 403)
         call('POST', enc(native[1]), plaintext, peer, 403)
+        check('Wildcard deny also restricts administrator permission preflight',call('POST',inspection(native[0]),permissions,admin)['permissions']==[])
         check('Wildcard tenant deny also restricts global administrator key use', True)
         now = int(__import__('time').time())
         future = datetime.fromtimestamp(now + 3600, timezone.utc).isoformat()
@@ -142,6 +151,7 @@ def exercise(api, cli, root):
         call('POST', enc(native[0]), plaintext, worker, 503)
         policy.unlink()
         call('POST', enc(native[1]), plaintext, worker, 503)
+        call('POST',inspection(native[1]),permissions,worker,503)
         check('Changed same revision, lower revision and unavailable policy all fail closed', True)
         good = publish(7, [deny, grant])
         call('POST', enc(native[1]), plaintext, worker)

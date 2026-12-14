@@ -175,7 +175,9 @@ pub(super) async fn auth_middleware(
                             .into_response();
                     }
 
-                    if !has_scope(&entry.scopes, &required) {
+                    if !super::permission_inspection::is_request(&path, &method)
+                        && !has_scope(&entry.scopes, &required)
+                    {
                         tracing::warn!(
                             ip = %addr.ip(), key_id = %entry.id,
                             required = %required.as_str(),

@@ -33,7 +33,7 @@ ciphertext format changes are introduced.
 An operator can also apply inherited denials to named resources and retain the
 policy revision across a store restore. The supported conditions and recovery
 procedure are documented in [Resource policy](RESOURCE_POLICY.md). Full
-resource IAM and a general test-permissions operation remain open.
+resource IAM remains open. The self-only native-key [permission inspection](PERMISSION_INSPECTION.md) reports current credential, domain and inherited-policy grants. Other resource types retain their separate qualification gates.
 
 ## Bounded live permission qualification
 
