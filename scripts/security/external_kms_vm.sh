@@ -19,7 +19,7 @@ cp /usr/bin/openssl "$g/bin/"
 cp -L /usr/lib/ssl/openssl.cnf "$g/openssl.cnf"
 cp "$here/external_kms_guest.py" "$here/replica_revocation.py" "$g/"
 cp "$source_root/scripts/external_kms_provider.py" "$g/"
-cp "$inputs/inputs/virtio_blk.ko" "$g/"
+if [[ -r "$inputs/inputs/virtio_blk.ko" ]]; then cp "$inputs/inputs/virtio_blk.ko" "$g/"; fi
 if [[ -r "$inputs/inputs/guest-load-modules.sh" ]]; then cp "$inputs/inputs/guest-load-modules.sh" "$g/"; fi
 ldd "$bins/citadel-api" "$bins/citadel" "$bins/hash-apikey" /usr/bin/openssl | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
  mkdir -p "$g$(dirname "$lib")"
