@@ -134,3 +134,21 @@ required audit append, while lifecycle publication and per-replica audit are not
 one database transaction. A database/floor/audit failure can follow a committed
 state change and must not be interpreted as proof that no change occurred.
 No independent-host/database failover or physical durability claim is made.
+## Native checkpoint withdrawal follow-up
+
+The native floor now requires Linux atomic existing-target publication. Normal
+open requires the original regular lease file and never creates a missing lease.
+The held descriptor must still match the named lease after database work. Floor
+reads use a bounded, no-follow file handle and reject symlinks and non-files.
+Every completed transaction rechecks the retained floor before returning its
+result. Publication exchanges two existing names and cannot recreate a floor
+withdrawn while SQL was in flight. Temporary files are synchronized and cleaned.
+Explicit initial enrollment uses publication that refuses an existing target.
+
+A follow-up gate adds direct filesystem regressions and actual PostgreSQL UPDATE
+controls. A disposable trigger holds the update inside SQL while the driver
+withdraws either the floor or its lease. The operation must return a refusal,
+leave the withdrawn path absent, retain the committed-but-unacknowledged row,
+and recover the exact original ciphertext after the original retained file is
+returned. Symlink and missing-lease controls must also refuse. This follow-up
+requires a fresh completed workflow receipt before qualification.

@@ -70,6 +70,53 @@ def run(probe,output):
   try:check('missing native floor refuses',invoke('unavailable')['result']=='DENIED')
   finally:held.rename(checkpoint)
   check('retained native floor returns to service',invoke('control')['exact'])
+  lease=Path(str(checkpoint)+'.lock');held_lease=lease.with_suffix('.held')
+  lease.rename(held_lease)
+  try:
+   check('missing native lease refuses',invoke('unavailable')['result']=='DENIED')
+   check('normal native open does not recreate missing lease',not lease.exists())
+  finally:held_lease.rename(lease)
+  check('original native lease returns to service',invoke('control')['exact'])
+  for target in [checkpoint,lease]:
+   retained=Path(str(target)+'.symlink-held');target.rename(retained)
+   try:
+    target.symlink_to(retained)
+    check('symlink native '+target.name+' refuses',invoke('unavailable')['result']=='DENIED')
+   finally:
+    target.unlink();retained.rename(target)
+   check('regular native '+target.name+' returns to service',invoke('control')['exact'])
+
+  # The trigger exposes a deterministic point inside an actual UPDATE, after
+  # the worker acquired its external floor lease and before the SQL commits.
+  service.sql("CREATE FUNCTION citadel_state.delay_native_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1.5); RETURN NEW; END $$; CREATE TRIGGER delay_native_update BEFORE UPDATE ON citadel_state.native_key_authorities FOR EACH ROW EXECUTE FUNCTION citadel_state.delay_native_update()")
+  control_id=json.loads((output/'fixture.json').read_text())['control']['id']
+  try:
+   for target,label in [(checkpoint,'withdrawn-floor'),(lease,'withdrawn-lease')]:
+    invoke('prepare-cas')
+    retained=Path(str(target)+'.inflight-held')
+    with ThreadPoolExecutor(max_workers=1) as workers:
+     pending=workers.submit(invoke,'commit-cas',label)
+     deadline=time.monotonic()+5
+     while service.sql("SELECT count(*) FROM pg_stat_activity WHERE wait_event='PgSleep' AND query LIKE 'UPDATE citadel_state.native_key_authorities%'")!='1':
+      check('native delayed UPDATE remains in flight',not pending.done() and time.monotonic()<deadline)
+      time.sleep(.02)
+     check('actual delayed native UPDATE witnessed for '+label,True)
+     target.rename(retained)
+     try:
+      outcome=pending.result(timeout=10)
+      report.setdefault('withdrawal_controls',[]).append({'factor':label,'result':outcome['result'],'recreated':target.exists()})
+      check('in-flight '+label+' refuses successful acknowledgement',outcome['result']=='CONFLICT')
+      check('in-flight '+label+' does not recreate retained file',not target.exists())
+     finally:
+      if target.exists():target.rename(Path(str(target)+'.unexpected-recreation'))
+      retained.rename(target)
+    tag=service.sql("SELECT convert_from(payload,'UTF8')::jsonb -> '"+control_id+"' -> 'tags' ->> 'concurrent-publisher' FROM citadel_state.native_key_authorities")
+    check('withdrawn authority result preserves committed-but-unacknowledged state',tag==label)
+    check('exact original ciphertext recovers after restoring '+label,invoke('control')['exact'])
+    check('native checkpoint temporary files are cleaned',set(path.name for path in checkpoint.parent.iterdir())=={checkpoint.name,lease.name})
+  finally:
+   service.sql('DROP TRIGGER delay_native_update ON citadel_state.native_key_authorities; DROP FUNCTION citadel_state.delay_native_update()')
+
   service.pause()
   try:check('database outage refuses native authority',invoke('unavailable')['result']=='DENIED')
   finally:service.resume()
