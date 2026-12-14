@@ -2,6 +2,14 @@ name: Native transactional admission
 on:
   push:
     branches: [stage1/postgres-native-admission]
+  pull_request:
+    paths:
+      - '.github/workflows/native-admission.yml'
+      - 'Cargo.lock'
+      - 'citadel-api/**'
+      - 'citadel-keystore/**'
+      - 'scripts/security/postgres_native*.py'
+      - 'scripts/security/postgres_credential_services.py'
   workflow_dispatch:
 permissions:
   contents: read
