@@ -110,6 +110,16 @@ class QueueTests(unittest.TestCase):
         Path(registration["archive"]).write_bytes(b"changed archive")
         self.assertFalse(queue.preflight(self.root)["ready"])
 
+    def test_failed_signature_verification_record_cannot_qualify(self):
+        registration = self.bind_synthetic_candidate()
+        verification = Path(registration["verification_receipt"])
+        verification.write_text(json.dumps(dict(verified=False,source_commit=registration["source_commit"],dependency_profile=registration["dependency_profile"])) + "\n")
+        registration["verification_receipt_sha256"] = queue.sha256(verification)
+        queue.save(self.root / "candidate.json", registration)
+        self.state["candidate_sha256"] = queue.sha256(self.root / "candidate.json")
+        queue.save(self.root / "state.json", self.state)
+        self.assertFalse(queue.preflight(self.root)["ready"])
+
     def test_previous_receipt_cannot_be_substituted(self):
         self.bind_synthetic_candidate()
         directory = self.root / "01-hour"

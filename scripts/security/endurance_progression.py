@@ -36,9 +36,10 @@ def save(path, value):
 @contextmanager
 def locked(root):
     with (root / "queue.lock").open("a+b") as lock:
-        lock.seek(0)
-        lock.write(b"0")
-        lock.flush()
+        lock.seek(0, os.SEEK_END)
+        if lock.tell() == 0:
+            lock.write(b"0")
+            lock.flush()
         lock.seek(0)
         if os.name == "nt":
             import msvcrt
