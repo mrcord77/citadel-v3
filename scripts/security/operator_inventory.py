@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -21,7 +22,7 @@ from export_wrapping_inventory import export
 from operator_inventory import digest
 
 
-def exercise(api, cli, output):
+def exercise(api, cli, output, private_fixture_dir=None):
     receipt = dict(result="FAIL", checks=[], api_sha256=digest(api), cli_sha256=digest(cli))
 
     def check(name, value):
@@ -152,6 +153,14 @@ def exercise(api, cli, output):
             receipt.update(result="PASS", archive_hashes=[digest(current), digest(retained)],
                            retained_report=report, import_report=imports,
                            limits="Actual authenticated software native archives and imports on one host; external copies and live point-in-time completeness are outside declared scope; provider record authentication retains its existing verifier.")
+            if private_fixture_dir is not None:
+                manifest.write_text(json.dumps(declaration))
+                (root / "manifest-native.json").write_text(json.dumps(declaration))
+                catalog.write_text(json.dumps(dict(format="citadel-provider-inventory-v1",applications=[application])))
+                (root / "manifest-provider.json").write_text(json.dumps(provider_declaration))
+                shutil.copytree(root, private_fixture_dir)
+                private_fixture_dir.chmod(0o700)
+                receipt["private_fixture_directory"] = str(private_fixture_dir)
     finally:
         output.write_text(json.dumps(receipt, indent=2) + "\n")
 
@@ -162,5 +171,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     for name in ("api", "cli", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--retain-private-fixtures", type=Path,
+                        help="retain synthetic master/credentials/archives in a new private local directory")
     args = parser.parse_args()
-    exercise(args.api.resolve(), args.cli.resolve(), args.output.resolve())
+    exercise(args.api.resolve(), args.cli.resolve(), args.output.resolve(),
+             args.retain_private_fixtures.resolve() if args.retain_private_fixtures else None)
