@@ -162,3 +162,25 @@ inconclusive/failed repeat, not counted as a pass or discarded. That observation
 alone does not establish its cause. The earlier passing guest and host receipts
 remain separate. Do not infer physical storage power-loss durability or broad
 HA readiness from these runs.
+
+## Credential lease fencing follow-up
+
+Credential and native checkpoints now reuse the same filesystem fencing helpers.
+On Linux, a credential transaction validates that its held lease descriptor still
+matches the named regular file and rereads its retained floor after database work,
+including transactions whose snapshot generation did not change. Missing,
+withdrawn or replaced leases refuse successful completion. Normal opens never
+create a missing lease. Bounded no-follow reads reject symlinks and non-files.
+Linux floor publication uses the same existing-target atomic exchange as the
+native authority, and initial enrollment refuses to overwrite an existing floor.
+
+The functional follow-up delays only creation of a new test credential inside
+an actual PostgreSQL UPDATE. A trigger checks that the credential array grows,
+so periodic usage writes cannot supply the delayed-mutation witness. During that
+UPDATE the test withdraws the floor, withdraws its lease, or replaces the lease
+inode. Every case must withhold the generated API key and return 503, record the
+committed-but-unacknowledged row, recover the exact original invoice for an
+existing authorized reader, and continue to deny its previously revoked reader.
+It also checks temporary-file cleanup and reruns the native floor and two-API
+campaigns against the shared helpers. A fresh completed workflow receipt is
+required to qualify this follow-up.

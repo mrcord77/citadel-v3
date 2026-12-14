@@ -1,7 +1,7 @@
 name: Native transactional admission
 on:
   push:
-    branches: [stage1/postgres-native-admission]
+    branches: [stage1/postgres-native-admission, stage1/credential-lease-fencing]
   pull_request:
     paths:
       - '.github/workflows/native-admission.yml'
@@ -37,7 +37,7 @@ jobs:
           cargo -V > evidence/cargo.txt
           uname -a > evidence/kernel.txt
           mkdir -p evidence/replay
-          cp scripts/security/postgres_native_api.py scripts/security/postgres_native_recovery.py scripts/security/postgres_credential_services.py scripts/security/replica_revocation.py evidence/replay/
+          cp scripts/security/postgres_native_api.py scripts/security/postgres_native_recovery.py scripts/security/postgres_credential_services.py scripts/security/replica_revocation.py scripts/security/postgres_credentials.py evidence/replay/
       - name: Check formatting and compile the actual probe
         run: |
           set -euo pipefail
@@ -68,6 +68,9 @@ jobs:
       - name: Verify shared native keys through two actual API processes
         run: |
           python3 scripts/security/postgres_native_api.py --api target/debug/citadel-api --cli target/debug/citadel --output evidence/native-api
+      - name: Fence in-flight credential mutations and recover authorized records
+        run: |
+          python3 scripts/security/postgres_credentials.py --api target/debug/citadel-api --cli target/debug/citadel --output evidence/credential-authority
       - uses: actions/upload-artifact@v4
         if: always()
         with:
