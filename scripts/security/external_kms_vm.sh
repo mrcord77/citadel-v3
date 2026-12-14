@@ -20,6 +20,7 @@ cp -L /usr/lib/ssl/openssl.cnf "$g/openssl.cnf"
 cp "$here/external_kms_guest.py" "$here/replica_revocation.py" "$g/"
 cp "$source_root/scripts/external_kms_provider.py" "$g/"
 cp "$inputs/inputs/virtio_blk.ko" "$g/"
+if [[ -r "$inputs/inputs/guest-load-modules.sh" ]]; then cp "$inputs/inputs/guest-load-modules.sh" "$g/"; fi
 ldd "$bins/citadel-api" "$bins/citadel" "$bins/hash-apikey" /usr/bin/openssl | awk '/=> \//{print $3}' | sort -u | while read -r lib; do
  mkdir -p "$g$(dirname "$lib")"
  cp -L "$lib" "$g$lib"
@@ -47,7 +48,7 @@ export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH=/
 echo GUEST_BOOT=$(cat /proc/sys/kernel/random/boot_id)
 sha256sum /bin/citadel-api /bin/bao /external_kms_provider.py /external_kms_guest.py
-insmod /virtio_blk.ko || poweroff -f
+if [ -x /guest-load-modules.sh ]; then /guest-load-modules.sh || poweroff -f; else insmod /virtio_blk.ko || poweroff -f; fi
 for n in $(seq 1 100); do [ -b /dev/vdb ] && break; sleep .1; done
 mkdir -p /app /provider
 mount -t ext4 /dev/vda /app && mount -t ext4 /dev/vdb /provider || poweroff -f

@@ -1,0 +1,54 @@
+name: Selected external software custody rehearsal
+on:
+  push:
+    branches: [diagnostic/external-software-d09b748]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  external:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install portable guest prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends linux-image-generic kmod busybox-static cpio qemu-system-x86 qemu-system-data seabios e2fsprogs zstd xz-utils python3-minimal libssl-dev
+      - name: Verify the selected API and CLI artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/public"
+          gh run download 49321950191 -R mrcord77/citadel-v3 -n software-candidate-fixture -D "$RUNNER_TEMP/download"
+          /usr/bin/python3 diagnostics/external/verify_artifact.py "$RUNNER_TEMP/download/patched-candidate.tar.gz" "$RUNNER_TEMP/selected" diagnostics/external/release-fixture.pub "$RUNNER_TEMP/public/artifact.json"
+      - name: Retrieve the previously qualified provider version
+        run: |
+          curl --fail --location --retry 3 https://github.com/openbao/openbao/releases/download/v2.7.3/openbao_2.7.3_linux_amd64.tar.gz -o "$RUNNER_TEMP/bao.tar.gz"
+          echo "131df9a21cf3dd2dff47107110b369c9974cbdaa482bcbc723b81b3403c68ecd  $RUNNER_TEMP/bao.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/bao"
+          tar -xzf "$RUNNER_TEMP/bao.tar.gz" -C "$RUNNER_TEMP/bao"
+          sha256sum "$RUNNER_TEMP/bao.tar.gz" "$RUNNER_TEMP/bao/bao" > "$RUNNER_TEMP/public/provider.sha256"
+          "$RUNNER_TEMP/bao/bao" version > "$RUNNER_TEMP/public/provider-version.txt"
+      - name: Assemble Ubuntu guest inputs
+        run: sudo /usr/bin/python3 scripts/security/build_ubuntu_vm_inputs.py "$RUNNER_TEMP/vm-inputs"
+      - name: Run source and restored external custody guests
+        env:
+          CITADEL_VM_ACCEL: tcg
+          CITADEL_SOURCE_REVISION: d09b74878fb31dbbdeb7c635581d066ca9d8916b
+        run: |
+          set +e
+          bash scripts/security/external_kms_vm.sh "$RUNNER_TEMP/vm-inputs" "$RUNNER_TEMP/selected/candidate/bin" "$RUNNER_TEMP/bao/bao" "$RUNNER_TEMP/guests" >"$RUNNER_TEMP/private-vm.log" 2>&1
+          status=$?
+          printf '%s\n' "$status" > "$RUNNER_TEMP/public/exit.txt"
+          exit "$status"
+      - name: Retain safe evidence and exact observed identities
+        if: always()
+        run: |
+          /usr/bin/python3 diagnostics/external/public_results.py "$RUNNER_TEMP/guests" "$RUNNER_TEMP/public"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: external-software-public
+          path: ${{ runner.temp }}/public
