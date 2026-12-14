@@ -1,10 +1,26 @@
 # PostgreSQL native record admission and bounded HTTP profile
 
 This branch implements an explicit `PostgresNativeStore` backend for the native
-Root/Domain/KEK/DEK hierarchy. The core library gate passed on `9bec6ea` in hosted run `49307963963`.
-The current branch adds an explicit bounded HTTP selector and two-process HTTP
-functional campaign. That campaign must pass before this selector is qualified.
-G45 remains open until its HTTP and integration gates pass.
+Root/Domain/KEK/DEK hierarchy. The bounded core library and HTTP profile passed on `2032c94` in hosted run
+[`49310757579`](https://github.com/mrcord77/citadel-v3/actions/runs/49310757579).
+The backend passed 49 functional checks, and two real API processes passed all
+74 HTTP assertions. The keystore regression suite passed 234 tests with two
+ignored, and the API suite passed 149 with zero ignored. Both strict lint gates
+passed. Qualification of the combined integration candidate remains separate.
+
+The two APIs created and activated each other's keys, recovered the exact original
+invoice after rotation, and returned one success and one conflict for concurrent
+requests using the same expected revision. Credential and key withdrawal denied
+subsequent reads. Native-only substitution, rollback and missing-checkpoint
+controls returned 503 while shared credentials remained usable. The audit failure
+control withheld plaintext, and another process recovered the unchanged invoice.
+
+The retained evidence ZIP is `Citadel_Postgres_Native_2032c94_20261214.zip` with
+SHA-256 `91777179d55a44bac97760c1aa31e71bc1acf65a9f974d7a39cb915d708454c0`.
+It includes the failed earlier campaigns, source/tool records, hashed executables,
+raw reports and replay drivers. The `9f4b83d` API campaign stopped because its
+driver omitted the required revocation reason and failed to retain a non-JSON
+error response. The corrected driver was rerun from the beginning on `2032c94`.
 
 The backend is an authoritative PostgreSQL native record store, not a replicated
 copy of a file directory. Each mutation locks the namespace row, compares the
