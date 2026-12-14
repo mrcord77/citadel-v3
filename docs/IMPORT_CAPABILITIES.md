@@ -10,6 +10,8 @@ General import destinations can be SOFTWARE, HSM or HSM_SINGLE_TENANT subject to
 
 ## Citadel inventory and selected extension
 
+### KEM provider seed imports
+
 | Wrapping method | Imported material | Software single | Software guarded/release | HSM / external |
 | --- | --- | --- | --- | --- |
 | Existing HPKE X-Wing | X-Wing seed 32 | Existing qualified | Existing qualified | Unsupported |
@@ -22,7 +24,17 @@ General import destinations can be SOFTWARE, HSM or HSM_SINGLE_TENANT subject to
 | RSA4096 plus AES-KWP, or any SHA1 method | Any material | Unimplemented | Unimplemented | Unsupported |
 | Any import method | Native managed AES/HMAC/RSA/EC/Ed25519 key material | Unimplemented by this provider import path | Unimplemented | Unsupported |
 
-Guarded/release are software custody profiles, not HSM protection levels. Existing software signing or native AES functionality does not imply import support. Citadel seed formats are not claimed to be Google's asymmetric import encoding. Native KMS material import and transport/target decoupling remain separate work.
+Guarded and release refer to the provider's software custody modes. Citadel's KEM seeds have their own import encoding.
+
+### Native REST import
+
+| Destination and transport | Supported material | Qualification |
+| --- | --- | --- |
+| Single-writer native file store, RSA-OAEP-3072/SHA-256 with MGF1-SHA-256 and AES-256-KWP | A new version-1 managed AES-256-GCM key | The signed d09b748 API imported customer material, decrypted the original invoice, and recovered after master rekey and archive restore. [Signed software rehearsal](https://github.com/mrcord77/citadel-v3/actions/runs/49321950191) |
+
+The native operation requires an active software wrapping parent with an enrolled retention inventory, a location grant and the required credential permissions. Its scope is new managed AES keys. HMAC and asymmetric private key import, replacement of historical versions, and import into PostgreSQL, hardware or external custody remain outside this controller's supported matrix. [Native AES import contract](NATIVE_AES_IMPORT_HANDOFF.md)
+
+### Provider transport qualification
 
 The smallest extension uses the maintained standard library crypto/rsa and crypto/x509 in the repository-pinned Go1.26.12 toolchain. There is no custom OAEP padding implementation or additional dependency. Exact provider version/build receipts are retained with the candidate; independent OpenSSL checks verify the bytes. Provider API source: https://pkg.go.dev/crypto/rsa@go1.26.12 .
 
