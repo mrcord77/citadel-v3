@@ -138,6 +138,10 @@ def run(api, root):
             receipt["rollover_database_window"] = epoch()
             call(port, credentials[0]["api_key"])
             check("first charge after real rollover is one", service.sql("SELECT used FROM citadel_state.tenant_windows WHERE tenant='a'") == "1")
+        omitted = dict(envs[0], CITADEL_PORT="0")
+        omitted.pop("CITADEL_TENANT_WINDOWS_JSON")
+        result = subprocess.run([str(api)], env=omitted, capture_output=True, timeout=15)
+        check("enrolled replica refuses omitted windows configuration", result.returncode != 0)
         changed = json.loads(env["CITADEL_TENANT_WINDOWS_JSON"])
         changed[1]["max_requests"] = 999
         conflict = dict(envs[0], CITADEL_TENANT_WINDOWS_JSON=json.dumps(changed), CITADEL_PORT="0")
