@@ -16,9 +16,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Verify product source and schemas are unchanged
+      - name: Verify frozen product source and the exact revised OpenAPI document
         run: |
-          git diff --exit-code d09b74878fb31dbbdeb7c635581d066ca9d8916b HEAD -- '*.rs' Cargo.lock Cargo.toml 'citadel-*/Cargo.toml' scripts/security/openapi.yaml scripts/security/kms_collections_openapi.yaml scripts/security/kms_metadata_postgres_openapi.yaml scripts/security/contract_fixtures.py scripts/security/contract_warning_operations.json
+          git diff --exit-code d09b74878fb31dbbdeb7c635581d066ca9d8916b HEAD -- '*.rs' Cargo.lock Cargo.toml 'citadel-*/Cargo.toml' scripts/security/kms_collections_openapi.yaml scripts/security/kms_metadata_postgres_openapi.yaml scripts/security/contract_fixtures.py scripts/security/contract_warning_operations.json
+          test "$(git rev-parse HEAD:scripts/security/openapi.yaml)" = c75cf82acd217930f4fdefde93dfe2208c682d0a
       - name: Install existing observer dependencies
         run: python -m pip install 'jsonschema==4.25.1' 'PyYAML==6.0.3' 'openapi-spec-validator==0.7.2' cryptography
       - name: Download the exact selected signed artifact
@@ -31,6 +32,7 @@ jobs:
       - name: Preserve and rerun the original 62-operation baseline
         run: |
           set +e
+          git show d09b74878fb31dbbdeb7c635581d066ca9d8916b:scripts/security/openapi.yaml > scripts/security/openapi.yaml || exit 1
           python scripts/security/contract_fixtures.py "$RUNNER_TEMP/selected/candidate/bin/citadel-api" "$RUNNER_TEMP/selected/candidate/bin/citadel" scripts/security/contract_warning_operations.json "$RUNNER_TEMP/g50-results/baseline" --min-positive-operations 61 > "$RUNNER_TEMP/baseline-private.log" 2>&1
           result=$?
           printf '%s\n' "$result" > "$RUNNER_TEMP/g50-results/baseline.exit"
@@ -38,6 +40,8 @@ jobs:
       - name: Observe all 78 current warned operations with real configured fixtures
         run: |
           set +e
+          git restore --source=HEAD -- scripts/security/openapi.yaml || exit 1
+          python -m openapi_spec_validator scripts/security/openapi.yaml || exit 1
           python scripts/security/contract_warning_diagnostic.py "$RUNNER_TEMP/selected/candidate/bin/citadel-api" "$RUNNER_TEMP/selected/candidate/bin/citadel" diagnostics/g50/current-warning-operations.json "$RUNNER_TEMP/g50-results/current" --min-positive-operations 77 > "$RUNNER_TEMP/current-private.log" 2>&1
           result=$?
           printf '%s\n' "$result" > "$RUNNER_TEMP/g50-results/current.exit"
