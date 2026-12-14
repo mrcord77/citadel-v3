@@ -11,10 +11,31 @@ import shutil
 import socket
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from postgres_credential_services import DockerPostgres
-from replica_revocation import request, server_process
+from replica_revocation import server_process
+
+
+def request(port, method, path, token, payload=None):
+    outgoing = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}", method=method,
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+        data=None if payload is None else json.dumps(payload).encode(),
+    )
+    try:
+        response = urllib.request.urlopen(outgoing, timeout=10)
+    except urllib.error.HTTPError as error:
+        response = error
+    with response:
+        raw = response.read()
+        try:
+            body = json.loads(raw or b"null")
+        except json.JSONDecodeError:
+            body = {"raw_response": raw.decode(errors="replace")}
+        return response.status, body
 
 
 def run(api, cli, output):
@@ -169,7 +190,7 @@ def run(api, cli, output):
             stale_native = service.sql("SELECT revision::text || ' : ' || encode(payload,'hex') FROM citadel_state.native_key_authorities").split(" : ")
             call(ports[0], "DELETE", "/api/auth/keys/" + reader["key_id"])
             call(ports[1], "POST", endpoint, reader["api_key"], record, 401)
-            call(ports[1], "POST", f"/api/keys/{key}/revoke", payload={})
+            call(ports[1], "POST", f"/api/keys/{key}/revoke", payload={"reason": "synthetic shared key withdrawal"})
             for port in ports:
                 call(port, "POST", endpoint, survivor["api_key"], record, 400)
                 control_exact(port)
