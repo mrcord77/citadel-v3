@@ -254,6 +254,16 @@ impl Database {
     }
 }
 fn persist(path: &FsPath, bytes: &[u8]) -> std::io::Result<()> {
+    persist_with(path, bytes, |temporary, target| {
+        std::fs::rename(temporary, target)
+    })
+}
+
+fn persist_with(
+    path: &FsPath,
+    bytes: &[u8],
+    publish: impl FnOnce(&FsPath, &FsPath) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write;
     let temporary = path.with_extension(format!("{}.tmp", new_request_id()));
     let mut options = std::fs::OpenOptions::new();
@@ -267,7 +277,10 @@ fn persist(path: &FsPath, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    std::fs::rename(temporary, path)?;
+    if let Err(error) = publish(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
     #[cfg(unix)]
     std::fs::File::open(path.parent().unwrap_or(FsPath::new(".")))?.sync_all()?;
     Ok(())

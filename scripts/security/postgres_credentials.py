@@ -139,11 +139,19 @@ def run(api,cli,root,native_pg_root=None,retained_root=None):
    sql("UPDATE citadel_state.credential_authorities SET payload=decode('"+original_payload+"','hex')")
    exact(port,created_reader['api_key'])
    floor=Path(env['CITADEL_POSTGRES_CREDENTIAL_CHECKPOINT']);saved=floor.with_suffix('.held');floor.rename(saved)
-   try:call(port,'POST',endpoint,created_reader['api_key'],record_payload,503)
+   try:
+    call(port,'POST',endpoint,created_reader['api_key'],record_payload,503)
+    check('missing credential checkpoint stayed absent during request',not floor.exists())
    finally:saved.rename(floor)
    exact(port,created_reader['api_key'])
    import fcntl
-   lock=Path(env['CITADEL_POSTGRES_CREDENTIAL_CHECKPOINT']+'.lock').open('r+b')
+   lease=Path(str(floor)+'.lock');held=lease.with_suffix('.held-lock');lease.rename(held)
+   try:
+    call(port,'POST',endpoint,created_reader['api_key'],record_payload,503)
+    check('runtime did not recreate removed credential lease',not lease.exists())
+   finally:held.rename(lease)
+   exact(port,created_reader['api_key'])
+   lock=lease.open('r+b')
    fcntl.flock(lock,fcntl.LOCK_EX)
    try:call(port,'POST',endpoint,created_reader['api_key'],record_payload,503)
    finally:fcntl.flock(lock,fcntl.LOCK_UN);lock.close()

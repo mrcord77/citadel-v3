@@ -51,7 +51,11 @@ impl Checkpoint {
         let mut lease_path = self.path.as_os_str().to_os_string();
         lease_path.push(".lock");
         let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(false).read(true).write(true);
+        options
+            .create(initialize)
+            .truncate(false)
+            .read(true)
+            .write(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -105,7 +109,7 @@ impl Locked {
                 revision: catalog.generation,
                 digest: digest(catalog)?,
             });
-            self.save()?;
+            self.save(true)?;
         }
         let id = self.record.as_ref().ok_or_else(failure)?.id.clone();
         // An administrator may finish enrollment interrupted after the file
@@ -148,14 +152,62 @@ impl Locked {
         if catalog.generation > record.revision {
             record.revision = catalog.generation;
             record.digest = current_digest;
-            self.save()?;
+            self.save(false)?;
         }
         Ok(())
     }
 
-    fn save(&self) -> Result<(), ReplayError> {
+    fn save(&self, initializing: bool) -> Result<(), ReplayError> {
         let bytes =
             serde_json::to_vec(self.record.as_ref().ok_or_else(failure)?).map_err(|_| failure())?;
-        persist(&self.path, &bytes).map_err(|_| failure())
+        if initializing {
+            persist(&self.path, &bytes)
+        } else {
+            persist_with(&self.path, &bytes, replace_existing)
+        }
+        .map_err(|_| failure())
     }
+}
+
+// A late database or usage-metadata transaction must never recreate a withdrawn
+// checkpoint. On Linux the exchange checks destination existence atomically.
+#[cfg(target_os = "linux")]
+fn replace_existing(temporary: &FsPath, target: &FsPath) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let from = CString::new(temporary.as_os_str().as_bytes())?;
+    let to = CString::new(target.as_os_str().as_bytes())?;
+    // SAFETY: both NUL-terminated path buffers live throughout the syscall.
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    std::fs::remove_file(temporary)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn replace_existing(temporary: &FsPath, target: &FsPath) -> std::io::Result<()> {
+    std::fs::metadata(target)?;
+    std::fs::rename(temporary, target)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn delayed_checkpoint_write_cannot_recreate_a_withdrawn_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let floor = dir.path().join("floor");
+    persist(&floor, b"before").unwrap();
+    persist_with(&floor, b"new", replace_existing).unwrap();
+    assert_eq!(std::fs::read(&floor).unwrap(), b"new");
+    std::fs::remove_file(&floor).unwrap();
+    assert!(persist_with(&floor, b"late", replace_existing).is_err());
+    assert!(dir.path().read_dir().unwrap().next().is_none());
 }

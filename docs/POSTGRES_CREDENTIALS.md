@@ -14,6 +14,13 @@ Do not deploy independent mutable key copies as a complete HA keystore.
 
 ## Explicit enrollment
 
+Enrollment creates the checkpoint and its lease file. Runtime reads and writes
+require that lease to exist. On Linux, advancing the checkpoint uses an atomic
+file exchange that requires an existing destination. Use a filesystem supporting
+`RENAME_EXCHANGE` for this profile. If the checkpoint disappears while a usage
+update is in flight, the update cannot recreate it. Retain the current floor
+and restore it through the normal operator recovery procedure.
+
 Build with `postgres-backend`. Use the existing PostgreSQL replay authority and
 its supported Unix socket or literal loopback connection configuration. Prepare
 an existing, stopped replica with its synthetic/tested native keystore and a
