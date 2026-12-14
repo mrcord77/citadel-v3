@@ -41,7 +41,29 @@ jobs:
           if "${verify[@]}" --expected-dependency-profile source-lock; then exit 1; fi
           python3 scripts/release/rehearse.py --candidate "$c" --public-key "$pub" --source-commit "$GITHUB_SHA" --results "$RUNNER_TEMP/verification"
           python3 scripts/security/record_quickstart.py --binary "$c/bin/citadel-api" | tee "$RUNNER_TEMP/verification/invoice.txt"
+      - name: Exercise the verified software binaries through the operator and application APIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/candidate/bin"
+          receipts="$RUNNER_TEMP/verification"
+          python3 -m pip install cryptography
+          python3 scripts/security/native_import_rekey.py "$bin/citadel-api" "$bin/citadel" "$bin/citadel-rekey-artifact" "$receipts/import-rekey.json"
+          python3 scripts/security/signing_budget_inventory.py "$bin/citadel-api" "$bin/citadel" "$receipts/signing-budgets.json"
+          python3 scripts/security/tenant_operation_roles.py "$bin/citadel-api" "$bin/citadel" "$receipts/role-inspection.json" --permission-inspection
+          python3 scripts/security/operator_inventory.py "$bin/citadel-api" "$bin/citadel" "$receipts/dependencies.json"
+          sha256sum "$bin/citadel-api" "$bin/citadel" "$bin/citadel-rekey-artifact" > "$receipts/exercised-binaries.sha256"
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/patched-candidate.tar.gz" candidate fixture.pub verification
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: software-candidate-functional-diagnostics
+          path: |
+            ${{ runner.temp }}/verification/import-rekey.json
+            ${{ runner.temp }}/verification/signing-budgets.json
+            ${{ runner.temp }}/verification/role-inspection.json
+            ${{ runner.temp }}/verification/dependencies.json
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: software-candidate-fixture
