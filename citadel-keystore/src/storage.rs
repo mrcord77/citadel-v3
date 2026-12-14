@@ -32,13 +32,6 @@ pub fn acquire_store_writer(directory: &Path) -> Result<std::fs::File, String> {
     Ok(lease)
 }
 
-/// Backend for persisting key metadata.
-///
-/// Implement this for your infrastructure:
-/// - InMemoryBackend (testing)
-/// - FileBackend (development)
-/// - Your database (production)
-/// - HSM wrapper (compliance)
 /// Read-only view of the backend's independently retained signing accounting.
 /// Unknown custom adapters must not be described as rollback-protected or metadata-only.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -52,6 +45,13 @@ pub enum SigningUsageAuthority {
     },
 }
 
+/// Backend for persisting key metadata.
+///
+/// Implement this for your infrastructure:
+/// - InMemoryBackend (testing)
+/// - FileBackend (development)
+/// - Your database (production)
+/// - HSM wrapper (compliance)
 pub trait StorageBackend: Send + Sync {
     fn signing_usage_inventory(&self, _id: &KeyId) -> Result<SigningUsageAuthority, KeystoreError> {
         Ok(SigningUsageAuthority::NotReported)
