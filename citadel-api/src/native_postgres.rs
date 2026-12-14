@@ -18,7 +18,8 @@ pub(super) fn validate() -> io::Result<bool> {
     if !enabled {
         return Ok(false);
     }
-    if cfg!(feature = "fips")
+    if !cfg!(target_os = "linux")
+        || cfg!(feature = "fips")
         || std::env::var("CITADEL_REPLAY_STORE").as_deref() != Ok("postgres")
         || !postgres_credentials()?
         || std::env::var("CITADEL_ENABLE_SCHEDULED_ROTATION").as_deref() == Ok("1")

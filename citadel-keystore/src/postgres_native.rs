@@ -79,6 +79,11 @@ fn identity_key(connection: &PostgresReplayStore) -> KeyId {
 }
 impl PostgresNativeStore {
     fn configured(master: [u8; 32]) -> Result<Arc<Self>, KeystoreError> {
+        if !cfg!(target_os = "linux") {
+            return Err(storage(
+                "native PostgreSQL checkpoint publication requires Linux",
+            ));
+        }
         let connection = Arc::new(PostgresReplayStore::from_env().map_err(storage)?);
         let history = Revocations::configured()
             .map_err(storage)?
