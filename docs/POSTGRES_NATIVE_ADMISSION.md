@@ -145,10 +145,9 @@ result. Publication exchanges two existing names and cannot recreate a floor
 withdrawn while SQL was in flight. Temporary files are synchronized and cleaned.
 Explicit initial enrollment uses publication that refuses an existing target.
 
-A follow-up gate adds direct filesystem regressions and actual PostgreSQL UPDATE
-controls. A disposable trigger holds the update inside SQL while the driver
-withdraws either the floor or its lease. The operation must return a refusal,
-leave the withdrawn path absent, retain the committed-but-unacknowledged row,
-and recover the exact original ciphertext after the original retained file is
-returned. Symlink and missing-lease controls must also refuse. This follow-up
-requires a fresh completed workflow receipt before qualification.
+The follow-up at revision e806924 passed 86 backend assertions and 74 two-API
+assertions. An actual PostgreSQL update waited while the test removed either
+the authority floor or its lease. Both calls refused acknowledgment, the
+withdrawn file stayed absent, and restoring the original authority recovered
+the exact original ciphertext. The run also passed 239 keystore and 149 API
+tests, with two existing keystore tests ignored. [Workflow and raw evidence](https://github.com/mrcord77/citadel-v3/actions/runs/49313947528)
