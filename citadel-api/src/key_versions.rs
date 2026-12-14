@@ -426,3 +426,29 @@ pub(super) async fn get(
         None => missing(),
     }
 }
+
+/// Existing Read/domain boundary; budget inspection never reserves a charge.
+pub(super) async fn signing_budget(
+    State(state): State<Shared>,
+    Extension(auth): Extension<AuthContext>,
+    Path(key_id): Path<String>,
+) -> Response {
+    let id = match primary_access(&state, &auth, &key_id).await {
+        Ok(id) => id,
+        Err(response) => return response,
+    };
+    match state.keystore.signing_budget_inventory(&id).await {
+        Ok(value) => Json(value).into_response(),
+        Err(KeystoreError::KeyNotFound(_)) => {
+            primary_error(StatusCode::NOT_FOUND, "key unavailable")
+        }
+        Err(KeystoreError::PolicyViolation(_)) => primary_error(
+            StatusCode::BAD_REQUEST,
+            "signing budget requires a signing key",
+        ),
+        Err(_) => primary_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "signing budget authority unavailable",
+        ),
+    }
+}

@@ -37,6 +37,37 @@ impl<const MAXIMUM: u64> RetainedUsage<MAXIMUM> {
 }
 
 impl Revocations {
+    /// Authenticate a snapshot without creating a lock, allocating a counter,
+    /// reconciling history or writing a checkpoint. Contention is a retryable read error.
+    pub(crate) fn read_signing_usage(&self, id: &str) -> io::Result<Option<(u64, u64)>> {
+        if !canonical_hex(id, 32) {
+            return Err(invalid("invalid signing key ID"));
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        }
+        let guard = options.open(self.checkpoint_dir.join("authority.lock"))?;
+        if !guard.metadata()?.is_file() {
+            return Err(invalid("authority lock must be a regular file"));
+        }
+        guard.try_lock_shared().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => {
+                io::Error::new(io::ErrorKind::WouldBlock, "signing usage authority busy")
+            }
+            fs::TryLockError::Error(error) => error,
+        })?;
+        let checkpoint = self.checkpoint()?;
+        self.checked(&checkpoint)?;
+        Ok(checkpoint
+            .signing_usage
+            .get(id)
+            .map(|usage| (usage.used, usage.limit)))
+    }
+
     pub(crate) fn reserve_signing_usage(
         &self,
         id: &str,
@@ -198,5 +229,35 @@ mod tests {
         reserved.sort();
         assert_eq!(reserved, (1..=17).collect::<Vec<_>>());
         assert_eq!(retained.reserve_managed_aes_usage(id, 0, 17).unwrap(), None);
+    }
+    #[test]
+    fn signing_budget_reads_are_exact_nonmutating_and_never_recreate_authority() {
+        let (root, authority, _) = authority();
+        let id = "ab".repeat(16);
+        assert_eq!(authority.read_signing_usage(&id).unwrap(), None);
+        assert_eq!(
+            authority.reserve_signing_usage(&id, 0, Some(2)).unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            authority.reserve_signing_usage(&id, 1, Some(2)).unwrap(),
+            Some(2)
+        );
+        let checkpoint = authority.checkpoint_dir.join("checkpoint.sha256");
+        let journal = authority.journal_dir.join("revocations.json");
+        let before = (fs::read(&checkpoint).unwrap(), fs::read(&journal).unwrap());
+        for _ in 0..8 {
+            assert_eq!(authority.read_signing_usage(&id).unwrap(), Some((2, 2)));
+        }
+        assert_eq!(
+            (fs::read(&checkpoint).unwrap(), fs::read(&journal).unwrap()),
+            before
+        );
+        let lock = authority.checkpoint_dir.join("authority.lock");
+        fs::remove_file(&lock).unwrap();
+        assert!(authority.read_signing_usage(&id).is_err());
+        assert!(authority.snapshot().is_err());
+        assert!(!lock.exists());
+        assert!(root.path().exists());
     }
 }
