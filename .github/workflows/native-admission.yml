@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   native-admission:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       CARGO_INCREMENTAL: '0'
@@ -32,6 +32,9 @@ jobs:
           set -euo pipefail
           cargo fmt --all -- --check
           cargo build --locked -j2 -p citadel-keystore --features postgres-backend --example postgres_native_probe 2>&1 | tee evidence/build.log
+          mkdir -p evidence/bin
+          cp target/debug/examples/postgres_native_probe evidence/bin/
+          sha256sum evidence/bin/postgres_native_probe > evidence/bin/SHA256SUMS
       - name: Run library regression and strict lint
         run: |
           set -euo pipefail

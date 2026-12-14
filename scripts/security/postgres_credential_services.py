@@ -12,7 +12,12 @@ class DockerPostgres:
  def provenance(self):return self.command('image','inspect','postgres:16-alpine','--format','{{.Id}}').decode().strip()
  def start(self,port):
   self.command('run','--detach','--name',self.name,'--memory','256m','--cpus','1','--tmpfs','/var/lib/postgresql/data:rw,size=128m','-e','POSTGRES_PASSWORD='+self.password,'-p',f'127.0.0.1:{port}:5432','postgres:16-alpine');self.created=True
- def ready(self):return subprocess.run(['docker','exec',self.name,'pg_isready','-U','postgres'],capture_output=True).returncode==0
+ def ready(self):
+  # The image's temporary bootstrap server accepts local sockets before its TCP server starts.
+  query = ['docker', 'exec', '-e', 'PGPASSWORD', self.name, 'psql', '-w', '-h', '127.0.0.1',
+           '-U', 'postgres', '-Atc', 'SELECT 1']
+  ready = subprocess.run(query, env=dict(os.environ, PGPASSWORD=self.password), capture_output=True)
+  return ready.returncode == 0 and ready.stdout.strip() == b'1'
  def sql(self,statement):return self.command('exec','-i',self.name,'psql','-U','postgres','-v','ON_ERROR_STOP=1','-At',input=statement.encode()).decode().strip()
  def dump(self):return self.command('exec',self.name,'pg_dump','-U','postgres','--schema=citadel_state')
  def restore(self,raw):self.command('exec','-i',self.name,'psql','-U','postgres','-v','ON_ERROR_STOP=1',input=raw)
