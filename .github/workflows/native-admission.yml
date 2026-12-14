@@ -16,7 +16,7 @@ permissions:
 jobs:
   native-admission:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -37,7 +37,7 @@ jobs:
           cargo -V > evidence/cargo.txt
           uname -a > evidence/kernel.txt
           mkdir -p evidence/replay
-          cp scripts/security/postgres_native_api.py scripts/security/postgres_native_recovery.py scripts/security/postgres_credential_services.py scripts/security/replica_revocation.py scripts/security/postgres_credentials.py evidence/replay/
+          cp scripts/security/postgres_native_api.py scripts/security/postgres_native_recovery.py scripts/security/postgres_credential_services.py scripts/security/replica_revocation.py scripts/security/postgres_credentials.py scripts/security/postgres_catalog_recovery.py scripts/security/catalog_checkpoint_withdrawal.py scripts/security/catalog_delivery_recovery.py scripts/security/catalog_outbox_consumer.py evidence/replay/
       - name: Check formatting and compile the actual probe
         run: |
           set -euo pipefail
@@ -71,6 +71,9 @@ jobs:
       - name: Fence in-flight credential mutations and recover authorized records
         run: |
           python3 scripts/security/postgres_credentials.py --api target/debug/citadel-api --cli target/debug/citadel --output evidence/credential-authority
+      - name: Fence catalog checkpoint withdrawal and recover one durable operation
+        run: |
+          python3 scripts/security/postgres_catalog_recovery.py target/debug/citadel-api --cli target/debug/citadel --retained-checkpoint --output evidence/catalog-checkpoint.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

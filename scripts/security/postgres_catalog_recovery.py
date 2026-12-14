@@ -56,11 +56,11 @@ def run(api, output, cli=None, retained_checkpoint=False, retained_replay_checkp
         api_sha256=hashlib.sha256(api.read_bytes()).hexdigest(),
         requirements=["G44", "G45"],
         boundaries=[
-            "One Linux WSL2 host",
+            "One Linux host",
             "Shared PostgreSQL resource metadata and outbox",
             "Native key metadata and audit files remain per-replica",
             "Shared file credential authority",
-            "Catalog checkpoint excludes replay claims and outbox lease state",
+            "Catalog checkpoint includes outbox delivery generations; replay authority is separately scoped",
         ],
     )
     name, password = "citadel-catalog-" + secrets.token_hex(5), secrets.token_hex(24)
@@ -1241,6 +1241,19 @@ def run(api, output, cli=None, retained_checkpoint=False, retained_replay_checkp
                 from catalog_delivery_recovery import verify_delivery_floor
                 with server_process(str(api), second, env) as (protected, _):
                     verify_delivery_floor(protected, ta, token_a, checkpoint, call, claim, ack, snapshot, restore, check)
+                    from catalog_checkpoint_withdrawal import verify_checkpoint_withdrawal
+
+                    def recover_invoice():
+                        recovered = call(protected, "POST", "/api/v1/records/catalog-invoice/decrypt", body=record_payload)
+                        check("exact original invoice survives catalog authority withdrawal", recovered["plaintext"] == message)
+
+                    current = verify_checkpoint_withdrawal(
+                        port=protected, project=project, tenant=ta, token=token_a,
+                        revoked_token=worker_token, checkpoint=checkpoint, current=current,
+                        request=request, call=call, sql=sql, check=check,
+                        recover_invoice=recover_invoice,
+                        controls=results.setdefault("checkpoint_withdrawal_controls", []),
+                    )
                 results["retained_checkpoint"] = json.loads(checkpoint.read_text())
             if retained_checkpoint:
                 check("validated enrollment upgrades the original replica marker", json.loads((first / "resource-collections.json").read_text())["checkpoint_path"] == str(checkpoint))

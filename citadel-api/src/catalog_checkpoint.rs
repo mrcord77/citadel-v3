@@ -1,12 +1,15 @@
 //! Separately retained rollback floor for the PostgreSQL resource catalog.
 use super::*;
+#[cfg(target_os = "linux")]
+use citadel_keystore::postgres_checkpoint_files::persist_checkpoint;
+use citadel_keystore::postgres_checkpoint_files::{open_lease, read_json, validate_lease};
 
 #[derive(Clone)]
 pub(super) struct Checkpoint {
     path: PathBuf,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Record {
     version: u32,
@@ -18,7 +21,8 @@ struct Record {
 }
 
 pub(super) struct Locked {
-    _lease: std::fs::File,
+    lease: std::fs::File,
+    lease_path: PathBuf,
     path: PathBuf,
     record: Option<Record>,
 }
@@ -49,34 +53,16 @@ impl Checkpoint {
     pub fn lock(&self, initialize: bool) -> Result<Locked, ReplayError> {
         let mut lease_path = self.path.as_os_str().to_os_string();
         lease_path.push(".lock");
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(false).read(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
-        let lease = options.open(lease_path).map_err(|_| database_error())?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            match lease.try_lock() {
-                Ok(()) => break,
-                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                Err(_) => return Err(database_error()),
-            }
-        }
-        let record = match std::fs::symlink_metadata(&self.path) {
-            Ok(metadata) if metadata.is_file() && metadata.len() <= 2048 => Some(
-                serde_json::from_slice(&std::fs::read(&self.path).map_err(|_| database_error())?)
-                    .map_err(|_| database_error())?,
-            ),
+        let lease_path = PathBuf::from(lease_path);
+        let lease = open_lease(&lease_path, initialize).map_err(|_| database_error())?;
+        let record = match read_json::<Record>(&self.path) {
+            Ok(record) => Some(record),
             Err(error) if initialize && error.kind() == std::io::ErrorKind::NotFound => None,
-            _ => return Err(database_error()),
+            Err(_) => return Err(database_error()),
         };
         Ok(Locked {
-            _lease: lease,
+            lease,
+            lease_path,
             path: self.path.clone(),
             record,
         })
@@ -104,7 +90,7 @@ impl Locked {
                 revision: catalog.generation,
                 digest: digest(catalog)?,
             });
-            self.save()?;
+            self.save(true)?;
         }
         let id = self.record.as_ref().ok_or_else(database_error)?.id.clone();
         // An administrator may finish enrollment interrupted after the file
@@ -120,6 +106,7 @@ impl Locked {
         expected: Option<&str>,
         catalog: &Catalog,
     ) -> Result<(), ReplayError> {
+        self.retained()?;
         let record = self.record.as_ref().ok_or_else(database_error)?;
         if record.version != 1
             || record.namespace != identity.0
@@ -137,6 +124,7 @@ impl Locked {
     }
 
     pub fn advance(&mut self, catalog: &Catalog) -> Result<(), ReplayError> {
+        self.retained()?;
         let record = self.record.as_mut().ok_or_else(database_error)?;
         let current_digest = digest(catalog)?;
         if catalog.generation < record.revision
@@ -147,21 +135,91 @@ impl Locked {
         if catalog.generation > record.revision {
             record.revision = catalog.generation;
             record.digest = current_digest;
-            self.save()?;
+            self.save(false)?;
         }
         Ok(())
     }
 
-    fn save(&self) -> Result<(), ReplayError> {
+    fn retained(&self) -> Result<(), ReplayError> {
+        validate_lease(&self.lease, &self.lease_path).map_err(|_| database_error())?;
+        let actual = read_json::<Record>(&self.path).map_err(|_| database_error())?;
+        if self.record.as_ref() != Some(&actual) {
+            return Err(database_error());
+        }
+        Ok(())
+    }
+
+    fn save(&self, initializing: bool) -> Result<(), ReplayError> {
+        validate_lease(&self.lease, &self.lease_path).map_err(|_| database_error())?;
         let bytes = serde_json::to_vec(self.record.as_ref().ok_or_else(database_error)?)
             .map_err(|_| database_error())?;
-        persist(&self.path, &bytes).map_err(|_| database_error())
+        #[cfg(target_os = "linux")]
+        let saved = persist_checkpoint(&self.path, &bytes, initializing);
+        #[cfg(not(target_os = "linux"))]
+        let saved = persist(&self.path, &bytes).map_err(std::io::Error::other);
+        saved.map_err(|_| database_error())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    fn enrolled() -> (tempfile::TempDir, Checkpoint, Catalog) {
+        let directory = tempfile::tempdir().unwrap();
+        let checkpoint = Checkpoint {
+            path: directory.path().join("catalog.json"),
+        };
+        let catalog = Catalog {
+            schema_version: 1,
+            handles: BTreeMap::new(),
+            creations: BTreeMap::new(),
+            imports: BTreeMap::new(),
+            resources: BTreeMap::new(),
+            generation: 0,
+        };
+        checkpoint
+            .lock(true)
+            .unwrap()
+            .enroll(&("11".repeat(32), "22".repeat(16)), None, &catalog)
+            .unwrap();
+        (directory, checkpoint, catalog)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn catalog_cached_read_refuses_withdrawn_floor() {
+        let (_directory, checkpoint, catalog) = enrolled();
+        let mut locked = checkpoint.lock(false).unwrap();
+        std::fs::remove_file(&checkpoint.path).unwrap();
+        assert!(locked.advance(&catalog).is_err());
+        assert!(!checkpoint.path.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn catalog_missing_lease_is_refused_without_recreation() {
+        let (directory, checkpoint, _) = enrolled();
+        let lease = directory.path().join("catalog.json.lock");
+        std::fs::remove_file(&lease).unwrap();
+        assert!(checkpoint.lock(false).is_err());
+        assert!(!lease.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn catalog_mutation_refuses_replaced_lease_inode() {
+        let (directory, checkpoint, mut catalog) = enrolled();
+        let mut locked = checkpoint.lock(false).unwrap();
+        let original = std::fs::read(&checkpoint.path).unwrap();
+        let lease = directory.path().join("catalog.json.lock");
+        std::fs::rename(&lease, directory.path().join("held.lock")).unwrap();
+        std::fs::write(&lease, b"").unwrap();
+        catalog.generation = 1;
+        assert!(locked.advance(&catalog).is_err());
+        assert_eq!(std::fs::read(&checkpoint.path).unwrap(), original);
+    }
 
     #[test]
     fn delivery_generations_survive_reopen_without_changing_resources() {
