@@ -156,6 +156,46 @@ def run(api,cli,root,native_pg_root=None,retained_root=None):
    try:call(port,'POST',endpoint,created_reader['api_key'],record_payload,503)
    finally:fcntl.flock(lock,fcntl.LOCK_UN);lock.close()
    exact(port,created_reader['api_key'])
+   # Only new test credential creation is delayed. Background usage updates
+   # cannot satisfy this witness because their credential-array size is unchanged.
+   sql("CREATE FUNCTION citadel_state.delay_checkpoint_creation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF jsonb_array_length(convert_from(NEW.payload,'UTF8')::jsonb->'keys') > jsonb_array_length(convert_from(OLD.payload,'UTF8')::jsonb->'keys') AND EXISTS(SELECT 1 FROM jsonb_array_elements(convert_from(NEW.payload,'UTF8')::jsonb->'keys') AS entries(entry) WHERE entry->>'name' LIKE 'checkpoint-inflight-%') THEN PERFORM pg_sleep(1.5); END IF; RETURN NEW; END $$; CREATE TRIGGER delay_checkpoint_creation BEFORE UPDATE ON citadel_state.credential_authorities FOR EACH ROW EXECUTE FUNCTION citadel_state.delay_checkpoint_creation()")
+   try:
+    for factor,target,replaced in [('floor',floor,False),('lease',lease,False),('replaced-lease',lease,True)]:
+     label='checkpoint-inflight-'+factor
+     payload={'name':label,'scopes':['record-read'],'allowed_domains':[domain]}
+     retained=Path(str(target)+'.inflight-held')
+     with ThreadPoolExecutor(max_workers=1) as workers:
+      pending=workers.submit(request,port,'POST','/api/auth/keys',admin,payload)
+      deadline=time.monotonic()+5
+      while sql("SELECT count(*) FROM pg_stat_activity WHERE wait_event='PgSleep' AND query LIKE 'UPDATE citadel_state.credential_authorities%'")!='1':
+       assert not pending.done() and time.monotonic()<deadline,'delayed credential creation was not witnessed'
+       time.sleep(.02)
+      check('actual credential creation UPDATE witnessed before '+factor+' withdrawal',True)
+      target.rename(retained)
+      replacement_inode=None
+      if replaced:
+       target.write_bytes(b'');replacement_inode=target.stat().st_ino
+      try:
+       status,body=pending.result(timeout=15)
+       exists=target.exists()
+       report.setdefault('inflight_checkpoint_controls',[]).append({'factor':factor,'status':status,'api_key_delivered':isinstance(body,dict) and 'api_key' in body,'target_exists':exists,'replacement_preserved':replaced and exists and target.stat().st_ino==replacement_inode})
+       check('in-flight '+factor+' withdrawal refuses credential acknowledgement',status==503)
+       check('in-flight '+factor+' withdrawal withholds the generated API key',not isinstance(body,dict) or 'api_key' not in body)
+       if replaced:check('in-flight writer preserves replacement lease inode',exists and target.stat().st_ino==replacement_inode)
+       else:check('in-flight '+factor+' withdrawal does not recreate retained file',not exists)
+      finally:
+       if target.exists():
+        if replaced:target.unlink()
+        else:target.rename(root/(label+'-unexpected-recreation'))
+       retained.rename(target)
+     identifier=sql("SELECT entry->>'id' FROM citadel_state.credential_authorities CROSS JOIN LATERAL jsonb_array_elements(convert_from(payload,'UTF8')::jsonb->'keys') AS entries(entry) WHERE entry->>'name'='"+label+"'")
+     check('credential row committed while successful delivery was withheld',identifier.startswith('ck_') and len(identifier)<100)
+     exact(port,created_reader['api_key'])
+     call(port,'POST',endpoint,reader['api_key'],record_payload,401)
+     call(port,'DELETE','/api/auth/keys/'+identifier)
+     check('credential checkpoint publication cleaned its temporary files',set(path.name for path in floor.parent.iterdir())=={floor.name,lease.name})
+   finally:
+    sql('DROP TRIGGER delay_checkpoint_creation ON citadel_state.credential_authorities; DROP FUNCTION citadel_state.delay_checkpoint_creation()')
    sql('UPDATE citadel_state.credential_schema SET version=99')
    try:call(port,'POST',endpoint,created_reader['api_key'],record_payload,503)
    finally:sql('UPDATE citadel_state.credential_schema SET version=1')

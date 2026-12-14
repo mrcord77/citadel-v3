@@ -1,5 +1,8 @@
 //! Separately retained rollback floor for the PostgreSQL credential authority.
 use super::*;
+#[cfg(target_os = "linux")]
+use citadel_keystore::postgres_checkpoint_files::persist_checkpoint;
+use citadel_keystore::postgres_checkpoint_files::{open_lease, read_json, validate_lease};
 use sha2::Digest;
 
 #[derive(Clone)]
@@ -7,7 +10,7 @@ pub(super) struct Checkpoint {
     path: PathBuf,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Record {
     version: u32,
@@ -19,7 +22,8 @@ struct Record {
 }
 
 pub(super) struct Locked {
-    _lease: std::fs::File,
+    lease: std::fs::File,
+    lease_path: PathBuf,
     path: PathBuf,
     record: Option<Record>,
 }
@@ -50,38 +54,16 @@ impl Checkpoint {
     pub fn lock(&self, initialize: bool) -> Result<Locked, ReplayError> {
         let mut lease_path = self.path.as_os_str().to_os_string();
         lease_path.push(".lock");
-        let mut options = std::fs::OpenOptions::new();
-        options
-            .create(initialize)
-            .truncate(false)
-            .read(true)
-            .write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
-        let lease = options.open(lease_path).map_err(|_| failure())?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            match lease.try_lock() {
-                Ok(()) => break,
-                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                Err(_) => return Err(failure()),
-            }
-        }
-        let record = match std::fs::symlink_metadata(&self.path) {
-            Ok(metadata) if metadata.is_file() && metadata.len() <= 2048 => Some(
-                serde_json::from_slice(&std::fs::read(&self.path).map_err(|_| failure())?)
-                    .map_err(|_| failure())?,
-            ),
+        let lease_path = PathBuf::from(lease_path);
+        let lease = open_lease(&lease_path, initialize).map_err(|_| failure())?;
+        let record = match read_json::<Record>(&self.path) {
+            Ok(record) => Some(record),
             Err(error) if initialize && error.kind() == std::io::ErrorKind::NotFound => None,
-            _ => return Err(failure()),
+            Err(_) => return Err(failure()),
         };
         Ok(Locked {
-            _lease: lease,
+            lease,
+            lease_path,
             path: self.path.clone(),
             record,
         })
@@ -125,6 +107,7 @@ impl Locked {
         expected: Option<&str>,
         catalog: &Snapshot,
     ) -> Result<(), ReplayError> {
+        self.retained()?;
         let record = self.record.as_ref().ok_or_else(failure)?;
         if record.version != 1
             || record.namespace != identity.0
@@ -142,6 +125,7 @@ impl Locked {
     }
 
     pub fn advance(&mut self, catalog: &Snapshot) -> Result<(), ReplayError> {
+        self.retained()?;
         let record = self.record.as_mut().ok_or_else(failure)?;
         let current_digest = digest(catalog)?;
         if catalog.generation < record.revision
@@ -157,40 +141,29 @@ impl Locked {
         Ok(())
     }
 
+    fn retained(&self) -> Result<(), ReplayError> {
+        validate_lease(&self.lease, &self.lease_path).map_err(|_| failure())?;
+        let actual = read_json::<Record>(&self.path).map_err(|_| failure())?;
+        if self.record.as_ref() != Some(&actual) {
+            return Err(failure());
+        }
+        Ok(())
+    }
+
     fn save(&self, initializing: bool) -> Result<(), ReplayError> {
+        validate_lease(&self.lease, &self.lease_path).map_err(|_| failure())?;
         let bytes =
             serde_json::to_vec(self.record.as_ref().ok_or_else(failure)?).map_err(|_| failure())?;
-        if initializing {
+        #[cfg(target_os = "linux")]
+        let saved = persist_checkpoint(&self.path, &bytes, initializing);
+        #[cfg(not(target_os = "linux"))]
+        let saved = if initializing {
             persist(&self.path, &bytes)
         } else {
             persist_with(&self.path, &bytes, replace_existing)
-        }
-        .map_err(|_| failure())
+        };
+        saved.map_err(|_| failure())
     }
-}
-
-// A late database or usage-metadata transaction must never recreate a withdrawn
-// checkpoint. On Linux the exchange checks destination existence atomically.
-#[cfg(target_os = "linux")]
-fn replace_existing(temporary: &FsPath, target: &FsPath) -> std::io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let from = CString::new(temporary.as_os_str().as_bytes())?;
-    let to = CString::new(target.as_os_str().as_bytes())?;
-    // SAFETY: both NUL-terminated path buffers live throughout the syscall.
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
-    };
-    if result != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    std::fs::remove_file(temporary)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -204,10 +177,64 @@ fn replace_existing(temporary: &FsPath, target: &FsPath) -> std::io::Result<()> 
 fn delayed_checkpoint_write_cannot_recreate_a_withdrawn_floor() {
     let dir = tempfile::tempdir().unwrap();
     let floor = dir.path().join("floor");
-    persist(&floor, b"before").unwrap();
-    persist_with(&floor, b"new", replace_existing).unwrap();
+    persist_checkpoint(&floor, b"before", true).unwrap();
+    persist_checkpoint(&floor, b"new", false).unwrap();
     assert_eq!(std::fs::read(&floor).unwrap(), b"new");
     std::fs::remove_file(&floor).unwrap();
-    assert!(persist_with(&floor, b"late", replace_existing).is_err());
+    assert!(persist_checkpoint(&floor, b"late", false).is_err());
     assert!(dir.path().read_dir().unwrap().next().is_none());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    fn enrolled() -> (tempfile::TempDir, Checkpoint, Snapshot) {
+        let directory = tempfile::tempdir().unwrap();
+        let checkpoint = Checkpoint {
+            path: directory.path().join("credentials.json"),
+        };
+        let snapshot = Snapshot {
+            generation: 0,
+            store: ApiKeyStore { keys: Vec::new() },
+        };
+        checkpoint
+            .lock(true)
+            .unwrap()
+            .enroll(&("11".repeat(32), "22".repeat(16)), None, &snapshot)
+            .unwrap();
+        (directory, checkpoint, snapshot)
+    }
+
+    #[test]
+    fn cached_read_refuses_a_withdrawn_lease() {
+        let (directory, checkpoint, snapshot) = enrolled();
+        let mut locked = checkpoint.lock(false).unwrap();
+        let lease = directory.path().join("credentials.json.lock");
+        std::fs::rename(&lease, directory.path().join("held.lock")).unwrap();
+        assert!(locked.advance(&snapshot).is_err());
+        assert!(!lease.exists());
+    }
+
+    #[test]
+    fn cached_read_refuses_a_withdrawn_floor() {
+        let (_directory, checkpoint, snapshot) = enrolled();
+        let mut locked = checkpoint.lock(false).unwrap();
+        std::fs::remove_file(&checkpoint.path).unwrap();
+        assert!(locked.advance(&snapshot).is_err());
+        assert!(!checkpoint.path.exists());
+    }
+
+    #[test]
+    fn mutation_refuses_a_replaced_lease_inode() {
+        let (directory, checkpoint, mut snapshot) = enrolled();
+        let mut locked = checkpoint.lock(false).unwrap();
+        let original = std::fs::read(&checkpoint.path).unwrap();
+        let lease = directory.path().join("credentials.json.lock");
+        std::fs::rename(&lease, directory.path().join("held.lock")).unwrap();
+        std::fs::write(&lease, b"").unwrap();
+        snapshot.generation = 1;
+        assert!(locked.advance(&snapshot).is_err());
+        assert_eq!(std::fs::read(&checkpoint.path).unwrap(), original);
+    }
 }

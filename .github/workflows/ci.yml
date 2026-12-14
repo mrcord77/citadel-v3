@@ -17,8 +17,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the optional adapter and ownership probe
         run: cargo build --locked -p citadel-api -p citadel-keystore -p citadel-cli --features postgres-backend --bins --example postgres_replay_probe
-      - name: Check a delayed credential checkpoint write after withdrawal
-        run: cargo test --locked -p citadel-api --features postgres-backend delayed_checkpoint_write_cannot_recreate_a_withdrawn_floor
+      - name: Check credential checkpoint filesystem fencing
+        run: cargo test --locked -p citadel-api --features postgres-backend credential_postgres::checkpoint
       - name: Verify operator signing limits and stale archive recovery
         run: |
           python3 scripts/security/signing_policy_operator.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-operator.json"
