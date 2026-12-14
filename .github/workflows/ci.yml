@@ -163,6 +163,21 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace -- --test-threads=1
 
+      - name: Verify tenant permissions and retained policy after recovery
+        run: |
+          for check in tenant_operation_roles g40_live_authorization resource_policy_recovery resource_policy_checkpoint; do
+            receipt="$RUNNER_TEMP/$check.json"
+            python3 "scripts/security/$check.py" target/debug/citadel-api target/debug/citadel "$receipt" > /dev/null
+            # Preserve counts and binary identities. Raw fixture responses stay on the runner.
+            jq -ec --arg check "$check" 'select(.result == "PASS") | {check:$check,result,api_sha256,cases:(.cases // .authorization // .checks | length)} | select(.cases > 0)' "$receipt" >> "$RUNNER_TEMP/permission-results.jsonl"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-permission-results
+          path: ${{ runner.temp }}/permission-results.jsonl
+          if-no-files-found: ignore
+
       - name: Verify native customer import, owner binding and restart
         run: |
           python3 -m pip install cryptography 'jsonschema==4.25.1' 'PyYAML==6.0.3'
