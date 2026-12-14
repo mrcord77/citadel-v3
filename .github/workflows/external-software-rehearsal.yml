@@ -41,6 +41,7 @@ jobs:
           set +e
           bash scripts/security/external_kms_vm.sh "$RUNNER_TEMP/vm-inputs" "$RUNNER_TEMP/selected/candidate/bin" "$RUNNER_TEMP/bao/bao" "$RUNNER_TEMP/guests" >"$RUNNER_TEMP/private-vm.log" 2>&1
           status=$?
+          if [[ ! -f "$RUNNER_TEMP/guests/prepare.serial.log" ]]; then tail -n 15 "$RUNNER_TEMP/private-vm.log"; fi
           printf '%s\n' "$status" > "$RUNNER_TEMP/public/exit.txt"
           exit "$status"
       - name: Retain safe evidence and exact observed identities
