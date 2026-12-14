@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 import tempfile
 
@@ -32,7 +33,7 @@ ROLES = (
 )
 
 
-def exercise(api, cli, root):
+def exercise(api, cli, root, permission_inspection=False):
     admin = secrets.token_hex(24)
     master = secrets.token_bytes(32)
     data = root / "data"
@@ -57,6 +58,7 @@ def exercise(api, cli, root):
         [cli, "backup", "init-revocations"], env=env, check=True, capture_output=True
     )
     results = []
+    inspections = []
     with server(api, data, env) as port:
 
         def post(route, token, payload):
@@ -143,8 +145,19 @@ def exercise(api, cli, root):
                 ),
                 ("read", pub, None),
             ]
+            inspection_keys = {
+                "record-read": record,
+                "record-write": record,
+                "data-encrypt": aes,
+                "data-decrypt": aes,
+                "mac-sign": mac,
+                "mac-verify": mac,
+                "sign": signing,
+                "asymmetric-decrypt": rsa,
+                "read": signing,
+            }
             tenants.append(
-                (domain, cases, invoice, tag, ctx, signing_pem, message_file)
+                (domain, cases, invoice, tag, ctx, signing_pem, message_file, inspection_keys)
             )
         for role in ROLES:
             actor = accepted(
@@ -160,6 +173,7 @@ def exercise(api, cli, root):
                 ctx,
                 signing_pem,
                 message_file,
+                inspection_keys,
             ) in enumerate(tenants):
                 for permission, route, payload in cases:
                     status, body = request(
@@ -175,6 +189,29 @@ def exercise(api, cli, root):
                         and permission in ("data-encrypt", "data-decrypt", "sign")
                     )
                     label = (role, "own" if index == 0 else "other", permission)
+                    if permission_inspection:
+                        kid = inspection_keys[permission]
+                        metadata = data / "keys" / (kid + ".json")
+                        before = metadata.read_bytes()
+                        inspected = accepted(
+                            f"/api/v2/kms/keys/{kid}/test-permissions",
+                            actor["api_key"],
+                            {"permissions": [permission]},
+                        )
+                        assert inspected == {
+                            "permissions": [permission] if granted else [],
+                            "basis": "current-credential-domain-resource-policy",
+                        }, (label, inspected)
+                        assert metadata.read_bytes() == before, label
+                        inspections.append(
+                            dict(
+                                role=role,
+                                target=label[1],
+                                permission=permission,
+                                grants=inspected["permissions"],
+                                material_unchanged=True,
+                            )
+                        )
                     if granted:
                         assert status == 200, (label, status)
                         if permission == "record-write":
@@ -246,9 +283,67 @@ def exercise(api, cli, root):
                             status=status,
                         )
                     )
+        if permission_inspection:
+            kid = tenants[0][-1]["data-encrypt"]
+            inspect_path = f"/api/v2/kms/keys/{kid}/test-permissions"
+            requested = [
+                "sign", "read", "manage", "data-encrypt", "data-decrypt",
+                "asymmetric-decrypt", "mac-sign", "mac-verify", "record-read", "record-write",
+            ]
+            all_grants = accepted(inspect_path, admin, {"permissions": requested})
+            assert all_grants["permissions"] == sorted(requested)
+            manager = accepted(
+                "/api/auth/keys", admin,
+                dict(name="inspect-manager", scopes=["manage"], allowed_domains=[tenants[0][0]]),
+            )
+            assert accepted(inspect_path, manager["api_key"], {"permissions": ["manage", "sign"]})["permissions"] == ["manage"]
+            accepted(f"/api/keys/{kid}/rotate", manager["api_key"], {})
+            foreign = tenants[1][-1]["data-encrypt"]
+            assert accepted(f"/api/v2/kms/keys/{foreign}/test-permissions", manager["api_key"], {"permissions": ["manage"]})["permissions"] == []
+            assert post(f"/api/keys/{foreign}/rotate", manager["api_key"], {})[0] == 403
+            inspections.append(dict(control="management-and-deterministic-permission-order", result="PASS"))
+            test_actor = accepted(
+                "/api/auth/keys",
+                admin,
+                dict(
+                    name="inspection-revocation",
+                    scopes=["read"],
+                    allowed_domains=[tenants[0][0]],
+                ),
+            )
+            for payload in (
+                {"permissions": ["admin"]},
+                {"permissions": ["read", "read"]},
+                {"permissions": ["unknown"]},
+                {"permissions": ["read"], "principal": "someone-else"},
+            ):
+                status, _ = post(inspect_path, test_actor["api_key"], payload)
+                assert status == 400, (payload, status)
+            unknown = "/api/v2/kms/keys/" + "0" * 32 + "/test-permissions"
+            assert accepted(unknown, test_actor["api_key"], {"permissions": ["read"]})["permissions"] == []
+            assert post(inspect_path, "", {"permissions": ["read"]})[0] == 401
+            payload = json.dumps({"permissions": ["read"]}).encode()
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as held:
+                headers = (
+                    f"POST {inspect_path} HTTP/1.1\r\nHost: localhost\r\n"
+                    f"Authorization: Bearer {test_actor['api_key']}\r\nContent-Type: application/json\r\n"
+                    f"Content-Length: {len(payload)}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"
+                )
+                held.sendall(headers.encode())
+                with held.makefile("rb") as stream:
+                    assert stream.readline().split()[1] == b"100"
+                    assert stream.readline() == b"\r\n"
+                    code, _ = request(port, "DELETE", "/api/auth/keys/" + test_actor["key_id"], admin)
+                    assert code == 200
+                    held.sendall(payload)
+                    assert stream.readline().split()[1] == b"401"
+                    stream.read()
+            assert post(inspect_path, test_actor["api_key"], {"permissions": ["read"]})[0] == 401
+            inspections.append(dict(control="revoke-after-authentication-before-body", result="PASS"))
     return dict(
         result="PASS",
         cases=results,
+        permission_inspections=inspections,
         api_sha256=hashlib.sha256(api.read_bytes()).hexdigest(),
     )
 
@@ -257,9 +352,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("api", "cli", "receipt"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--permission-inspection", action="store_true")
     args = parser.parse_args()
     if not __debug__:
         raise RuntimeError("assertions must be enabled")
     with tempfile.TemporaryDirectory() as temp:
-        result = exercise(args.api.resolve(), args.cli.resolve(), Path(temp))
+        result = exercise(
+            args.api.resolve(), args.cli.resolve(), Path(temp), args.permission_inspection
+        )
     args.receipt.write_text(json.dumps(result, indent=2))

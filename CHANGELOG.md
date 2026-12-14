@@ -5,6 +5,7 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Added self-only native-key permission inspection with live credential and inherited policy checks, signed workload scope intersection and recorded functional controls.
 - Add bounded read-only operator reconciliation of authenticated native snapshots, declared retained archives, import parent versions and existing provider inventory. See docs/OPERATOR_DEPENDENCY_INVENTORY.md.
 
 - Add Read-authorized native signing-budget inventory and opt-in ring reporting, separating observed metadata from authenticated retained charges/ceilings without consuming a reservation. See docs/SIGNING_BUDGET_INVENTORY.md.

@@ -82,6 +82,18 @@ def run(binary, store, tenant_admission):
         blob = call("POST",encrypt,writer,dict(fields,plaintext=invoice))
         read_body = dict(fields,blob=blob)
         assert call("POST",decrypt,reader,read_body)["plaintext"] == invoice
+        inspection = f"/api/v2/kms/keys/{parent}/test-permissions"
+        requested = {"permissions":["record-write","record-read","manage","read"]}
+        for token, expected in ((reader,["record-read"]),(writer,["record-write"]),
+                                (issue("consumer","record-read record-write"),["record-read"]),
+                                (issue("other-reader","record-read"),[])):
+            value=call("POST",inspection,token,requested)
+            assert value==dict(permissions=expected,basis="current-credential-domain-resource-policy")
+        for token in (issue("consumer","record-read",exp=int(time.time())-1),
+                      issue("consumer","record-read",aud="wrong-audience"),
+                      issue("consumer","record-read",signer_key=outsider)):
+            call("POST",inspection,token,requested,401)
+        checks.append(("control","JWT-permission-intersection-and-domain","PASS"))
         call("GET","/api/auth/keys",reader,expected=401)
         call("POST",decrypt,issue("other-reader","record-read"),read_body,400)
         if tenant_admission:
@@ -155,6 +167,7 @@ def run(binary, store, tenant_admission):
         assert call("POST",decrypt,replacement_reader,read_body)["plaintext"] == invoice
         call("DELETE","/api/auth/keys/"+bindings[1]["credential_id"],admin)
         call("POST",decrypt,replacement_reader,read_body,401)
+        call("POST",inspection,replacement_reader,requested,401)
         call("POST",encrypt,replacement_writer,dict(fields,plaintext=invoice))
     with server(binary, store, env) as port:
         call("POST",decrypt,replacement_reader,read_body,401)

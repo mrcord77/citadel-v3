@@ -85,6 +85,9 @@ pub(super) fn has_scope(granted: &[Scope], required: &Scope) -> bool {
 }
 
 pub(super) fn required_scope(path: &str, method: &str) -> Option<Scope> {
+    if super::permission_inspection::is_request(path, method) {
+        return Some(Scope::Read);
+    }
     if path == "/api/v2/kms/external-connection/verify" {
         return Some(Scope::Admin);
     }

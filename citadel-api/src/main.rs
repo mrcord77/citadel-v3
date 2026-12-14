@@ -66,6 +66,7 @@ mod key_versions;
 mod mac_operations;
 mod managed_aes;
 mod metadata_retirement;
+mod permission_inspection;
 mod raw_gcm;
 mod record_operations;
 mod resource_policy;
@@ -2949,6 +2950,10 @@ async fn build_app_for_store_with_policies(
         .route("/api/auth/keys", get(list_api_keys).post(create_api_key))
         .route("/api/auth/keys/:id", delete(revoke_api_key))
         .route("/api/auth/whoami", get(whoami))
+        .route(
+            permission_inspection::PATH,
+            post(permission_inspection::inspect),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             native_postgres::guard,

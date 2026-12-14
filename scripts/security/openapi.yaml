@@ -33,6 +33,31 @@ components:
       scheme: bearer
 
   schemas:
+    PermissionInspection:
+      type: object
+      additionalProperties: false
+      required: [permissions]
+      properties:
+        permissions:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          items:
+            type: string
+            enum: [read, manage, data-encrypt, data-decrypt, sign, asymmetric-decrypt, mac-sign, mac-verify, record-read, record-write]
+    PermissionInspectionResult:
+      type: object
+      additionalProperties: false
+      required: [permissions, basis]
+      properties:
+        basis: {type: string, enum: [current-credential-domain-resource-policy]}
+        permissions:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          items:
+            type: string
+            enum: [read, manage, data-encrypt, data-decrypt, sign, asymmetric-decrypt, mac-sign, mac-verify, record-read, record-write]
     RawGcmBlob:
       type: object
       additionalProperties: false
@@ -609,6 +634,38 @@ components:
             $ref: '#/components/schemas/ApiError'
 
 paths:
+  /api/v2/kms/keys/{id}/test-permissions:
+    post:
+      operationId: inspectNativeKeyPermissions
+      summary: Inspect the authenticated caller's current native-key permission grants
+      description: |
+        Rechecks current credential, domain and inherited resource policy.
+        Returns a sorted requested subset. A missing or denied resource returns an
+        empty subset. Purpose, key state, version, budget, custody and application
+        record checks remain actual-operation requirements.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, pattern: '^[0-9a-f]{32}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PermissionInspection'}
+      responses:
+        '200':
+          description: Current requested permission subset for the authenticated caller
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PermissionInspectionResult'}
+        '400': {description: Invalid or unsupported permission inspection}
+        '401': {description: Missing, invalid, expired or revoked credential}
+        '403': {description: Credential conditions changed or conditional route refused}
+        '413': {description: Request body exceeds the configured limit}
+        '429': {description: Request rate budget exhausted}
+        '503': {description: Required authority or request capacity unavailable}
+        '504': {description: Cooperative request deadline expired}
   /api/v2/kms/tenants/{tenant}/projects/{project}/locations/{location}/key-rings/{ring}/native-import-jobs/{operation}:
     get:
       summary: Read a native AES import job
