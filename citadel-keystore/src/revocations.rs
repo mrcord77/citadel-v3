@@ -231,12 +231,20 @@ impl Revocations {
     }
 
     fn lock(&self, write: bool) -> io::Result<File> {
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.checkpoint_dir.join("authority.lock"))?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        if write {
+            options.create(true).truncate(false).write(true);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+        }
+        let file = options.open(self.checkpoint_dir.join("authority.lock"))?;
+        if !file.metadata()?.is_file() {
+            return Err(invalid("authority lock must be a regular file"));
+        }
         if write {
             file.lock()?;
         } else {

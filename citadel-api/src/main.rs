@@ -2824,6 +2824,10 @@ async fn build_app_for_store_with_policies(
         .route("/api/keys/:id", get(get_key))
         .route("/api/v2/kms/keys/:id/versions", get(key_versions::list))
         .route(
+            "/api/v2/kms/keys/:id/signing-budget",
+            get(key_versions::signing_budget),
+        )
+        .route(
             "/api/v2/kms/keys/:id/primary",
             get(key_versions::get_primary).post(key_versions::set_primary),
         )

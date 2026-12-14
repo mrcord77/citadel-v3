@@ -39,7 +39,24 @@ pub fn acquire_store_writer(directory: &Path) -> Result<std::fs::File, String> {
 /// - FileBackend (development)
 /// - Your database (production)
 /// - HSM wrapper (compliance)
+/// Read-only view of the backend's independently retained signing accounting.
+/// Unknown custom adapters must not be described as rollback-protected or metadata-only.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum SigningUsageAuthority {
+    NotReported,
+    MetadataOnly,
+    RetainedAuthority {
+        charged: Option<u64>,
+        ceiling: Option<u64>,
+    },
+}
+
 pub trait StorageBackend: Send + Sync {
+    fn signing_usage_inventory(&self, _id: &KeyId) -> Result<SigningUsageAuthority, KeystoreError> {
+        Ok(SigningUsageAuthority::NotReported)
+    }
+
     /// Reserve a signature charge. Custom and unretained backends preserve metadata-only accounting.
     fn reserve_signing_usage(
         &self,
@@ -537,6 +554,21 @@ impl FileBackend {
 }
 
 impl StorageBackend for FileBackend {
+    fn signing_usage_inventory(&self, id: &KeyId) -> Result<SigningUsageAuthority, KeystoreError> {
+        match &self.revocations {
+            Some(authority) => {
+                let retained = authority
+                    .read_signing_usage(id.as_str())
+                    .map_err(journal_error)?;
+                Ok(SigningUsageAuthority::RetainedAuthority {
+                    charged: retained.map(|v| v.0),
+                    ceiling: retained.map(|v| v.1),
+                })
+            }
+            None => Ok(SigningUsageAuthority::MetadataOnly),
+        }
+    }
+
     fn reserve_mldsa_usage(
         &self,
         id: &KeyId,

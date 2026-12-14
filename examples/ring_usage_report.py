@@ -60,7 +60,7 @@ def version_lifecycle(get, kid, primary, page_size, now):
 
 
 def report(get, path, max_age_days, *, page_size=50, now=None, include_rotation_schedules=False,
-           include_version_lifecycle=False):
+           include_version_lifecycle=False, include_signing_budgets=False):
     if max_age_days < 0 or not 1 <= page_size <= 100:
         raise ValueError("invalid age or page size")
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -96,6 +96,18 @@ def report(get, path, max_age_days, *, page_size=50, now=None, include_rotation_
             rows.append(dict(key_id=kid, primary_version=version, state=key["state"], usage_count=key["usage_count"],
                              age_days=age, purpose=current["inventory"]["purpose"],
                              algorithm=current["inventory"]["algorithm"], alerts=flags))
+            if include_signing_budgets:
+                rows[-1]["observed_usage_count"]=key["usage_count"]
+                rows[-1]["signing_budget"]=None
+                if current["inventory"]["purpose"]=="asymmetric-sign":
+                    budget=get(f"/api/v2/kms/keys/{kid}/signing-budget")
+                    if budget["key_id"]!=kid or budget["observed_count"]!=key["usage_count"]:
+                        raise ValueError("key usage changed during budget inventory; repeat the report")
+                    rows[-1]["signing_budget"]=budget
+                    if budget["budget_exhausted"] is True:flags.append("signing-budget-exhausted")
+                    retained=budget["authority"].get("charged")
+                    if retained is not None and retained!=budget["observed_count"]:
+                        flags.append("observed-count-differs-from-retained-charge")
             if include_version_lifecycle:
                 rows[-1]["versions"] = version_lifecycle(get, kid, version, page_size, now)
             if include_rotation_schedules:
@@ -132,6 +144,7 @@ if __name__ == "__main__":
                         help="read the scheduled-rotation endpoint for each key and flag due or blocked jobs")
     parser.add_argument("--include-version-lifecycle", action="store_true",
                         help="read each listed version's algorithm, disabled state and destruction status")
+    parser.add_argument("--include-signing-budgets",action="store_true",help="read separately labeled observed and retained signing charges/ceilings")
     args = parser.parse_args()
     origin = os.environ["CITADEL_API_URL"].rstrip("/")
     url = urlsplit(origin)
@@ -144,4 +157,5 @@ if __name__ == "__main__":
             return json.load(response)
     print(json.dumps(report(read, ring_path(args.tenant,args.project,args.location,args.ring), args.max_age_days,
                             include_rotation_schedules=args.include_rotation_schedules,
-                            include_version_lifecycle=args.include_version_lifecycle),indent=2))
+                            include_version_lifecycle=args.include_version_lifecycle,
+                            include_signing_budgets=args.include_signing_budgets),indent=2))

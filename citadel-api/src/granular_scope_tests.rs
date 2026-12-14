@@ -274,3 +274,9 @@ mod creation_operation_status {
         assert!(!crate::credential_conditions::supports_path("/api/v2/kms/key-creation-operations/retry-1", "GET"));
     }
 }
+
+#[test]
+fn signing_budget_inventory_requires_read_without_adding_sign_permission() {
+    assert_eq!(crate::required_scope("/api/v2/kms/keys/0123456789abcdef0123456789abcdef/signing-budget","GET"),Some(crate::Scope::Read));
+    assert!(!crate::has_scope(&[crate::Scope::Sign],&crate::Scope::Read));
+}

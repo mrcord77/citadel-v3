@@ -232,6 +232,41 @@ components:
         request_id:
           type: [string, 'null']
 
+    SigningBudgetInventory:
+      type: object
+      additionalProperties: false
+      required: [key_id, observed_count, counter_scope, policy_id, policy_status, policy_limit, authority, stock_application_cap, stock_cap_scope, counter_numeric_max, retained_budget_allocated, effective_charge_count, effective_ceiling, remaining_reservations, budget_exhausted, counter_increment_possible, eligibility_or_authorization_decision]
+      properties:
+        key_id: {type: string, pattern: '^[0-9a-f]{32}$'}
+        observed_count: {type: integer, minimum: 0}
+        counter_scope: {const: key-wide-native-signatures-all-versions}
+        policy_id: {type: [string, 'null']}
+        policy_status: {enum: [unassigned, available, unavailable, inapplicable]}
+        policy_limit: {type: [integer, 'null'], minimum: 0}
+        stock_application_cap: {type: 'null'}
+        stock_cap_scope: {const: no-automatic-application-quota}
+        counter_numeric_max: {const: 18446744073709551615}
+        retained_budget_allocated: {type: boolean}
+        effective_charge_count: {type: [integer, 'null'], minimum: 0}
+        effective_ceiling: {type: [integer, 'null'], minimum: 0}
+        remaining_reservations: {type: [integer, 'null'], minimum: 0}
+        budget_exhausted: {type: [boolean, 'null']}
+        counter_increment_possible: {type: [boolean, 'null']}
+        eligibility_or_authorization_decision: {const: false}
+        authority:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [mode]
+              properties:
+                mode: {enum: [not_reported, metadata_only]}
+            - type: object
+              additionalProperties: false
+              required: [mode, charged, ceiling]
+              properties:
+                mode: {const: retained_authority}
+                charged: {type: [integer, 'null'], minimum: 0}
+                ceiling: {type: [integer, 'null'], minimum: 1}
     KeyType:
       type: string
       enum: [Root, Domain, KeyEncrypting, DataEncrypting, HybridIdentity, Signing, MlDsa87, Mac, Symmetric, RawAes128Gcm, RawAes256Gcm, EcdsaP256, EcdsaP384, EcdsaSecp256k1, RsaPss3072Sha256, RsaPkcs13072Sha256, Ed25519, SlhDsaSha2128s, RsaOaep3072Sha256]
@@ -2033,6 +2068,26 @@ paths:
         '503': { description: "Storage, audit, credential or revocation authority unavailable, revision exhaustion or admission capacity exhausted" }
         '504': { $ref: '#/components/responses/RequestDeadline504' }
 
+  /api/v2/kms/keys/{id}/signing-budget:
+    get:
+      summary: Inspect observed and independently retained signing charges
+      description: Requires Read and current owning-domain access. This read never reserves a charge or creates an authority lock. Counts are key-wide across native signing versions. Unknown custom backends report not_reported; unenrolled file stores report metadata_only. Missing configured authority fails closed. Stock application cap is null because no automatic product signing quota is selected without policy. This inventory is not an authorization, key eligibility, cryptographic security-limit or cross-request snapshot claim.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: string, pattern: '^[0-9a-f]{32}$'}
+      responses:
+        '200':
+          description: Separately labeled observed metadata and authenticated retained accounting
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SigningBudgetInventory'}
+        '400': {description: Key does not have a native signing purpose}
+        '401': {description: Credential unavailable}
+        '403': {description: Read permission denied}
+        '404': {description: Key or owning domain unavailable}
+        '503': {description: Signing budget authority unavailable or busy}
   /api/v2/kms/keys/{id}/primary:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{32}$' } }

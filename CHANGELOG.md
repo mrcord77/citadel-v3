@@ -5,6 +5,8 @@ All notable changes to Citadel are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Add Read-authorized native signing-budget inventory and opt-in ring reporting, separating observed metadata from authenticated retained charges/ceilings without consuming a reservation. See docs/SIGNING_BUDGET_INVENTORY.md.
+
 - Extend opt-in resumable native provisioning to immutable software signing purposes with the existing operation status contract and explicit unsupported-profile rejection. Qualification pending; see docs/GENERAL_KEY_CREATION.md.
 
 - Native key creation now resumes both supported record suites and all four HMAC digest choices after caller loss or interruption. Existing default-suite archives remain readable. [Retry and recovery](docs/GENERAL_KEY_CREATION.md)

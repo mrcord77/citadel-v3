@@ -23,6 +23,7 @@ jobs:
         run: |
           python3 scripts/security/signing_policy_operator.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-operator.json"
           python3 scripts/security/signing_policy_restore.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-restore.json"
+          python3 scripts/security/signing_budget_inventory.py "$PWD/target/debug/citadel-api" "$PWD/target/debug/citadel" "$RUNNER_TEMP/signing-budget-inventory.json"
       - name: Recover customer AES invoices after master rekey and native archive restore
         run: |
           python3 -m pip install cryptography

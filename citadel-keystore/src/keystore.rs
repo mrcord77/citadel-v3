@@ -2202,6 +2202,76 @@ impl Keystore {
             .map(|base| PolicyAdapter::adapt(base, level))
     }
 
+    /// Read observed metadata and the authenticated retained budget separately.
+    /// This is inventory, not an authorization decision or a signature reservation.
+    pub async fn signing_budget_inventory(
+        &self,
+        id: &KeyId,
+    ) -> Result<serde_json::Value, KeystoreError> {
+        let meta = self.get(id).await?;
+        if !matches!(
+            meta.key_type,
+            KeyType::Signing
+                | KeyType::MlDsa87
+                | KeyType::EcdsaP256
+                | KeyType::EcdsaP384
+                | KeyType::EcdsaSecp256k1
+                | KeyType::RsaPss3072Sha256
+                | KeyType::RsaPkcs13072Sha256
+                | KeyType::Ed25519
+                | KeyType::SlhDsaSha2128s
+        ) {
+            return Err(KeystoreError::PolicyViolation(
+                "signing budget requires a signing key".into(),
+            ));
+        }
+        let policy = self.effective_policy_for(&meta);
+        let policy_status = if meta.policy_id.is_none() {
+            "unassigned"
+        } else if policy.is_none() {
+            "unavailable"
+        } else if policy
+            .as_ref()
+            .is_some_and(|p| !p.applies_to.contains(&meta.key_type))
+        {
+            "inapplicable"
+        } else {
+            "available"
+        };
+        let policy_limit = policy
+            .as_ref()
+            .filter(|p| p.applies_to.contains(&meta.key_type))
+            .and_then(|p| p.max_usage_count);
+        let authority = self.storage.signing_usage_inventory(id)?;
+        let (charge, retained_limit) = match &authority {
+            crate::storage::SigningUsageAuthority::RetainedAuthority { charged, ceiling } => {
+                (*charged, *ceiling)
+            }
+            _ => (None, None),
+        };
+        let effective_ceiling = match (policy_limit, retained_limit) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let known = !matches!(
+            authority,
+            crate::storage::SigningUsageAuthority::NotReported
+        );
+        let effective_ceiling = known.then_some(effective_ceiling).flatten();
+        let projected_charge = known.then(|| meta.usage_count.max(charge.unwrap_or(0)));
+        Ok(
+            serde_json::json!({"key_id":id.as_str(),"observed_count":meta.usage_count,
+            "counter_scope":"key-wide-native-signatures-all-versions","policy_id":meta.policy_id,
+            "policy_status":policy_status,"policy_limit":policy_limit,"authority":authority,
+            "stock_application_cap":null,"stock_cap_scope":"no-automatic-application-quota",
+            "counter_numeric_max":u64::MAX,"retained_budget_allocated":charge.is_some(),"effective_charge_count":projected_charge,
+            "effective_ceiling":effective_ceiling,"remaining_reservations":effective_ceiling.zip(projected_charge).map(|(limit,count)|limit.saturating_sub(count)),
+            "budget_exhausted":effective_ceiling.zip(projected_charge).map(|(limit,count)|count>=limit),
+            "counter_increment_possible":projected_charge.map(|count|count<u64::MAX),
+            "eligibility_or_authorization_decision":false}),
+        )
+    }
+
     fn next_signing_usage(&self, meta: &KeyMetadata) -> Result<u64, SignError> {
         let limit = self
             .effective_policy_for(meta)
