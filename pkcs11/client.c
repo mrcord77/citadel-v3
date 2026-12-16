@@ -41,6 +41,40 @@ int main(int argc, char **argv) {
     assert(secret.ulValueLen == CK_UNAVAILABLE_INFORMATION);
     CK_MECHANISM ed = {CKM_EDDSA, NULL, 0};
     CK_BYTE message[] = "Invoice 791\0USD\xff", signature[64], sealed[384], opened[384];
+    CK_SESSION_HANDLE manager;
+    assert(token->C_OpenSession(1, CKF_SERIAL_SESSION | CKF_RW_SESSION, NULL, NULL, &manager) == CKR_OK);
+    assert(token->C_DestroyObject(manager, signer) == CKR_ACTION_PROHIBITED);
+    CK_BBOOL yes = CK_TRUE, no = CK_FALSE;
+    CK_BYTE oid[] = {6, 3, 43, 101, 112};
+    CK_ATTRIBUTE pubattrs[] = {{CKA_TOKEN, &yes, 1}, {CKA_VERIFY, &yes, 1}, {CKA_EC_PARAMS, oid, sizeof oid}};
+    CK_ATTRIBUTE privattrs[] = {{CKA_TOKEN, &yes, 1}, {CKA_SIGN, &yes, 1}, {CKA_PRIVATE, &yes, 1},
+                                {CKA_SENSITIVE, &yes, 1}, {CKA_EXTRACTABLE, &yes, 1}};
+    CK_MECHANISM gen = {CKM_EC_EDWARDS_KEY_PAIR_GEN, NULL, 0};
+    CK_OBJECT_HANDLE pubkey, privkey;
+    assert(token->C_GenerateKeyPair(manager, &gen, pubattrs, 3, privattrs, 5, &pubkey, &privkey) == CKR_ATTRIBUTE_VALUE_INVALID);
+    privattrs[4].pValue = &no;
+    assert(token->C_GenerateKeyPair(manager, &gen, pubattrs, 3, privattrs, 5, &pubkey, &privkey) == CKR_OK);
+    CK_ULONG generated_len = sizeof signature;
+    assert(token->C_SignInit(manager, &ed, privkey) == CKR_OK);
+    assert(token->C_Sign(manager, message, sizeof message, signature, &generated_len) == CKR_OK);
+    assert(token->C_VerifyInit(manager, &ed, pubkey) == CKR_OK);
+    assert(token->C_Verify(manager, message, sizeof message, signature, generated_len) == CKR_OK);
+    assert(token->C_DestroyObject(first, privkey) == CKR_SESSION_READ_ONLY);
+    assert(token->C_DestroyObject(manager, privkey) == CKR_OK);
+    assert(token->C_SignInit(manager, &ed, privkey) == CKR_KEY_HANDLE_INVALID);
+    assert(token->C_CloseSession(manager) == CKR_OK);
+    CK_MECHANISM ml = {CKM_ML_DSA, NULL, 0};
+    CK_BYTE pq[3309];
+    CK_ULONG pq_size = sizeof pq;
+    CK_OBJECT_HANDLE pqpub = find(second, CKO_PUBLIC_KEY, 3);
+    assert(token->C_SignInit(first, &ml, find(first, CKO_PRIVATE_KEY, 3)) == CKR_OK);
+    assert(token->C_Sign(first, message, sizeof message, pq, &pq_size) == CKR_OK);
+    assert(pq_size == sizeof pq);
+    assert(token->C_VerifyInit(second, &ml, pqpub) == CKR_OK);
+    assert(token->C_Verify(second, message, sizeof message, pq, pq_size) == CKR_OK);
+    pq[0] ^= 1;
+    assert(token->C_VerifyInit(second, &ml, pqpub) == CKR_OK);
+    assert(token->C_Verify(second, message, sizeof message, pq, pq_size) == CKR_SIGNATURE_INVALID);
     CK_ULONG length = 0;
     assert(token->C_SignInit(first, &ed, signer) == CKR_OK);
     assert(token->C_Sign(first, message, sizeof message, NULL, &length) == CKR_OK && length == 64);
@@ -85,6 +119,23 @@ int main(int argc, char **argv) {
     puts("READY");
     fflush(stdout);
     int change = getchar();
+    if (change == 'D') {
+        memset(signature, 0, sizeof signature);
+        assert(token->C_Sign(first, message, sizeof message, signature, &length) == CKR_DEVICE_ERROR);
+        assert(memcmp(signature, (CK_BYTE[64]){0}, 64) == 0);
+        puts("OFFLINE");
+        fflush(stdout);
+        assert(getchar() == 'U');
+        assert(token->C_SignInit(first, &ed, signer) == CKR_OK);
+        length = sizeof signature;
+        assert(token->C_Sign(first, message, sizeof message, signature, &length) == CKR_OK);
+        assert(token->C_VerifyInit(second, &ed, verifier) == CKR_OK);
+        assert(token->C_Verify(second, message, sizeof message, signature, length) == CKR_OK);
+        assert(token->C_SignInit(first, &ed, signer) == CKR_OK);
+        puts("RECOVERED");
+        fflush(stdout);
+        change = getchar();
+    }
     assert(change == 'R' || change == 'V');
     memset(signature, 0, sizeof signature);
     assert(token->C_Sign(first, message, sizeof message, signature, &length) ==

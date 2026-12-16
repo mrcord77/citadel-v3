@@ -9,6 +9,9 @@ def citadel_table(output):
     return 1
 
 
+import hashlib
+from cryptography import x509
+from pathlib import Path
 import itertools
 import json
 import os
@@ -26,6 +29,11 @@ callbacks = []
 initialized = False
 credential = None
 objects = {}
+writable = set()
+generated = {}
+parent_id = os.environ.get("CITADEL_TOKEN_GENERATE_PARENT")
+if parent_id and not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", parent_id):
+    raise ValueError("invalid test parent")
 port = None
 
 
@@ -66,6 +74,7 @@ def C_Finalize(reserved):
     if reserved:
         return lib.CKR_ARGUMENTS_BAD
     clear_login()
+    writable.clear()
     sessions.clear()
     initialized = False
     return 0
@@ -106,14 +115,22 @@ def C_GetTokenInfo(slot, info):
     if not info:
         return lib.CKR_ARGUMENTS_BAD
     flags = lib.CKF_TOKEN_INITIALIZED | lib.CKF_LOGIN_REQUIRED | lib.CKF_USER_PIN_INITIALIZED | lib.CKF_WRITE_PROTECTED
+    if parent_id:
+        flags &= ~lib.CKF_WRITE_PROTECTED
     info[0] = (b"Citadel".ljust(32), b"Citadel".ljust(32), b"loopback".ljust(16),
-               b"0000000000000001", flags, 64, len(sessions), 0, 0, 512, 1,
+               b"0000000000000001", flags, 64, len(sessions), 64 if parent_id else 0, len(writable), 512, 1,
                *([lib.CK_UNAVAILABLE_INFORMATION] * 4), (0, 0), (0, 1), b" " * 16)
     return 0
 
 
-mechanisms = {lib.CKM_EDDSA: (255, 255, lib.CKF_SIGN | lib.CKF_VERIFY),
+mechanisms = {lib.CKM_SHA256_RSA_PKCS: (3072, 3072, lib.CKF_SIGN | lib.CKF_VERIFY),
+              lib.CKM_ML_DSA: (0, 0, lib.CKF_SIGN | lib.CKF_VERIFY),
+              lib.CKM_EDDSA: (255, 255, lib.CKF_SIGN | lib.CKF_VERIFY),
               lib.CKM_RSA_PKCS_OAEP: (3072, 3072, lib.CKF_ENCRYPT | lib.CKF_DECRYPT)}
+
+
+if parent_id:
+    mechanisms[lib.CKM_EC_EDWARDS_KEY_PAIR_GEN] = (255, 255, lib.CKF_GENERATE_KEY_PAIR)
 
 
 def C_GetMechanismList(slot, output, count):
@@ -132,7 +149,7 @@ def C_GetMechanismInfo(slot, mechanism, info):
 def C_OpenSession(slot, flags, application, notify, output):
     if not output:
         return lib.CKR_ARGUMENTS_BAD
-    if flags & lib.CKF_RW_SESSION:
+    if flags & lib.CKF_RW_SESSION and not parent_id:
         return lib.CKR_TOKEN_WRITE_PROTECTED
     if not flags & lib.CKF_SERIAL_SESSION:
         return lib.CKR_SESSION_PARALLEL_NOT_SUPPORTED
@@ -140,10 +157,13 @@ def C_OpenSession(slot, flags, application, notify, output):
         return lib.CKR_SESSION_COUNT
     output[0] = next(handles)
     sessions[output[0]] = {}
+    if flags & lib.CKF_RW_SESSION:
+        writable.add(output[0])
     return 0
 
 
 def C_CloseSession(handle):
+    writable.discard(handle)
     del sessions[handle]
     if not sessions:
         clear_login()
@@ -151,6 +171,7 @@ def C_CloseSession(handle):
 
 
 def C_CloseAllSessions(slot):
+    writable.clear()
     sessions.clear()
     clear_login()
     return 0
@@ -160,7 +181,11 @@ def C_GetSessionInfo(handle, info):
     if not info:
         return lib.CKR_ARGUMENTS_BAD
     state = lib.CKS_RO_USER_FUNCTIONS if credential else lib.CKS_RO_PUBLIC_SESSION
-    info[0] = (1, state, lib.CKF_SERIAL_SESSION, 0)
+    flags = lib.CKF_SERIAL_SESSION
+    if handle in writable:
+        flags |= lib.CKF_RW_SESSION
+        state = lib.CKS_RW_USER_FUNCTIONS if credential else lib.CKS_RW_PUBLIC_SESSION
+    info[0] = (1, state, flags, 0)
     return 0
 
 
@@ -171,11 +196,17 @@ class DirectOnly(request.HTTPRedirectHandler):
 
 def call(token, key, suffix, body=None):
     endpoint = f"http://127.0.0.1:{port}/api/v2/kms/keys/{key}/{suffix}"
+    if suffix == "create":
+        endpoint = f"http://127.0.0.1:{port}/api/keys"
+    elif suffix in ("activate", "revoke", "destroy"):
+        endpoint = f"http://127.0.0.1:{port}/api/keys/{key}/{suffix}"
+    elif suffix == "sign":
+        endpoint = f"http://127.0.0.1:{port}/api/keys/{key}/sign"
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     payload = None if body is None else json.dumps(body).encode()
     direct = request.build_opener(request.ProxyHandler({}), DirectOnly())
     with direct.open(request.Request(endpoint, data=payload, headers=headers), timeout=10) as reply:
-        if reply.status != 200:
+        if reply.status != (201 if suffix == "create" else 200):
             raise ValueError()
         return json.loads(reply.read(262144))
 
@@ -198,7 +229,7 @@ def C_Login(handle, user, pin, size):
         return lib.CKR_PIN_INCORRECT
     token = raw.decode()
     found = {}
-    for index, kind in enumerate(("ED25519", "RSA"), 1):
+    for index, kind in enumerate(("ED25519", "RSA", "MLDSA65", "RSASIGN"), 1):
         key = os.environ.get("CITADEL_TOKEN_" + kind)
         if not key:
             continue
@@ -209,19 +240,104 @@ def C_Login(handle, user, pin, size):
             return lib.CKR_ARGUMENTS_BAD
         version = int(version)
         try:
-            pub = public(token, key, version)
+            if kind == "MLDSA65":
+                reply = call(token, key, f"versions/{version}/public-key?format=spki-der")
+                pub = bytes.fromhex(reply["public_key_hex"])
+                if len(pub) != 1974 or not pub.startswith(bytes.fromhex("308207b2300b0609608648016503040312038207a100")):
+                    return lib.CKR_KEY_TYPE_INCONSISTENT
+            else:
+                pub = public(token, key, version)
         except error.HTTPError as failure:
             return lib.CKR_PIN_INCORRECT if failure.code == 401 else lib.CKR_DEVICE_ERROR
         if kind == "ED25519" and not isinstance(pub, ed25519.Ed25519PublicKey):
             return lib.CKR_KEY_TYPE_INCONSISTENT
-        if kind == "RSA" and (not isinstance(pub, rsa.RSAPublicKey) or pub.key_size != 3072):
+        if kind in ("RSA", "RSASIGN") and (not isinstance(pub, rsa.RSAPublicKey) or pub.key_size != 3072):
             return lib.CKR_KEY_TYPE_INCONSISTENT
+        if kind == "RSASIGN" and os.environ.get("CITADEL_TOKEN_RSASIGN_CERT"):
+            cert = x509.load_der_x509_certificate(Path(os.environ["CITADEL_TOKEN_RSASIGN_CERT"]).read_bytes())
+            cert_key = cert.public_key()
+            if not isinstance(cert_key, rsa.RSAPublicKey) or cert_key.public_numbers() != pub.public_numbers():
+                return lib.CKR_KEY_TYPE_INCONSISTENT
+            found[next(handles)] = (index, key, cert, None, version)
         for private in (True, False):
             found[next(handles)] = (index, key, pub, private, version)
     if not found:
         return lib.CKR_TOKEN_NOT_RECOGNIZED
+    for key, owner in generated.items():
+        if hashlib.sha256(raw).digest() == owner:
+            pub = public(token, key, 1)
+            for private in (True, False):
+                found[next(handles)] = (1, key, pub, private, 1)
     objects.update(found)
     credential = token
+    return 0
+
+
+def C_GenerateKeyPair(handle, mechanism, public_attrs, public_count, private_attrs, private_count, pub_out, priv_out):
+    if handle not in writable:
+        return lib.CKR_SESSION_READ_ONLY
+    if not credential:
+        return lib.CKR_USER_NOT_LOGGED_IN
+    if not mechanism or not pub_out or not priv_out or pub_out == priv_out:
+        return lib.CKR_ARGUMENTS_BAD
+    if mechanism.mechanism != lib.CKM_EC_EDWARDS_KEY_PAIR_GEN:
+        return lib.CKR_MECHANISM_INVALID
+    if mechanism.pParameter or mechanism.ulParameterLen:
+        return lib.CKR_MECHANISM_PARAM_INVALID
+    # Exact templates ensure the module never silently drops requested policy.
+    for attrs, count, required in (
+        (public_attrs, public_count, {lib.CKA_TOKEN:bytes([1]), lib.CKA_VERIFY:bytes([1]),
+                                     lib.CKA_EC_PARAMS:bytes.fromhex("06032b6570")}),
+        (private_attrs, private_count, {lib.CKA_TOKEN:bytes([1]), lib.CKA_SIGN:bytes([1]),
+                                        lib.CKA_PRIVATE:bytes([1]), lib.CKA_SENSITIVE:bytes([1]),
+                                        lib.CKA_EXTRACTABLE:bytes([0])})):
+        if not attrs or count != len(required):
+            return lib.CKR_TEMPLATE_INCOMPLETE
+        for i in range(count):
+            attr = attrs[i]
+            expected = required.pop(attr.type, None)
+            if expected is None or not attr.pValue or attr.ulValueLen != len(expected):
+                return lib.CKR_TEMPLATE_INCONSISTENT
+            if bytes(ffi.buffer(attr.pValue, attr.ulValueLen)) != expected:
+                return lib.CKR_ATTRIBUTE_VALUE_INVALID
+    key = call(credential, None, "create", dict(name="Citadel PKCS11 generated",
+               key_type="ec-sign-ed25519", parent_id=parent_id))["key_id"]
+    if not re.fullmatch("[a-f0-9]{32}", key):
+        return lib.CKR_DEVICE_ERROR
+    call(credential, key, "activate", {})
+    pub = public(credential, key, 1)
+    if not isinstance(pub, ed25519.Ed25519PublicKey):
+        return lib.CKR_KEY_TYPE_INCONSISTENT
+    generated[key] = hashlib.sha256(credential.encode()).digest()
+    for target, private in ((pub_out, False), (priv_out, True)):
+        target[0] = next(handles)
+        objects[target[0]] = (1, key, pub, private, 1)
+    return 0
+
+
+def C_DestroyObject(handle, obj):
+    if handle not in writable:
+        return lib.CKR_SESSION_READ_ONLY
+    if not credential:
+        return lib.CKR_USER_NOT_LOGGED_IN
+    if obj not in objects:
+        return lib.CKR_OBJECT_HANDLE_INVALID
+    _, key, _, private, _ = objects[obj]
+    if not private or generated.get(key) != hashlib.sha256(credential.encode()).digest():
+        return lib.CKR_ACTION_PROHIBITED
+    call(credential, key, "revoke", {"reason":"owner requested disposal"})
+    reply = call(credential, key, "destroy", {})
+    if reply.get("status") != "destroyed":
+        return lib.CKR_DEVICE_ERROR
+    del generated[key]
+    for number_id, item in list(objects.items()):
+        if item[1] == key:
+            del objects[number_id]
+    for session in sessions.values():
+        session.pop("find", None)
+        if session.get("operation", (None,None))[1] == key:
+            session.pop("operation", None)
+            session.pop("parts", None)
     return 0
 
 
@@ -238,10 +354,16 @@ def number(value):
 
 def attributes(obj):
     index, key, pub, private, version = obj
-    signing = index == 1
+    if private is None:
+        return {lib.CKA_CLASS: number(lib.CKO_CERTIFICATE), lib.CKA_CERTIFICATE_TYPE: number(lib.CKC_X_509),
+                lib.CKA_ID: bytes([index]), lib.CKA_LABEL: key.encode(), lib.CKA_PRIVATE: bytes([0]),
+                lib.CKA_TOKEN: bytes([1]), lib.CKA_TRUSTED: bytes([0]),
+                lib.CKA_SUBJECT: pub.subject.public_bytes(), lib.CKA_ISSUER: pub.issuer.public_bytes(),
+                lib.CKA_VALUE: pub.public_bytes(serialization.Encoding.DER)}
+    signing = index != 2
     attrs = {
         lib.CKA_CLASS: number(lib.CKO_PRIVATE_KEY if private else lib.CKO_PUBLIC_KEY),
-        lib.CKA_KEY_TYPE: number(lib.CKK_EC_EDWARDS if signing else lib.CKK_RSA),
+        lib.CKA_KEY_TYPE: number({1:lib.CKK_EC_EDWARDS, 2:lib.CKK_RSA, 3:lib.CKK_ML_DSA, 4:lib.CKK_RSA}[index]),
         lib.CKA_ID: bytes([index]), lib.CKA_LABEL: key.encode(),
         lib.CKA_PRIVATE: bytes([private]), lib.CKA_TOKEN: b"\1",
         lib.CKA_SIGN: bytes([private and signing]), lib.CKA_VERIFY: bytes([not private and signing]),
@@ -249,7 +371,16 @@ def attributes(obj):
         lib.CKA_EXTRACTABLE: b"\0", lib.CKA_SENSITIVE: bytes([private]),
         lib.CKA_MODIFIABLE: b"\0", lib.CKA_DESTROYABLE: b"\0", lib.CKA_COPYABLE: b"\0",
     }
-    if signing:
+    if key in generated:
+        attrs[lib.CKA_ID] = key.encode()
+        attrs[lib.CKA_DESTROYABLE] = bytes([private])
+    if index == 3:
+        attrs[lib.CKA_PARAMETER_SET] = number(lib.CKP_ML_DSA_65)
+        if not private:
+            attrs[lib.CKA_VALUE] = pub[-1952:]
+            attrs[lib.CKA_PUBLIC_KEY_INFO] = pub
+        return attrs
+    if index == 1:
         attrs[lib.CKA_EC_PARAMS] = bytes.fromhex("06032b6570")
         if not private:
             attrs[lib.CKA_EC_POINT] = b"\x04\x20" + pub.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
@@ -329,7 +460,10 @@ def begin(operation, handle, mechanism, obj):
     if "operation" in sessions[handle]:
         return lib.CKR_OPERATION_ACTIVE
     signing = operation in ("Sign", "Verify")
-    if mechanism.mechanism != (lib.CKM_EDDSA if signing else lib.CKM_RSA_PKCS_OAEP):
+    if objects[obj][3] is None:
+        return lib.CKR_KEY_HANDLE_INVALID
+    expected = {1:lib.CKM_EDDSA, 3:lib.CKM_ML_DSA, 4:lib.CKM_SHA256_RSA_PKCS}.get(objects[obj][0])
+    if mechanism.mechanism != (expected if signing else lib.CKM_RSA_PKCS_OAEP):
         return lib.CKR_MECHANISM_INVALID
     if signing:
         if mechanism.pParameter or mechanism.ulParameterLen:
@@ -341,7 +475,7 @@ def begin(operation, handle, mechanism, obj):
         if (params.hashAlg, params.mgf, params.source, params.ulSourceDataLen) != (lib.CKM_SHA256, lib.CKG_MGF1_SHA256, lib.CKZ_DATA_SPECIFIED, 0):
             return lib.CKR_MECHANISM_PARAM_INVALID
     index, key, pub, private, version = objects[obj]
-    if (index == 1) != signing or private != (operation in ("Sign", "Decrypt")):
+    if (index != 2) != signing or private != (operation in ("Sign", "Decrypt")):
         return lib.CKR_KEY_FUNCTION_NOT_PERMITTED
     sessions[handle]["operation"] = (operation, key, pub, version)
     return 0
@@ -387,29 +521,50 @@ def perform(operation, handle, data, size, output, length):
         return lib.CKR_DATA_LEN_RANGE
     if operation == "Decrypt" and size != 384:
         return lib.CKR_ENCRYPTED_DATA_LEN_RANGE
+    ml = isinstance(pub, bytes)
+    rsa_sign = isinstance(pub, rsa.RSAPublicKey) and operation in ("Sign", "Verify")
+    signature_size = 3309 if ml else (384 if rsa_sign else 64)
     if operation != "Verify":
         if not length:
             return lib.CKR_ARGUMENTS_BAD
-        maximum = {"Sign": 64, "Encrypt": 384, "Decrypt": 318}[operation]
+        maximum = {"Sign": signature_size, "Encrypt": 384, "Decrypt": 318}[operation]
         if not output or length[0] < maximum:
             length[0] = maximum
             session["operation"] = pending
             return lib.CKR_BUFFER_TOO_SMALL if output else 0
     message = bytes(ffi.buffer(data, size)) if size else b""
     if operation == "Verify":
-        if not output or length != 64:
+        if not output or length != signature_size:
             return lib.CKR_SIGNATURE_LEN_RANGE
+        if ml:
+            result = lib.verify_ml65(pub, len(pub), message, size, output, length)
+            return {1:0, 0:lib.CKR_SIGNATURE_INVALID}.get(result, lib.CKR_DEVICE_ERROR)
         try:
-            pub.verify(bytes(ffi.buffer(output, length)), message)
+            signature = bytes(ffi.buffer(output, length))
+            if rsa_sign:
+                pub.verify(signature, message, padding.PKCS1v15(), hashes.SHA256())
+            else:
+                pub.verify(signature, message)
         except InvalidSignature:
             return lib.CKR_SIGNATURE_INVALID
         return 0
     if operation == "Sign":
-        reply = call(credential, key, "sign-message", {"message_hex": message.hex()})
+        if ml:
+            reply = call(credential, key, "sign", {"payload_hex": message.hex()})
+        elif rsa_sign:
+            reply = call(credential, key, "sign-digest", {"digest_hex": hashlib.sha256(message).hexdigest()})
+        else:
+            reply = call(credential, key, "sign-message", {"message_hex": message.hex()})
         if reply["key_id"] != key or reply["key_version"] != version:
             return lib.CKR_KEY_CHANGED
         result = bytes.fromhex(reply["signature_hex"])
-        pub.verify(result, message)
+        if ml:
+            if len(result) != signature_size or lib.verify_ml65(pub, len(pub), message, size, result, len(result)) != 1:
+                return lib.CKR_DEVICE_ERROR
+        elif rsa_sign:
+            pub.verify(result, message, padding.PKCS1v15(), hashes.SHA256())
+        else:
+            pub.verify(result, message)
     elif operation == "Encrypt":
         result = pub.encrypt(message, padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None))
     else:

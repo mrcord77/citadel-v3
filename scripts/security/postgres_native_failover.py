@@ -12,6 +12,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import time
 
 from postgres_native_api import request
 from postgres_replication_services import StreamingPostgres
@@ -22,9 +23,9 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run(api, cli, output):
+def run(api, cli, output, cluster_factory=StreamingPostgres, promotion=None):
     output.mkdir(parents=True)
-    cluster = StreamingPostgres()
+    cluster = cluster_factory()
     report = dict(result="FAIL", started_utc=datetime.now(timezone.utc).isoformat(),
                   api_sha256=digest(api), cli_sha256=digest(cli), checks=[], responses=[])
     admin = secrets.token_hex(24)
@@ -62,9 +63,22 @@ def run(api, cli, output):
         cluster.permit_replication(primary)
         standby = cluster.start("standby", primary)
         cluster.synchronize(primary, standby)
+        if promotion is not None:
+            # Prepare a cascading replica while the old writer is still healthy.
+            # A new base backup after promotion belongs outside the recovery budget.
+            with ThreadPoolExecutor(1) as provisioning:
+                follower = provisioning.submit(cluster.start, "replacement", standby)
+                for _ in range(40):
+                    if follower.done():
+                        break
+                    cluster.sql(primary, "CHECKPOINT")
+                    time.sleep(2)
+                replacement = follower.result(timeout=30)
+            check("pre-staged follower is read-only",
+                  cluster.sql(replacement, "SELECT pg_is_in_recovery()") == "t")
         identifier = cluster.sql(primary, "SELECT system_identifier FROM pg_control_system()")
         report["system_identifier"] = identifier
-        with tempfile.TemporaryDirectory(prefix="citadel-native-promotion-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="citadel-native-promotion-") as temporary, contextlib.ExitStack() as route_stack:
             root = Path(temporary)
             first, second = root / "first", root / "second"
             master = secrets.token_bytes(32)
@@ -114,8 +128,9 @@ def run(api, cli, output):
                 check("recover exact original invoice", value["plaintext"] == original)
 
             with contextlib.ExitStack() as stack:
-                ports = [stack.enter_context(server_process(str(api), directory, configuration))[0]
+                nodes = [stack.enter_context(server_process(str(api), directory, configuration))
                          for directory, configuration in zip((first, second), configurations)]
+                ports = [node[0] for node in nodes]
                 parent = None
                 for kind in ("Root", "Domain", "KeyEncrypting", "DataEncrypting"):
                     body = dict(name="promotion-" + kind, key_type=kind)
@@ -164,22 +179,62 @@ def run(api, cli, output):
                 report["acknowledged_flush_lsn"] = cluster.sql(primary, "SELECT pg_current_wal_flush_lsn()")
                 cluster.wait(lambda: cluster.sql(standby, "SELECT pg_last_wal_replay_lsn() >= '" + report["acknowledged_flush_lsn"] + "'::pg_lsn") == "t", "standby did not replay acknowledged lifecycle state")
                 report["replication_before_loss"] = cluster.sql(primary, "SELECT application_name || ':' || sync_state || ':' || state FROM pg_stat_replication")
-                cluster.docker("kill", primary)
+                if promotion is None:
+                    cluster.docker("kill", primary)
+                else:
+                    from read_failover import Pool, router
+
+                    def ready(port):
+                        exact(port, first_blob, reader)
+                        exact(port, rotated_blob, reader)
+                        call(port, "POST", endpoint, denied, dict(aad, blob=first_blob), 401)
+                        call(port, "POST", endpoint, reader, dict(aad, blob=denied_blob), 400)
+                        return True
+
+                    pool = Pool(ready)
+                    gateway = route_stack.enter_context(router(pool, endpoint))
+                    for node in nodes:
+                        check("initial API passes admission", pool.enroll(*node))
+                    exact(gateway, rotated_blob, reader)
+                    outage = time.monotonic()
+                    promotion(cluster, primary, standby)
+                    code, value = request(gateway, "POST", endpoint, reader, dict(aad, blob=first_blob))
+                    check("gateway withholds during disconnection", code >= 400 and
+                          (not isinstance(value, dict) or "plaintext" not in value))
                 check("original writer fenced before promotion", cluster.docker("inspect", primary, "--format", "{{.State.Running}}") == "false")
                 status, value = request(ports[0], "POST", endpoint, reader, dict(aad, blob=first_blob))
                 report["outage_status"] = status
                 check("disconnected API withholds plaintext", status >= 400 and (not isinstance(value, dict) or "plaintext" not in value))
-            cluster.sql(standby, "SELECT pg_promote(true,30)")
+            if promotion is None:
+                cluster.sql(standby, "SELECT pg_promote(true,30)")
             check("promoted database retains physical system identity", cluster.sql(standby, "SELECT system_identifier FROM pg_control_system()") == identifier)
             check("actual standby became writable", cluster.sql(standby, "SELECT pg_is_in_recovery()") == "f")
-            replacement = cluster.start("replacement", standby)
+            if promotion is None:
+                replacement = cluster.start("replacement", standby)
             cluster.synchronize(standby, replacement)
             check("promoted database preserves exact acknowledged native payload", snapshot(standby, "native_key_authorities") == acknowledged_native)
             for configuration in configurations:
                 configuration["CITADEL_POSTGRES_URL"] = cluster.connect(standby, "native_ha_runtime")
             with contextlib.ExitStack() as stack:
-                ports = [stack.enter_context(server_process(str(api), directory, configuration))[0]
+                nodes = [stack.enter_context(server_process(str(api), directory, configuration))
                          for directory, configuration in zip((first, second), configurations)]
+                ports = [node[0] for node in nodes]
+                if promotion is not None:
+                    check("old API processes stopped", pool.select() is None)
+                    for node in nodes:
+                        check("replacement API passes admission", pool.enroll(*node))
+                    exact(gateway, first_blob, reader)
+                    exact(gateway, rotated_blob, reader)
+                    call(gateway, "POST", endpoint, denied, dict(aad, blob=first_blob), 401)
+                    report["outage_to_verified_gateway_seconds"] = time.monotonic() - outage
+                    check("gateway recovers within 30 seconds", report["outage_to_verified_gateway_seconds"] < 30)
+                    nodes[0][1].kill()
+                    nodes[0][1].wait(timeout=10)
+                    exact(gateway, rotated_blob, reader)
+                    check("remaining API selected", pool.select() == ports[1])
+                    nodes[0] = stack.enter_context(server_process(str(api), first, configurations[0]))
+                    ports[0] = nodes[0][0]
+                    check("rejoined API admitted", pool.enroll(*nodes[0]))
                 for port in ports:
                     exact(port, first_blob, reader)
                     exact(port, rotated_blob, reader)

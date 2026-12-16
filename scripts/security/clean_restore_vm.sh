@@ -57,6 +57,12 @@ fi
 if [[ ${CITADEL_VM_SIGNING_OPERATOR:-0} == 1 ]]; then
     cp "$here/signing_policy_operator.py" "$here/ed25519_signing.py" "$g/"
 fi
+if [[ -n ${CITADEL_VM_TOKEN_DIR:-} ]]; then
+    python3 "$here/stage_token_guest.py" "$g" "$CITADEL_VM_TOKEN_DIR"
+fi
+if [[ ${CITADEL_VM_READ_FAILOVER:-0} == 1 ]]; then
+    cp "$here/read_failover.py" "$g/"
+fi
 if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
     cp "$here/g40_live_authorization.py" "$g/"
 fi
@@ -274,6 +280,23 @@ def run(*args):
     subprocess.run(args, check=True)
 
 phase = sys.argv[1]
+if Path('/token/rehearse.py').exists():
+    # CFFI loads the already-resident interpreter by its unversioned linker name.
+    library, = Path('/usr/lib/x86_64-linux-gnu').glob('libpython3.*.so.1.0')
+    alias = library.with_name(library.name.removesuffix('.1.0'))
+    if not alias.exists():
+        alias.symlink_to(library.name)
+    subprocess.run(['python3', '/token/rehearse.py', '/bin/citadel-api', '/bin/citadel'],
+                   cwd='/token', env=dict(os.environ, PYTHONPATH='/usr/lib/python3/dist-packages'),
+                   check=True)
+    result = json.loads(Path('/token/receipt.json').read_text())
+    assert result['result'] == 'PASS' and len(result['checks']) >= 18
+    print('TOKEN_RESULT_' + phase + ' ' + json.dumps(result), flush=True)
+if Path('/read_failover.py').exists():
+    run('python3', '/read_failover.py', '/bin/citadel-api', '5', '/tmp/ha')
+    ha = json.loads(Path('/tmp/ha/receipt.json').read_text())
+    assert ha['result'] == 'PASS' and ha['cycles'] == 5
+    print('READ_FAILOVER_' + phase + ' ' + json.dumps(ha), flush=True)
 rekey = Path('/rekey-enabled').read_text().strip() == '1'
 if Path('/release-enabled').exists():
     assert Path('/release-candidate').is_dir(), 'requested release candidate is missing'
