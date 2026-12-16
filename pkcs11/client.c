@@ -49,6 +49,21 @@ int main(int argc, char **argv) {
     assert(token->C_Sign(first, message, sizeof message, signature, &length) == CKR_OK);
     assert(token->C_VerifyInit(second, &ed, verifier) == CKR_OK);
     assert(token->C_Verify(second, message, sizeof message, signature, length) == CKR_OK);
+    CK_BYTE multipart[64];
+    CK_ULONG needed = 0;
+    assert(token->C_SignInit(first, &ed, signer) == CKR_OK);
+    assert(token->C_SignUpdate(first, message, 4) == CKR_OK);
+    assert(token->C_SignUpdate(first, message + 4, sizeof message - 4) == CKR_OK);
+    assert(token->C_SignFinal(first, NULL, &needed) == CKR_OK && needed == 64);
+    needed = 1;
+    assert(token->C_SignFinal(first, multipart, &needed) == CKR_BUFFER_TOO_SMALL);
+    assert(token->C_SignFinal(first, multipart, &needed) == CKR_OK);
+    assert(needed == 64 && memcmp(signature, multipart, 64) == 0);
+    assert(token->C_VerifyInit(second, &ed, verifier) == CKR_OK);
+    assert(token->C_VerifyUpdate(second, message, 9) == CKR_OK);
+    assert(token->C_VerifyUpdate(second, message + 9, sizeof message - 9) == CKR_OK);
+    assert(token->C_VerifyFinal(second, multipart, needed) == CKR_OK);
+    assert(token->C_VerifyFinal(second, multipart, needed) == CKR_OPERATION_NOT_INITIALIZED);
     signature[0] ^= 1;
     assert(token->C_VerifyInit(second, &ed, verifier) == CKR_OK);
     assert(token->C_Verify(second, message, sizeof message, signature, length) == CKR_SIGNATURE_INVALID);
@@ -69,9 +84,11 @@ int main(int argc, char **argv) {
     assert(memcmp(opened, (CK_BYTE[384]){0}, sizeof opened) == 0);
     puts("READY");
     fflush(stdout);
-    assert(getchar() == 'R');
+    int change = getchar();
+    assert(change == 'R' || change == 'V');
     memset(signature, 0, sizeof signature);
-    assert(token->C_Sign(first, message, sizeof message, signature, &length) == CKR_DEVICE_ERROR);
+    assert(token->C_Sign(first, message, sizeof message, signature, &length) ==
+           (change == 'V' ? CKR_KEY_CHANGED : CKR_DEVICE_ERROR));
     assert(memcmp(signature, (CK_BYTE[64]){0}, 64) == 0);
     assert(token->C_Logout(second) == CKR_OK);
     assert(token->C_SignInit(first, &ed, signer) == CKR_USER_NOT_LOGGED_IN);

@@ -180,8 +180,8 @@ def call(token, key, suffix, body=None):
         return json.loads(reply.read(262144))
 
 
-def public(token, key):
-    reply = call(token, key, "versions/1/public-key?format=spki-pem")
+def public(token, key, version):
+    reply = call(token, key, f"versions/{version}/public-key?format=spki-pem")
     return serialization.load_pem_public_key(reply["public_key_pem"].encode())
 
 
@@ -204,8 +204,12 @@ def C_Login(handle, user, pin, size):
             continue
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", key):
             return lib.CKR_ARGUMENTS_BAD
+        version = os.environ.get("CITADEL_TOKEN_" + kind + "_VERSION", "1")
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", version) or int(version) > 4294967295:
+            return lib.CKR_ARGUMENTS_BAD
+        version = int(version)
         try:
-            pub = public(token, key)
+            pub = public(token, key, version)
         except error.HTTPError as failure:
             return lib.CKR_PIN_INCORRECT if failure.code == 401 else lib.CKR_DEVICE_ERROR
         if kind == "ED25519" and not isinstance(pub, ed25519.Ed25519PublicKey):
@@ -213,7 +217,7 @@ def C_Login(handle, user, pin, size):
         if kind == "RSA" and (not isinstance(pub, rsa.RSAPublicKey) or pub.key_size != 3072):
             return lib.CKR_KEY_TYPE_INCONSISTENT
         for private in (True, False):
-            found[next(handles)] = (index, key, pub, private)
+            found[next(handles)] = (index, key, pub, private, version)
     if not found:
         return lib.CKR_TOKEN_NOT_RECOGNIZED
     objects.update(found)
@@ -233,7 +237,7 @@ def number(value):
 
 
 def attributes(obj):
-    index, key, pub, private = obj
+    index, key, pub, private, version = obj
     signing = index == 1
     attrs = {
         lib.CKA_CLASS: number(lib.CKO_PRIVATE_KEY if private else lib.CKO_PUBLIC_KEY),
@@ -336,11 +340,36 @@ def begin(operation, handle, mechanism, obj):
         params = ffi.cast("struct ck_rsa_pkcs_oaep_params *", mechanism.pParameter)
         if (params.hashAlg, params.mgf, params.source, params.ulSourceDataLen) != (lib.CKM_SHA256, lib.CKG_MGF1_SHA256, lib.CKZ_DATA_SPECIFIED, 0):
             return lib.CKR_MECHANISM_PARAM_INVALID
-    index, key, pub, private = objects[obj]
+    index, key, pub, private, version = objects[obj]
     if (index == 1) != signing or private != (operation in ("Sign", "Decrypt")):
         return lib.CKR_KEY_FUNCTION_NOT_PERMITTED
-    sessions[handle]["operation"] = (operation, key, pub)
+    sessions[handle]["operation"] = (operation, key, pub, version)
     return 0
+
+
+def append_part(operation, handle, data, size):
+    session = sessions[handle]
+    if session.get("operation", (None,))[0] != operation:
+        return lib.CKR_OPERATION_NOT_INITIALIZED
+    parts = session.setdefault("parts", bytearray())
+    if (not data and size) or size > 65536 - len(parts):
+        del session["operation"], session["parts"]
+        return lib.CKR_ARGUMENTS_BAD if not data else lib.CKR_DATA_LEN_RANGE
+    if size:
+        parts.extend(ffi.buffer(data, size)[:])
+    return 0
+
+
+def finish_parts(operation, handle, output, length):
+    session = sessions[handle]
+    if session.get("operation", (None,))[0] != operation:
+        return lib.CKR_OPERATION_NOT_INITIALIZED
+    parts = session.pop("parts", bytearray())
+    data = ffi.from_buffer(parts) if parts else ffi.NULL
+    result = perform(operation, handle, data, len(parts), output, length)
+    if "operation" in session:
+        session["parts"] = parts
+    return result
 
 
 def perform(operation, handle, data, size, output, length):
@@ -348,7 +377,9 @@ def perform(operation, handle, data, size, output, length):
     pending = session.get("operation")
     if not pending or pending[0] != operation:
         return lib.CKR_OPERATION_NOT_INITIALIZED
-    _, key, pub = pending
+    if "parts" in session:
+        return lib.CKR_OPERATION_ACTIVE
+    _, key, pub, version = pending
     del session["operation"]
     if not data and size:
         return lib.CKR_ARGUMENTS_BAD
@@ -375,14 +406,14 @@ def perform(operation, handle, data, size, output, length):
         return 0
     if operation == "Sign":
         reply = call(credential, key, "sign-message", {"message_hex": message.hex()})
-        if reply["key_id"] != key or reply["key_version"] != 1:
+        if reply["key_id"] != key or reply["key_version"] != version:
             return lib.CKR_KEY_CHANGED
         result = bytes.fromhex(reply["signature_hex"])
         pub.verify(result, message)
     elif operation == "Encrypt":
         result = pub.encrypt(message, padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None))
     else:
-        reply = call(credential, key, "asymmetric-decrypt", {"key_version": 1, "ciphertext_hex": message.hex()})
+        reply = call(credential, key, "asymmetric-decrypt", {"key_version": version, "ciphertext_hex": message.hex()})
         result = bytes.fromhex(reply["plaintext_hex"])
     if len(result) > maximum:
         return lib.CKR_DEVICE_ERROR
@@ -403,6 +434,11 @@ def dispatch(name, *args):
         elif name not in ("C_GetInfo", "C_Finalize", "C_GetSlotList") and args and args[0] not in sessions:
             return lib.CKR_SESSION_HANDLE_INVALID
         try:
+            for operation in ("Sign", "Verify"):
+                if name == "C_" + operation + "Update":
+                    return append_part(operation, *args)
+                if name == "C_" + operation + "Final":
+                    return finish_parts(operation, *args)
             for operation in ("Sign", "Verify", "Encrypt", "Decrypt"):
                 if name == "C_" + operation + "Init":
                     return begin(operation, *args)

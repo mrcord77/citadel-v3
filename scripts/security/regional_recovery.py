@@ -15,7 +15,7 @@ from replica_revocation import request
 from destruction_wall_clock import server_process
 
 
-def run(api, root):
+def run(api, root, prestage=False):
     root.mkdir(parents=True, exist_ok=False)
     master, token = secrets.token_bytes(32), secrets.token_hex(24)
     env = {key: value for key, value in os.environ.items() if not key.startswith('CITADEL_')}
@@ -47,12 +47,25 @@ def run(api, root):
                 call(port, 'POST', f'/api/keys/{parent}/rotate', {})
             blobs.append(call(port, 'POST', f'/api/v1/keys/{parent}/records/invoice-{index}/encrypt',
                               dict(plaintext=message, aad='region', context='recovery')))
-        outage = time.monotonic()
-        process.kill()
-        process.wait(timeout=10)
+        if not prestage:
+            outage = time.monotonic()
+            process.kill()
+            process.wait(timeout=10)
     copy_start = time.monotonic()
     shutil.copytree(data, standby)
     copy_seconds = time.monotonic() - copy_start
+    if prestage:
+        # Snapshot taken with writer stopped. Resume the primary for reads only.
+        with server_process(str(api), data, env) as (port, process):
+            for index, message in enumerate(messages):
+                result = call(port, 'POST', f'/api/v1/records/invoice-{index}/decrypt',
+                              dict(aad='region', context='recovery', blob=blobs[index]))
+                assert result['plaintext'] == message
+            outage = time.monotonic()
+            process.kill()
+            process.wait(timeout=10)
+        data.rename(root / 'offline-primary')
+        assert not data.exists()
     def verify_cutover(port):
         recovered = []
         missing = []
@@ -85,7 +98,9 @@ def run(api, root):
             raise RuntimeError('unexpected stale copy result')
     return dict(stale_snapshot=stale, current_snapshot=current,
                 sequential_reads=30, sequential_reads_per_second=30/seconds,
-                result='PASS', scope='Cold file-store copy after process kill on one WSL host',
+                result='PASS', scope=('Pre-staged stopped-writer copy with read-only interval' if prestage
+                                      else 'Cold file-store copy after process kill on one WSL host'),
+                primary_path_absent_at_promotion=not data.exists(),
                 api_sha256=hashlib.sha256(api.read_bytes()).hexdigest(),
                 acknowledged_records=3, exact_recovered_records=3, lost_acknowledged_records=0,
                 measured_recovery_seconds=recovery_seconds, copy_seconds=copy_seconds,
@@ -97,7 +112,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('api', type=Path)
     parser.add_argument('directory', type=Path)
+    parser.add_argument('--prestage', action='store_true',
+                        help='Copy during a planned stop, then resume primary reads before failure')
     args = parser.parse_args()
-    result = run(args.api, args.directory)
+    result = run(args.api, args.directory, args.prestage)
     (args.directory / 'receipt.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result, indent=2))

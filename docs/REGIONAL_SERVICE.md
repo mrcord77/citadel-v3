@@ -15,3 +15,9 @@ These measurements cover cold copying after process death within one WSL host. T
 The unsigned debug API da872b3413aee47e3d3020ed862fd9685796f469d091e0bd76249a26074f9a46 was tested separately. The harness retained each client's ciphertext and expected plaintext outside the store. It copied a quiescent store after two writes, rotated the key, acknowledged a third write, killed the primary, and made a current copy. The current copy recovered 3/3 and qualified in 0.621 seconds from kill through the last comparison. All 30 additional serial reads matched (22.0 reads/s in this debug run). The old copy recovered 2/3 and was rejected. The PASS verdict requires the stale copy to fail that eligibility check.
 
 This is a rehearsal decision in the test runner. No traffic router or automatic promotion controller is installed. The current copy still depends on readable primary storage and the original master key. The older snapshot result demonstrates the cost of losing post-rotation state. Serial reads on this shared host do not establish production capacity.
+
+## Standby prepared before failure
+
+Append `--prestage` to the replay command to copy a stopped writer before the outage. The primary resumes and reads each record. The harness then kills it, parks the primary directory and starts the prepared copy. The read-only interval is a fixture constraint. No automatic write fencing or live replication is implied.
+
+On December 15 the pre-staged run took 0.407 seconds through the last verified read, excluding 0.212 seconds of planned copying. The fresh cold run took 0.620 seconds including copying. Each recovered all three invoices, verified 30 further reads and refused the older two-record snapshot. These are individual local observations. The separate two-boot rehearsal restored two archives with the source disk detached and verified revoked key and credential denial after restart.

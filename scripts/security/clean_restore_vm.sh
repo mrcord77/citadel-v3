@@ -61,7 +61,7 @@ if [[ ${CITADEL_VM_G40:-0} == 1 ]]; then
     cp "$here/g40_live_authorization.py" "$g/"
 fi
 if [[ ${CITADEL_VM_LOCATION:-0} == 1 ]]; then
-    cp "$here/location_admission.py" "$g/"
+    cp "$here/location_admission.py" "$here/location_manifest.py" "$g/"
 fi
 if [[ ${CITADEL_VM_LOCATION_CHECKPOINT:-0} == 1 ]]; then
     cp "$here/location_checkpoint.py" "$here/location_admission.py" "$here/publish_resource_policy.py" "$g/"
@@ -447,6 +447,7 @@ if phase == 'prepare':
         assert record['result'] == 'PASS'
         print('LOCATION_CHECKPOINT_SHA256 ' + hashlib.sha256(Path('/source/location-checkpoint.json').read_bytes()).hexdigest(), flush=True)
     if Path('/location_admission.py').exists() and not Path('/location_checkpoint.py').exists():
+        os.environ['CITADEL_VM_INVENTORY'] = '1'
         run('python3', '/location_admission.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-primary.json', '--prepare-package', '/package/location')
         record = json.loads(Path('/tmp/location-primary.json').read_text())
         assert record['result'] == 'PASS'
@@ -544,6 +545,7 @@ else:
         assert record['result'] == 'PASS' and record['distinct_boots'] and record['source_disk_absent']
         print('LOCATION_CHECKPOINT_RESTORE_RESULT ' + json.dumps(record, separators=(',', ':')), flush=True)
     if Path('/location_admission.py').exists() and not Path('/location_checkpoint.py').exists():
+        os.environ['CITADEL_VM_INVENTORY'] = '1'
         run('python3', '/location_admission.py', '/bin/citadel-api', '/bin/citadel', '/tmp/location-fallback.json', '--restore-package', '/package/location', '--require-distinct-boot')
         record = json.loads(Path('/tmp/location-fallback.json').read_text())
         assert record['result'] == 'PASS' and record['distinct_boots'] and record['source_disk_absent']

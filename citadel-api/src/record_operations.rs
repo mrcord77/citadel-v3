@@ -338,6 +338,8 @@ async fn decrypt_data_inner(
         .await
     {
         Ok(pt) => {
+            #[cfg(test)]
+            pause_for_publication_test().await;
             let authorized =
                 authorize_domain_access(state, auth, Operation::Decrypt, Some(&key_id))
                     .await
@@ -385,4 +387,30 @@ pub(super) fn publish_decrypted(
             .into_response();
     }
     Json(serde_json::json!({"plaintext": String::from_utf8_lossy(plaintext)})).into_response()
+}
+
+#[cfg(test)]
+async fn pause_for_publication_test() {
+    let Some(directory) = std::env::var_os("CITADEL_TEST_PUBLICATION_BARRIER") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(directory);
+    if root.join("pause").is_file() {
+        std::fs::write(root.join("decrypted"), b"ready").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            while root.join("pause").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("publication rehearsal timed out");
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "loopback worker for scripts/security/publication_rehearsal.py"]
+fn publication_worker() {
+    assert!(std::env::var_os("CITADEL_TEST_PUBLICATION_BARRIER").is_some());
+    super::main();
 }

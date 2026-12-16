@@ -99,6 +99,12 @@ def prepare(api,cli,root,package):
     with server(api,t.data,env) as t.port:
         assert t.call('POST',handle+'/decrypt',read,worker['api_key'])['plaintext_hex']==plaintext.hex()
     package.mkdir(parents=True)
+    if os.environ.get('CITADEL_VM_INVENTORY') == '1':
+        from location_manifest import REQUIRED, validate
+        inventory = dict(version=1, allowed_locations=['lab-a','lab-b'],
+                         resources={role:[dict(id=role,location='lab-a')] for role in REQUIRED})
+        validate(inventory,config,'lab-a')
+        (package/'inventory.json').write_text(json.dumps(inventory))
     t.offline('backup','create-native',str(package/'native.ctdlbak'));t.offline('backup','verify',str(package/'native.ctdlbak'))
     shutil.copy2(credentials,package/'credentials.json')
     for name in ('journal','checkpoint'):shutil.copytree(root/name,package/name)
@@ -117,6 +123,19 @@ def restore(api,cli,root,package,require_distinct_boot=False):
     for name in ('journal','checkpoint'):shutil.copytree(retained/name,root/name,dirs_exist_ok=True)
     env['CITADEL_API_KEYS_PATH']=str(retained/'credentials.json');policy=root/'policy.json';env['CITADEL_KEY_HANDLE_POLICY']=str(policy)
     config=copy.deepcopy(cases['config']);config['deployment_location']='lab-b';config['execution_admission']['role']='fallback';policy.write_text(json.dumps(config))
+    inventory_checked = os.environ.get('CITADEL_VM_INVENTORY') == '1'
+    if inventory_checked:
+        from location_manifest import validate
+        inventory = json.loads((retained/'inventory.json').read_text())
+        validate(inventory,config,'lab-b')
+        for role in inventory['resources']:
+            invalid = copy.deepcopy(inventory)
+            invalid['resources'][role][0]['location'] = 'lab-c'
+            try:
+                validate(invalid,config,'lab-b')
+            except ValueError:
+                continue
+            raise AssertionError('unapproved inventory accepted: '+role)
     t=Trial(api,cli,root,env,custody['admin']);t.offline('backup','restore-native',str(retained/'native.ctdlbak'))
     assert hashlib.sha256((t.data/'resource-collections.json').read_bytes()).hexdigest()==cases['catalog_sha256']
     handle,worker=cases['handle'],cases['worker'];read=dict(blob=cases['blob'],aad_hex=cases['aad_hex']);body=dict(plaintext_hex=cases['plaintext_hex'],aad_hex=cases['aad_hex']);denials=[]
@@ -162,7 +181,7 @@ def restore(api,cli,root,package,require_distinct_boot=False):
         publish_denial(3,[])
         assert t.call('POST',handle+'/decrypt',read,worker)['plaintext_hex']==cases['plaintext_hex']
     return dict(result='PASS',phase='cold-fallback',http=t.checks,denials=denials,source_boot_id=cases['source_boot_id'],fallback_boot_id=boot,distinct_boots=boot!=cases['source_boot_id'],source_disk_absent=True,
-        same_key_identity=True,exact_original_message=True,new_software_operation=True,native_admin_boundary_control=True,
+        inventory_checked=inventory_checked,same_key_identity=True,exact_original_message=True,new_software_operation=True,native_admin_boundary_control=True,
         api_sha256=hashlib.sha256(api.read_bytes()).hexdigest(),cli_sha256=hashlib.sha256(cli.read_bytes()).hexdigest())
 
 

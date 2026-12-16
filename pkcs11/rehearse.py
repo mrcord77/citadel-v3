@@ -51,22 +51,28 @@ with tempfile.TemporaryDirectory() as work:
         listing = subprocess.check_output(["pkcs11-tool", "--module", module, "-L", "-M"],
                                           env=client_env, text=True)
         assert all(word in listing for word in ("Citadel", "EDDSA", "RSA-PKCS-OAEP"))
-        with subprocess.Popen([client, module], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              env=client_env, text=True) as process:
-            try:
-                process.stdin.write(reader + "\n")
-                process.stdin.flush()
-                assert select.select([process.stdout], [], [], 45)[0]
-                assert process.stdout.readline().strip() == "READY"
-                post(f"/api/keys/{ed}/revoke", {"reason": "test complete"})
-                output, _ = process.communicate("R", timeout=20)
-                assert process.returncode == 0 and output.strip() == "PASS"
-            finally:
-                if process.poll() is None:
-                    process.kill()
-    receipt = dict(result="PASS", checks=["OpenSC discovery", "restart", "two sessions", "malformed PIN refused", "altered ciphertext refused", "private value refused",
-                   "Ed25519 sign/verify", "altered signature refused", "RSA-OAEP exact binary recovery",
-                   "signing key revocation between init and sign", "logout"])
+        for version in ("1", "2"):
+            client_env.update(CITADEL_TOKEN_ED25519_VERSION=version, CITADEL_TOKEN_RSA_VERSION=version)
+            with subprocess.Popen([client, module], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  env=client_env, text=True) as process:
+                try:
+                    process.stdin.write(reader + "\n")
+                    process.stdin.flush()
+                    assert select.select([process.stdout], [], [], 45)[0]
+                    assert process.stdout.readline().strip() == "READY"
+                    if version == "1":
+                        post(f"/api/keys/{ed}/rotate", {})
+                        post(f"/api/keys/{rsa}/rotate", {})
+                    else:
+                        post(f"/api/keys/{ed}/revoke", {"reason": "test complete"})
+                    output, _ = process.communicate("V" if version == "1" else "R", timeout=20)
+                    assert process.returncode == 0 and output.strip() == "PASS"
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+    receipt = dict(result="PASS", versions=[1, 2], checks=["OpenSC discovery", "restart", "two sessions", "malformed PIN refused", "altered ciphertext refused", "private value refused",
+                   "Ed25519 sign/verify", "buffered signature equality and split verification", "altered signature refused", "RSA-OAEP exact binary recovery",
+                   "rotation refused on stale signing handle", "version two sign and decrypt", "signing key revocation between init and sign", "logout"])
     receipt["sha256"] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (api, cli, module, client)}
     print(json.dumps(receipt, indent=2))
     Path("receipt.json").write_text(json.dumps(receipt, indent=2))

@@ -22,7 +22,7 @@ The existing two-boot VM receipt measured 664 workspace checks, 313 changed-perm
 
 ## G41: policy withdrawal during an operation
 
-The branch adds a [final authorization and policy check](DECRYPT_POLICY_PUBLICATION.md) to native envelope and stored-record decrypt. The response test reads an actual file, verifies the exact allowed plaintext and checks that changed revision, missing policy and withdrawn access suppress it. It exercises the response function directly. A live distributed withdrawal during a delayed request, stale replica restart and retry still require a separate rehearsal.
+The branch adds a [final authorization and policy check](DECRYPT_POLICY_PUBLICATION.md) to native envelope and stored-record decrypt. The response test reads an actual file, verifies the exact allowed plaintext and checks that changed revision, missing policy and withdrawn access suppress it. It exercises the response function directly. A subsequent two-process HTTP rehearsal passed simultaneous withdrawal, denied retry and restored access with a shared file. Independent-site propagation remains untested.
 
 ## G53 and G60
 
@@ -31,3 +31,7 @@ The [client module](PKCS11_COMPATIBILITY_PLAN.md) and [recovery rehearsal](REGIO
 ## Evidence boundaries
 
 VM tests cannot establish physical HSM non-exportability, dedicated hardware tenancy, trusted attestation roots, independent-site recovery, processor-wide side-channel safety, or certification. Those rows remain external-evidence requirements.
+
+## Detached inventory rehearsal
+
+With CITADEL_VM_LOCATION=1 the clean restore harness carries a six-category test inventory from the source guest to a separate restore guest. The restore guest validates the fallback and requires each of six out-of-region substitutions to fail before it starts restore. On December 15 both boots passed, including original plaintext, key identity, new operations and inherited denials. The source disk was absent from the second guest. The native administrative route remained available in the out-of-region control. Operators must separately constrain that route. The fixture is a declared inventory, without physical placement attestation.
