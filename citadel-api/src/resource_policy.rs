@@ -230,6 +230,15 @@ pub(super) fn snapshot(state: &Shared) -> Result<Option<Snapshot>, Response> {
         .transpose()
         .map_err(|_| unavailable())
 }
+pub(super) fn same_revision(before: Option<&Snapshot>, after: Option<&Snapshot>) -> bool {
+    match (before, after) {
+        (None, None) => true,
+        (Some(before), Some(after)) => {
+            before.revision == after.revision && before.digest == after.digest
+        }
+        _ => false,
+    }
+}
 pub(super) fn allowed(
     state: &Shared,
     auth: &AuthContext,
@@ -281,6 +290,73 @@ pub(super) async fn check_key(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn publication_withholds_decrypted_result_on_policy_or_access_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rules.json");
+        let policy = Policy {
+            path: path.clone(),
+            checkpoint: None,
+            observed: Mutex::new((0, String::new())),
+        };
+        std::fs::write(&path, br#"{"revision":1,"rules":[]}"#).unwrap();
+        let admitted = policy.load().unwrap();
+        let publish = |authorized| {
+            super::super::record_operations::publish_decrypted(
+                authorized,
+                Some(&admitted),
+                policy.load().map(Some).map_err(|_| unavailable()),
+                b"invoice-791",
+            )
+        };
+        let check = |response: Response, success| async move {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            if success {
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(value["plaintext"], "invoice-791");
+            } else {
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                assert_eq!(value["error"], "operation failed");
+                assert!(value.get("plaintext").is_none());
+                assert!(!value.to_string().contains("invoice-791"));
+            }
+        };
+        check(publish(true), true).await;
+        check(publish(false), false).await;
+        std::fs::write(&path, br#"{"revision":2,"rules":[]}"#).unwrap();
+        check(publish(true), false).await;
+        std::fs::remove_file(&path).unwrap();
+        check(publish(true), false).await;
+    }
+
+    #[test]
+    fn publication_fence_rejects_revision_and_content_changes() {
+        let before = super::Snapshot {
+            revision: 1,
+            rules: Vec::new(),
+            digest: "first".into(),
+        };
+        let advanced = super::Snapshot {
+            revision: 2,
+            rules: Vec::new(),
+            digest: "first".into(),
+        };
+        let mutated = super::Snapshot {
+            revision: 1,
+            rules: Vec::new(),
+            digest: "second".into(),
+        };
+        assert!(super::same_revision(Some(&before), Some(&before)));
+        assert!(super::same_revision(None, None));
+        assert!(!super::same_revision(Some(&before), Some(&advanced)));
+        assert!(!super::same_revision(Some(&before), Some(&mutated)));
+        assert!(!super::same_revision(Some(&before), None));
+        assert!(!super::same_revision(None, Some(&before)));
+    }
     use super::*;
     fn rules() -> Snapshot {
         serde_json::from_value(serde_json::json!({"revision":1,"rules":[{"resource":"tenants/t/projects/p","principal":"alice","effect":"deny"},{"resource":"tenants/t/projects/p/locations/l/key-rings/r","principal":"alice","effect":"allow"}]})).unwrap()

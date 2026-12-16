@@ -4,7 +4,7 @@ The Linux `device-root` profile asks a PKCS#11 token to encrypt and decrypt uppe
 
 ## Client compatibility
 
-Citadel uses a vendor module as a PKCS#11 client for root custody. Applications reach Citadel through its service API. Its C library exposes the Citadel envelope API. OpenSC loaded the SoftHSM module and reported Cryptoki 2.40. On the Citadel FFI build from `fdd6a62`, OpenSC refused the library and inspection found none of the three standard function-list or interface discovery entry points. Applications that require a loadable Citadel PKCS#11 module remain unsupported.
+Citadel uses a vendor module as a PKCS#11 client for root custody. Applications reach Citadel through its service API. Its C library exposes the Citadel envelope API. OpenSC loaded the SoftHSM module and reported Cryptoki 2.40. On the Citadel FFI build from `fdd6a62`, OpenSC refused the library and inspection found none of the three standard function-list or interface discovery entry points. A separate [experimental Linux module](PKCS11_COMPATIBILITY_PLAN.md) supports selected client operations in a local lab.
 
 ## Prepare the provider
 

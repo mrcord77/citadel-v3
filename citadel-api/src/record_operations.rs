@@ -287,6 +287,18 @@ async fn decrypt_data_inner(
 
     let key_id = KeyId::new(&req.blob.key_id);
 
+    let admitted_policy = match super::resource_policy::snapshot(state) {
+        Ok(policy) => policy,
+        Err(_) => {
+            state.timing_dummy.burn();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error":"operation failed","request_id":new_request_id()})),
+            )
+                .into_response();
+        }
+    };
+
     let resolved_domain =
         match authorize_domain_access(state, auth, Operation::Decrypt, Some(&key_id)).await {
             Err(response) => {
@@ -326,7 +338,12 @@ async fn decrypt_data_inner(
         .await
     {
         Ok(pt) => {
-            Json(serde_json::json!({"plaintext": String::from_utf8_lossy(&pt)})).into_response()
+            let authorized =
+                authorize_domain_access(state, auth, Operation::Decrypt, Some(&key_id))
+                    .await
+                    .is_ok();
+            let current_policy = super::resource_policy::snapshot(state);
+            publish_decrypted(authorized, admitted_policy.as_ref(), current_policy, &pt)
         }
         Err(e) => {
             tracing::warn!(
@@ -345,4 +362,27 @@ async fn decrypt_data_inner(
                 .into_response()
         }
     }
+}
+
+pub(super) fn publish_decrypted(
+    authorized: bool,
+    admitted: Option<&super::resource_policy::Snapshot>,
+    current: Result<Option<super::resource_policy::Snapshot>, Response>,
+    plaintext: &[u8],
+) -> Response {
+    if !authorized
+        || !current
+            .as_ref()
+            .is_ok_and(|policy| super::resource_policy::same_revision(admitted, policy.as_ref()))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                error: "operation failed".into(),
+                request_id: Some(new_request_id()),
+            }),
+        )
+            .into_response();
+    }
+    Json(serde_json::json!({"plaintext": String::from_utf8_lossy(plaintext)})).into_response()
 }
