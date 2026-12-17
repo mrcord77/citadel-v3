@@ -54,7 +54,7 @@ def exercise(args):
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=240)
         assert json.loads((target/"receipt.json").read_text())["result"] == "PASS"
         pg = json.loads((target/"pg/receipt.json").read_text())
-        assert pg["result"] == "PASS" and pg["promotion"]["seconds"] < 30
+        assert pg["result"] == "PASS" and pg["promotion"]["detection_and_promotion_seconds"] < 30
         assert all(pg["cleanup"]["removed_containers"].values()) and pg["cleanup"]["removed_network"]
         return index
 

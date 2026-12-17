@@ -10,7 +10,7 @@ import hashlib
 from pathlib import Path
 
 import postgres_native_failover as scenario
-from pg_ha_controller import wait_and_promote
+from pg_ha_controller import SQLMonitor, wait_and_promote
 from pg_ha_rehearsal import MemoryPostgres
 from postgres_replication_services import StreamingPostgres
 
@@ -32,8 +32,9 @@ def run(api, cli, output):
         lsn=cluster.sql(primary,"SELECT pg_current_wal_flush_lsn()")
         floor.write_text(json.dumps(dict(system_identifier=identity,
             acknowledged_lsn=lsn,primary=primary,standby=standby)))
+        monitor = SQLMonitor(cluster, primary, standby)
         with ThreadPoolExecutor(1) as pool:
-            pending=pool.submit(wait_and_promote,cluster,primary,standby,identity,lsn,floor)
+            pending=pool.submit(wait_and_promote,cluster,primary,standby,identity,lsn,floor,monitor=monitor)
             cluster.docker("kill",primary)
             receipt=pending.result(timeout=30)
         receipt["scope"]="automatic database promotion; coordinator restarts Citadel APIs on new endpoint"

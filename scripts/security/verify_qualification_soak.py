@@ -51,7 +51,7 @@ def verify(root):
             assert token["sha256"][name] == expected[name]
         assert len(db["checks"]) >= 11 and all(c["passed"] for c in db["checks"])
         assert db["promotion"]["old_writer_fenced"] and db["promotion"]["acknowledged_floor_checked"]
-        times.append(db["promotion"]["seconds"])
+        times.append(db["promotion"]["detection_and_promotion_seconds"])
         assert 0 < times[-1] < 30
         assert db["cleanup"]["removed_network"] and all(db["cleanup"]["removed_containers"].values())
     if state["state"] != "RUNNING":

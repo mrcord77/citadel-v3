@@ -8,7 +8,7 @@ import subprocess
 import time
 
 from postgres_replication_services import StreamingPostgres
-from pg_ha_controller import promote, wait_and_promote
+from pg_ha_controller import SQLMonitor, promote, wait_and_promote
 
 
 class MemoryPostgres(StreamingPostgres):
@@ -21,9 +21,29 @@ class MemoryPostgres(StreamingPostgres):
         return super().docker(*arguments,input=input)
 
 
+class TrialDatabase(MemoryPostgres):
+    """Use SQL connections for the isolated controller trial, even on busy hosts."""
+    def __init__(self):
+        super().__init__()
+        self.endpoints = {}
+
+    def connect(self, node, user="postgres"):
+        if node not in self.endpoints:
+            self.endpoints[node] = super().connect(node, user)
+        return self.endpoints[node]
+
+    def sql(self, node, statement):
+        import psycopg2
+        try:
+            return SQLMonitor(self, node, node).sql(node, statement)
+        except psycopg2.OperationalError as exc:
+            # The existing readiness loop retries failed probes during startup.
+            raise subprocess.CalledProcessError(1, ["database readiness"]) from exc
+
+
 def run(output):
     output.mkdir(parents=True,exist_ok=False)
-    cluster=MemoryPostgres()
+    cluster=TrialDatabase()
     checks=[]
     report=dict(result="FAIL",checks=checks,scope="host-local RAM-backed PostgreSQL; no Citadel API in this test")
     def check(name, truth):
@@ -67,10 +87,13 @@ def run(output):
             check("failed fence keeps old writer and standby roles",cluster.sql(primary,"SELECT pg_is_in_recovery()") == "f" and cluster.sql(standby,"SELECT pg_is_in_recovery()") == "t")
         else:raise RuntimeError("promotion ignored unavailable fencing")
         finally:cluster.docker=original_docker
+        monitor = SQLMonitor(cluster, primary, standby)
         with ThreadPoolExecutor(1) as workers:
-            pending=workers.submit(wait_and_promote,cluster,primary,standby,system_id,lsn,floor)
+            pending=workers.submit(wait_and_promote,cluster,primary,standby,system_id,lsn,floor,monitor=monitor)
             cluster.docker("kill",primary)
             report["promotion"]=pending.result(timeout=20)
+        check("detection and promotion within 30 seconds",
+              report["promotion"]["detection_and_promotion_seconds"] < 30)
         check("old writer fenced",cluster.docker("inspect",primary,"--format","{{.State.Running}}") == "false")
         check("standby became writer",cluster.sql(standby,"SELECT pg_is_in_recovery()") == "f")
         check("exact acknowledged rows survive",cluster.sql(standby,"SELECT string_agg(body,',' ORDER BY id) FROM invoices") == "invoice-one,invoice-two")
