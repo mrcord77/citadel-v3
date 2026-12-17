@@ -11,7 +11,17 @@ def verify(root):
     def load(path):
         return json.loads((root / path).read_text())
     plan = load("plan.json")
-    state = load("state.json")
+    # The writer appends a line before replacing state.json. Read both sides
+    # of the log snapshot so a minute rollover cannot look like a regression.
+    import time
+    for _ in range(20):
+        state = load("state.json")
+        lines = (root/"progress.jsonl").read_text().splitlines()
+        if lines and state == load("state.json") and json.loads(lines[-1])["exact"] <= state["exact"]:
+            break
+        time.sleep(.1)
+    else:
+        raise RuntimeError("could not obtain a consistent evidence snapshot")
     assert plan["mode"] in ("pilot","72h")
     pilot = plan["mode"] == "pilot"
     assert plan["seconds"] == (75 if pilot else 259200)
@@ -20,7 +30,7 @@ def verify(root):
     for name, sha in plan["hashes"].items():
         assert hashlib.sha256(Path(name).read_bytes()).hexdigest() == sha, name
     previous = None
-    for line in (root/"progress.jsonl").read_text().splitlines() + [json.dumps(state)]:
+    for line in lines + [json.dumps(state)]:
         current = json.loads(line)
         assert current["denied"] == current["exact"] > 0
         assert current["maximum_read"] < 5 and current["maximum_gap"] < 15
