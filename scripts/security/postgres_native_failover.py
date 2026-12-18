@@ -196,6 +196,8 @@ def run(api, cli, output, cluster_factory=StreamingPostgres, promotion=None):
                     for node in nodes:
                         check("initial API passes admission", pool.enroll(*node))
                     exact(gateway, rotated_blob, reader)
+                    if hasattr(cluster, "prepare_cutover"):
+                        cluster.prepare_cutover(primary, standby, replacement)
                     outage = time.monotonic()
                     promotion(cluster, primary, standby)
                     code, value = request(gateway, "POST", endpoint, reader, dict(aad, blob=first_blob))

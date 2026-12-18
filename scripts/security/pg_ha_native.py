@@ -20,6 +20,46 @@ def run(api, cli, output):
     floor = output.parent / (output.name + "-floor.json")
 
     class AutomatedPostgres(MemoryPostgres):
+        def __init__(self):
+            super().__init__()
+            self.live_monitor = None
+            self.mappings = {}
+
+        def prepare_cutover(self, primary, standby, follower):
+            # Retain only the disposable network's fixed port mappings. The
+            # isolated, stopped lagging control gets a fresh mapping on restart.
+            for node in (primary, standby, follower):
+                self.mappings[node] = super().connect(node)
+            self.live_monitor = SQLMonitor(self, primary, standby)
+            self.live_monitor.dsn[follower] = self.mappings[follower]
+
+        def connect(self, node, user="postgres"):
+            if node not in self.mappings:
+                return super().connect(node, user)
+            if user not in ("postgres", "native_ha_runtime"):
+                raise ValueError("unexpected live database role")
+            return self.mappings[node].replace(" user=postgres ", f" user={user} ")
+
+        def sql(self, node, statement):
+            if self.live_monitor and node in self.mappings:
+                # Only role, replication and single-value snapshot queries are
+                # used on these three nodes once the cutover starts.
+                return self.live_monitor.sql(node, statement)
+            return super().sql(node, statement)
+
+        def synchronize(self, primary, standby):
+            if not self.live_monitor:
+                return super().synchronize(primary, standby)
+            if self.sql(primary, "SHOW synchronous_standby_names") != "FIRST 1 (citadel_standby)":
+                raise RuntimeError("required synchronous partner policy missing")
+            self.wait(lambda: self.sql(primary,
+                "SELECT count(*) FROM pg_stat_replication WHERE sync_state='sync' "
+                "AND state='streaming' AND application_name='citadel_standby'") == "1",
+                "new writer lacks a synchronous follower")
+            if self.sql(standby, "SELECT pg_is_in_recovery()") != "t":
+                raise RuntimeError("replacement is not a standby")
+
+
         def docker(self, *arguments, input=None):
             if arguments and arguments[0] == "run" and any(str(value).endswith("-lagging") for value in arguments):
                 # This retained stale-control container must survive stop/start.
@@ -32,7 +72,7 @@ def run(api, cli, output):
         lsn=cluster.sql(primary,"SELECT pg_current_wal_flush_lsn()")
         floor.write_text(json.dumps(dict(system_identifier=identity,
             acknowledged_lsn=lsn,primary=primary,standby=standby)))
-        monitor = SQLMonitor(cluster, primary, standby)
+        monitor = cluster.live_monitor
         with ThreadPoolExecutor(1) as pool:
             pending=pool.submit(wait_and_promote,cluster,primary,standby,identity,lsn,floor,monitor=monitor)
             cluster.docker("kill",primary)
