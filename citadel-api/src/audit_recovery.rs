@@ -42,3 +42,38 @@ pub(super) fn open(log: &str, checkpoint_path: Option<OsString>) -> io::Result<I
     let checkpoint: Checkpoint = serde_json::from_slice(&bytes)?;
     IntegrityChainSink::open_file_with_checkpoint(log, checkpoint.record_count, &checkpoint.sha256)
 }
+
+// Move the real fixture file only at the requested append, after preflight.
+// The locked writer itself detects the failed operation and latches the error.
+#[cfg(test)]
+pub(super) fn test_writer(
+    sink: std::sync::Arc<dyn citadel_keystore::AuditSinkSync>,
+    path: &str,
+) -> std::sync::Arc<dyn citadel_keystore::AuditSinkSync> {
+    use citadel_keystore::{AuditEvent, AuditSinkSync};
+    use std::sync::Arc;
+    struct TestWriter(Arc<dyn AuditSinkSync>, std::path::PathBuf);
+    impl AuditSinkSync for TestWriter {
+        fn record(&self, event: AuditEvent) {
+            self.0.record(event)
+        }
+        fn check_health(&self) -> io::Result<()> {
+            self.0.check_health()
+        }
+        fn poll_health(&self) -> io::Result<()> {
+            self.0.poll_health()
+        }
+        fn try_record(&self, event: AuditEvent) -> io::Result<()> {
+            if matches!(
+                event.action,
+                citadel_keystore::audit::AuditAction::SigningPerformed { .. }
+            ) && self.1.with_extension("fail-signing-append").exists()
+            {
+                std::fs::rename(&self.1, self.1.with_file_name("retained-audit.jsonl"))?;
+                std::fs::create_dir(&self.1)?;
+            }
+            self.0.try_record(event)
+        }
+    }
+    Arc::new(TestWriter(sink, path.into()))
+}

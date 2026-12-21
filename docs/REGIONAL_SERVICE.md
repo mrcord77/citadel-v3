@@ -1,5 +1,7 @@
 # Regional recovery measurements
 
+[Linux audit failure and offline recovery](AUDIT_TAIL_RECOVERY.md) covers incomplete writes, mandatory checkpoint checks, archived evidence and the limits of the optional read gateway.
+
 The local recovery rehearsal uses the released signed API executable, three acknowledged encrypted invoice records, and a disposable file store. It kills the primary process, copies the stopped store to a separate standby directory, starts a new process, and compares every recovered plaintext with the originals.
 
 Run `python3 scripts/security/regional_recovery.py /absolute/path/citadel-api /absolute/path/new-results-directory` on Linux. The directory must be new. Results and process logs remain there.

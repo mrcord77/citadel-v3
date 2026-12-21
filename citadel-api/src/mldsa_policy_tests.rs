@@ -287,6 +287,22 @@ mod mldsa_policy_contract {
         let (status, value) = call(&app, &signer, &endpoint, payload()).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{value}");
         assert!(value.get("signature_hex").is_none());
+        #[cfg(target_os = "linux")]
+        {
+            // A missing log is caught before the signer runs. No operation to charge.
+            let meta_path = directory.path().join("keys").join(format!("{key}.json"));
+            let early: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+            assert_eq!(early["usage_count"], 0);
+            std::fs::remove_dir(&audit).unwrap();
+            std::fs::rename(&saved, &audit).unwrap();
+            let trigger = audit.with_extension("fail-signing-append");
+            std::fs::write(&trigger, []).unwrap();
+            let (status, value) = call(&app, &signer, &endpoint, payload()).await;
+            std::fs::remove_file(trigger).unwrap();
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{value}");
+            assert!(value.get("signature_hex").is_none());
+        }
         let metadata: serde_json::Value = serde_json::from_slice(
             &std::fs::read(directory.path().join("keys").join(format!("{key}.json"))).unwrap(),
         )

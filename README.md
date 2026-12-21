@@ -11,6 +11,8 @@ The opt-in [patched software dependency profile](docs/DEPENDENCY_PROFILES.md) ex
 The opt-in [shared credential authority](docs/POSTGRES_CREDENTIALS.md) adds PostgreSQL transactions and a retained rollback floor for credentials. Native key state remains in its selected store.
 
 
+[Linux audit failure and offline recovery](docs/AUDIT_TAIL_RECOVERY.md) covers incomplete writes, mandatory checkpoint checks, archived evidence and the limits of the optional read gateway.
+
 ## Quick start
 
 Start the disposable development service from this repository:

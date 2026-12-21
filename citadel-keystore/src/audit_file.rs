@@ -2,7 +2,11 @@
 // Additional permission: an OpenSSL/AWS-LC linking exception under AGPLv3 section 7 applies to this file; see LICENSE-EXCEPTION.
 //! Strict recovery of a single-writer JSONL audit chain. Existing bytes are never rewritten.
 
-use super::{AuditEvent, ChainState, FileAuditSink, IntegrityChainSink};
+#[cfg(target_os = "linux")]
+use super::AuditSinkSync;
+#[cfg(not(target_os = "linux"))]
+use super::FileAuditSink;
+use super::{AuditEvent, ChainState, IntegrityChainSink};
 use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
@@ -24,6 +28,21 @@ impl IntegrityChainSink {
     ) -> io::Result<(u64, String)> {
         validate_checkpoint(count, digest)?;
         read_chain(&std::fs::File::open(path)?, Some((count, digest)))
+    }
+
+    /// Verify exactly the supplied complete records against a retained observation.
+    /// This does not verify bytes outside the reader. Offline recovery supplies a
+    /// bounded reader on the locked original and checks the remaining tail separately.
+    pub fn verify_exact_prefix(reader: impl io::Read, count: u64, digest: &str) -> io::Result<()> {
+        validate_checkpoint(count, digest)?;
+        let (actual, _) = read_chain(reader, Some((count, digest)))?;
+        if actual != count {
+            return Err(invalid(
+                actual,
+                "checkpoint predates the final complete record",
+            ));
+        }
+        Ok(())
     }
 
     /// Validate the existing log, recover its tail, and continue appending.
@@ -55,9 +74,14 @@ impl IntegrityChainSink {
         {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
         }
         let file = opts.open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("audit path must be a regular file"));
+        }
+        #[cfg(target_os = "linux")]
+        file.try_lock().map_err(io::Error::from)?;
         let (sequence, prev_hash) = read_chain(&file, checkpoint)?;
         file.sync_all()?;
         #[cfg(unix)]
@@ -68,8 +92,20 @@ impl IntegrityChainSink {
                 .unwrap_or_else(|| Path::new("."));
             std::fs::File::open(parent)?.sync_all()?;
         }
+        #[cfg(target_os = "linux")]
+        let inner = {
+            let writer = LockedWriter {
+                expected: std::sync::atomic::AtomicU64::new(file.metadata()?.len()),
+                file,
+                path: path.to_owned(),
+            };
+            writer.check_health()?;
+            Arc::new(writer)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let inner = Arc::new(FileAuditSink::new(path));
         Ok(Self {
-            inner: Arc::new(FileAuditSink::new(path)),
+            inner,
             state: Mutex::new(ChainState {
                 sequence,
                 prev_hash,
@@ -91,7 +127,7 @@ fn validate_checkpoint(count: u64, digest: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn read_chain(file: &std::fs::File, checkpoint: Option<(u64, &str)>) -> io::Result<(u64, String)> {
+fn read_chain(file: impl io::Read, checkpoint: Option<(u64, &str)>) -> io::Result<(u64, String)> {
     let mut reader = BufReader::new(file);
     let mut sequence = 0u64;
     let mut prev_hash = format!("{:x}", Sha256::digest(b"citadel-audit-genesis"));
@@ -138,4 +174,49 @@ fn invalid(sequence: u64, reason: &str) -> io::Error {
         io::ErrorKind::InvalidData,
         format!("audit record {sequence}: {reason}; preserve the log and recover explicitly"),
     )
+}
+
+// Keep the same open file description through verification, append and sync.
+// IntegrityChainSink serializes every call to its private writer.
+#[cfg(target_os = "linux")]
+struct LockedWriter {
+    file: std::fs::File,
+    path: std::path::PathBuf,
+    expected: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(target_os = "linux")]
+impl AuditSinkSync for LockedWriter {
+    fn check_health(&self) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let current = std::fs::symlink_metadata(&self.path)?;
+        let held = self.file.metadata()?;
+        if !current.is_file()
+            || held.nlink() != 1
+            || current.dev() != held.dev()
+            || current.ino() != held.ino()
+            || held.len() != self.expected.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(io::Error::other("audit file replaced, linked or resized"));
+        }
+        Ok(())
+    }
+
+    fn record(&self, event: AuditEvent) {
+        if let Err(error) = self.try_record(event) {
+            tracing::error!(%error, "audit append failed");
+        }
+    }
+
+    fn try_record(&self, event: AuditEvent) -> io::Result<()> {
+        use std::io::Write;
+        self.check_health()?;
+        let mut bytes = serde_json::to_vec(&event).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        (&self.file).write_all(&bytes)?;
+        self.file.sync_all()?;
+        self.expected
+            .fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.check_health()
+    }
 }

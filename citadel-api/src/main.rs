@@ -2172,6 +2172,8 @@ fn create_keystore(data_dir: &str, device: Option<Arc<DeviceRootProvider>>) -> K
             std::process::exit(1);
         }),
     );
+    #[cfg(test)]
+    let audit = audit_recovery::test_writer(audit, &audit_path);
     let mut ks = if let Some(device) = device {
         Keystore::with_device_root_provider(storage, audit, device)
             .expect("device custody unavailable")

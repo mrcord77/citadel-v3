@@ -149,10 +149,33 @@ fn audit_append_failure_is_reported_and_does_not_advance_chain() {
     std::fs::rename(&saved, &path).unwrap();
     // No append past an uncertain failure until recovery has verified the file.
     assert!(chain.try_record(event("must-still-fail")).is_err());
+    drop(chain);
     let recovered = IntegrityChainSink::open_file(&path).unwrap();
     recovered.try_record(event("recovered")).unwrap();
     let text = std::fs::read_to_string(path).unwrap();
     let last: AuditEvent = serde_json::from_str(text.lines().last().unwrap()).unwrap();
     assert_eq!(last.sequence, Some(1));
     assert_eq!(text.lines().count(), 2);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn audit_writer_excludes_recovery_and_detects_replacement_or_external_resize() {
+    for replace in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let chain = IntegrityChainSink::open_file(&path).unwrap();
+        chain.try_record(event("first")).unwrap();
+        assert!(IntegrityChainSink::open_file(&path).is_err());
+        if replace {
+            std::fs::rename(&path, dir.path().join("original")).unwrap();
+            std::fs::copy(dir.path().join("original"), &path).unwrap();
+        } else {
+            std::fs::write(&path, b"").unwrap();
+        }
+        let observed = std::fs::read(&path).unwrap();
+        assert!(chain.check_health().is_err());
+        assert!(chain.try_record(event("blocked")).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), observed);
+    }
 }
