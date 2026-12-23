@@ -1,0 +1,154 @@
+{
+  "source": "6cfb75b11bc8e92f3a200886f5faabb73ddd43f0",
+  "sha256": {
+    "citadel-api": "b0e84bdcfa36f6bf794576f2cfcf99d2ca23dc79b60aa713aeb19037805f3486",
+    "citadel": "dd0052985c5e4bd44b0adf0c1a90162e9638f3f21b5243772c0cb5cfb1fc0289"
+  },
+  "workspace": {
+    "passed": 707,
+    "failed": 0,
+    "ignored": 11
+  },
+  "vm_pilot": {
+    "result": "PASS",
+    "seconds": 180,
+    "seed": 122601,
+    "api_sha256": "b0e84bdcfa36f6bf794576f2cfcf99d2ca23dc79b60aa713aeb19037805f3486",
+    "cli_sha256": "dd0052985c5e4bd44b0adf0c1a90162e9638f3f21b5243772c0cb5cfb1fc0289",
+    "services": {
+      "first": {
+        "requests": 27,
+        "exact_reads": 19,
+        "denials": 4,
+        "max_gap_seconds": 8.107687517,
+        "restore_and_readback_seconds": 0.82724813
+      },
+      "second": {
+        "requests": 27,
+        "exact_reads": 19,
+        "denials": 4,
+        "max_gap_seconds": 8.109021424,
+        "restore_and_readback_seconds": 0.820373796
+      }
+    }
+  },
+  "columns": [
+    "repetition",
+    "partial_json_bytes",
+    "zero_tail_bytes",
+    "gateway_read_ms"
+  ],
+  "fault_trials": [
+    [
+      1,
+      0,
+      0,
+      42.429
+    ],
+    [
+      1,
+      8,
+      0,
+      41.225
+    ],
+    [
+      1,
+      0,
+      328,
+      44.708
+    ],
+    [
+      2,
+      0,
+      0,
+      41.707
+    ],
+    [
+      2,
+      8,
+      0,
+      41.563
+    ],
+    [
+      2,
+      0,
+      328,
+      41.086
+    ],
+    [
+      3,
+      0,
+      0,
+      41.686
+    ],
+    [
+      3,
+      8,
+      0,
+      41.562
+    ],
+    [
+      3,
+      0,
+      328,
+      41.934
+    ],
+    [
+      4,
+      0,
+      0,
+      42.919
+    ],
+    [
+      4,
+      8,
+      0,
+      42.383
+    ],
+    [
+      4,
+      0,
+      328,
+      41.554
+    ],
+    [
+      5,
+      0,
+      0,
+      40.417
+    ],
+    [
+      5,
+      8,
+      0,
+      41.341
+    ],
+    [
+      5,
+      0,
+      328,
+      41.696
+    ]
+  ],
+  "qualification": "STOPPED_BY_USER",
+  "last_saved_sample": {
+    "elapsed": 34502.226111630036,
+    "exact": 17251,
+    "denied": 17251,
+    "trials": 14,
+    "maximum_gap": 2.022562162950635,
+    "maximum_read": 0.10353354702237993
+  },
+  "local_receipt_sha256": {
+    "audit-import-r2/receipt.json": "3451b70e97310b16a00d8ec7e3692d592edea3adaf974cbb2a8c6149a26550b4",
+    "audit-publication.json": "1275d36d8ab20f505a6ac01d8b097e570d9c271161588f9d799e82c0eb29804c",
+    "audit-soak/state.json": "ec16832651f9cdc98b53a0170ccc35d2312667254f08cb695c66eeabc86e47d7",
+    "audit-soak/stopped-by-user.json": "375214a0a786443c5a864910ed051b4a9ce577133fb0266762da63c63881c4e6",
+    "repair-workspace-linux.log": "ca89f82a781fdfaca22838b16225850f8821f1198032eb412b9a6e9188aa8a06",
+    "repaired-faults-v1/run-1.json": "ec8392a6d9b549d23cfb21ed6bf158c9c1b946f1ed5987fbd1325ffa9cdeb733",
+    "repaired-faults-v1/run-2.json": "a3344d80acdb3b5028e9190ce6c02713b94d7685e60b074a83ec4715f2d078ad",
+    "repaired-faults-v1/run-3.json": "8a952788a2e5170188e80e809cece343b5be2b72026e44e43e426da28968cfd5",
+    "repaired-faults-v1/run-4.json": "49bf9f49cc0b76c1dbf23517d085b5e9fc410e73df9ffc97c2ca00e395b9a98b",
+    "repaired-faults-v1/run-5.json": "3790297d639bd3e1da2e651fad317ee28291b1e9b9473f25d39c6401f563657c"
+  }
+}
